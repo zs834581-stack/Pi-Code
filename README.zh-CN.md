@@ -73,6 +73,20 @@ Pi Agent 默认读取 Pi 的本地数据目录：
 
 模型密钥和会话数据保留在用户电脑上；文件浏览 API 仅允许访问当前会话、所选项目和显式授权的工作目录。
 
+## RSI 经验记忆
+
+本构建把 pi-rsi 作为内置扩展加载到项目会话；Chat 和子代理不会加载。
+
+- 经验文件：`~/.pi/agent/rsi/experience.jsonl`，可用 `PI_RSI_DIR` 改目录。
+- 改进报告和备份：`~/.pi/agent/rsi/improvements/` 与 `~/.pi/agent/rsi/backups/`，会随 `PI_RSI_DIR` 移动。
+- 命令：`/rsi-status`、`/rsi-remember`、`/rsi-credit`、`/rsi-extract`、`/rsi-consolidate`、`/rsi-improve`。
+- 工具：`rsi_remember`。
+- 评测集：`~/.pi/agent/rsi/evals/*.jsonl`（或 `<PI_RSI_DIR>/evals`）；目标 skill 必须在项目的 `.pi/skills/` 下。
+- 回放使用桌面端自带 Node 和 pi CLI；可用 `PI_RSI_PI_BIN` 指定其他 pi。
+- 默认自动提取模式为 `signal`；设置 `PI_RSI_AUTO_EXTRACT=off` 可关闭。
+
+不要在同一个项目中再安装一份 pi-rsi；重复注册命令不受支持。
+
 ## 版本检查与升级
 
 Pi Agent 最多每七天检查一次以下仓库的最新稳定 Release：

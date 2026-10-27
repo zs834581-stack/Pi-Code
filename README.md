@@ -74,6 +74,20 @@ If you have used Pi on this machine before, the app picks up your existing sessi
 
 Model keys and session data stay on your machine. The file-browsing API only allows access to the current session, the selected project, and explicitly authorized working directories.
 
+## RSI Experience Memory
+
+This build embeds pi-rsi as a built-in extension for project sessions. Chats and subagents do not load it.
+
+- Experiences: `~/.pi/agent/rsi/experience.jsonl`; set `PI_RSI_DIR` to use another directory.
+- Improvement reports and backups: `~/.pi/agent/rsi/improvements/` and `~/.pi/agent/rsi/backups/`; both move with `PI_RSI_DIR`.
+- Commands: `/rsi-status`, `/rsi-remember`, `/rsi-credit`, `/rsi-extract`, `/rsi-consolidate`, `/rsi-improve`.
+- Tool: `rsi_remember`.
+- Eval tasks: `~/.pi/agent/rsi/evals/*.jsonl` (or `<PI_RSI_DIR>/evals`). The target skill must be under `.pi/skills/` in the project.
+- Replay uses the bundled Node runtime and pi CLI. Set `PI_RSI_PI_BIN` to use another `pi` executable.
+- Automatic extraction defaults to `signal`. Set `PI_RSI_AUTO_EXTRACT=off` to disable it.
+
+Do not install a second copy of pi-rsi in the same project; duplicate command registration is unsupported.
+
 ## Update Checks And Upgrades
 
 Pi Agent checks the latest stable release of `abcwyc/pi-agent-desktop` at most once every seven days:
