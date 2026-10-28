@@ -81,7 +81,11 @@ function parseBullet(text, label) {
 }
 
 /** Parse the generated sections of UPSTREAM.md: bullets plus the hash table. */
-export function parseUpstreamManifest(text) {
+export function parseUpstreamManifest(rawText) {
+  // A Windows checkout with core.autocrlf=true stores every line ending as
+  // CRLF; the hash regex below anchors on `$`, which cannot match before a
+  // stray `\r`, so normalize first (as hashSource already does for file text).
+  const text = normalizeText(rawText);
   const marker = text.indexOf("## SHA-256");
   if (marker < 0) throw new Error(`${MANIFEST_FILE} has no "## SHA-256" section`);
   const files = new Map();

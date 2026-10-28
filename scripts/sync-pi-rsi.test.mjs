@@ -134,6 +134,18 @@ test("a sync copies upstream, replays patches, and rewrites UPSTREAM.md", async 
   assert.deepEqual(check.problems, []);
 });
 
+test("a CRLF checkout still parses the manifest's hash table", async (t) => {
+  const { root, source, cleanup } = await fixture();
+  t.after(cleanup);
+  await syncVendored({ rootDir: root, source, sourceLabel: "fixture checkout", commit: "abc1234", date: "2026-01-02" });
+
+  const written = await readFile(join(root, MANIFEST_FILE), "utf8");
+  const manifest = parseUpstreamManifest(written.replace(/\n/g, "\r\n"));
+  assert.equal(manifest.declaredFiles, 3);
+  assert.deepEqual([...manifest.files.keys()], ["extension.ts", "notes.ts", "obsolete.ts"]);
+  assert.equal(manifest.files.get("notes.ts"), hashSource(PATCHED_NOTES));
+});
+
 test("check reports a hand edit that skipped its patch", async (t) => {
   const { root, source, cleanup } = await fixture();
   t.after(cleanup);
