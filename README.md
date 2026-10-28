@@ -79,12 +79,16 @@ Model keys and session data stay on your machine. The file-browsing API only all
 This build embeds pi-rsi as a built-in extension for project sessions. Chats and subagents do not load it.
 
 - Experiences: `~/.pi/agent/rsi/experience.jsonl`; set `PI_RSI_DIR` to use another directory.
+- Embedded settings: `~/.pi/agent/rsi/rsi-config.json` (or `<PI_RSI_DIR>/rsi-config.json`); file values override environment variables. Manage everything from Settings › RSI, including experience search and deletion.
 - Improvement reports and backups: `~/.pi/agent/rsi/improvements/` and `~/.pi/agent/rsi/backups/`; both move with `PI_RSI_DIR`.
 - Commands: `/rsi-status`, `/rsi-remember`, `/rsi-credit`, `/rsi-extract`, `/rsi-consolidate`, `/rsi-improve`.
-- Tool: `rsi_remember`.
+- Tools: `rsi_remember` stores an experience; `rsi_recall` searches experiences from every project, not just the current one.
+- Secrets such as API keys, JWTs, bearer tokens, emails, and local user paths are redacted before an experience is written.
 - Eval tasks: `~/.pi/agent/rsi/evals/*.jsonl` (or `<PI_RSI_DIR>/evals`). The target skill must be under `.pi/skills/` in the project.
-- Replay uses the bundled Node runtime and pi CLI. Set `PI_RSI_PI_BIN` to use another `pi` executable.
+- Replay uses the bundled Node runtime and pi CLI. Set `improve.piBin` in `rsi-config.json` or `PI_RSI_PI_BIN` to use another `pi` executable.
 - Automatic extraction defaults to `signal`. Set `PI_RSI_AUTO_EXTRACT=off` to disable it.
+- Pending extractions can be replayed from Settings › RSI or once per session with `maintenance.autoRetryPending`; the result is written to `rsi-pending-report.json`.
+- `npm run rsi:smoke` runs the improve pipeline in proposal-only mode without a model or CLI.
 
 Do not install a second copy of pi-rsi in the same project; duplicate command registration is unsupported.
 

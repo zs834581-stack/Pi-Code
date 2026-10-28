@@ -6,6 +6,7 @@
 - Files: 28
 - Note: The source working tree had uncommitted pi-rsi Plan 3 changes. The hashes below describe the copied working tree, not commit 0ec0feb alone.
 - Local patch: `improve/replay.ts` changed `const env: Record<string, string> = {};` to `const env = {} as NodeJS.ProcessEnv;` for `@types/node` 25 compatibility. Runtime behavior is unchanged; its hash below is the patched file.
+- Local patch: `extension.ts` redacts `trigger/action/evidence/bounds/tags` before `rsi_remember` and `/rsi-remember` write, and adds the `rsi_recall` tool. Intended for upstream sync; its hash below is the patched file.
 
 ## SHA-256
 0363984ab4ed3f1d978ae69439fc6b2ec6c6e05b95dbc8a3b682edbdd78811ef  episode.ts
@@ -31,7 +32,7 @@ c00fcbdf4cd628a6601df43d5dd624929eb7a13176ce62a66b36a789e8d4b06c  improve\evalse
 c15abd59d70240274bdb22f1923679f3ff6c2b02c1b1a9df2a355397f9d00bda  config.ts
 c3136fcdc246c62f586a2d98cfed7baa25fb8d3f9c2e9c376a0a53328955e711  improve\gate.ts
 d0c5adf48c8df44056cc27d48a82540259dce69f4c0f031619cd3a44ae6e7330  improve\proposal.ts
-d14cd40f43707cc59ab798f214f829b6abdda6edd792763e7aaa55e1a919e3cb  extension.ts
+b955c41c4eed26ec0dcbecde7496ebef3220b5b9ec97f35300a1dcfd4f318e75  extension.ts
 d6017b5eb46ef26241b7afa9ab63d4e854f18d100a6f0b09c9c5ea210c34a7ff  redact.ts
 da51359e2d1c4183b6d94f644b26a07b4bf8524c159980f9d8ebfa730f0d29d5  consolidate.ts
 ddaccd1b702154369940e8bd217b1d12a106a29de2d3b4511f137e4678683cf6  attribution.ts

@@ -78,12 +78,16 @@ Pi Agent 默认读取 Pi 的本地数据目录：
 本构建把 pi-rsi 作为内置扩展加载到项目会话；Chat 和子代理不会加载。
 
 - 经验文件：`~/.pi/agent/rsi/experience.jsonl`，可用 `PI_RSI_DIR` 改目录。
+- 内置配置：`~/.pi/agent/rsi/rsi-config.json`（或 `<PI_RSI_DIR>/rsi-config.json`），文件值优先于环境变量。可在“设置 › RSI”中管理全部配置、搜索和删除经验。
 - 改进报告和备份：`~/.pi/agent/rsi/improvements/` 与 `~/.pi/agent/rsi/backups/`，会随 `PI_RSI_DIR` 移动。
 - 命令：`/rsi-status`、`/rsi-remember`、`/rsi-credit`、`/rsi-extract`、`/rsi-consolidate`、`/rsi-improve`。
-- 工具：`rsi_remember`。
+- 工具：`rsi_remember` 保存经验；`rsi_recall` 检索所有项目的经验，不受当前项目目录限制。
+- 写入经验前会脱敏 API key、JWT、Bearer token、邮箱和本机用户路径等敏感信息。
 - 评测集：`~/.pi/agent/rsi/evals/*.jsonl`（或 `<PI_RSI_DIR>/evals`）；目标 skill 必须在项目的 `.pi/skills/` 下。
-- 回放使用桌面端自带 Node 和 pi CLI；可用 `PI_RSI_PI_BIN` 指定其他 pi。
+- 回放使用桌面端自带 Node 和 pi CLI；可在 `rsi-config.json` 设置 `improve.piBin`，或用 `PI_RSI_PI_BIN` 指定其他 pi。
 - 默认自动提取模式为 `signal`；设置 `PI_RSI_AUTO_EXTRACT=off` 可关闭。
+- 待处理提取可在“设置 › RSI”中重放，或通过 `maintenance.autoRetryPending` 在每个会话开始时自动重放一次；结果写入 `rsi-pending-report.json`。
+- `npm run rsi:smoke` 以 proposal-only 模式跑通 improve 管线，不需要模型或 CLI。
 
 不要在同一个项目中再安装一份 pi-rsi；重复注册命令不受支持。
 

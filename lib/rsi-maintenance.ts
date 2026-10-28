@@ -1,0 +1,176 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { RsiConfig } from "./pi-rsi/config.ts";
+import {
+  buildExtractionPrompt,
+  EXTRACTION_SYSTEM_PROMPT,
+  parseExtraction,
+  withTimeout,
+} from "./pi-rsi/extract.ts";
+import { withStoreLock } from "./pi-rsi/lock.ts";
+import { mergeInto } from "./pi-rsi/merge.ts";
+import {
+  defaultRsiDir,
+  experienceFilePath,
+  listPending,
+  loadExperiences,
+  prunePending,
+  removePending,
+  rewriteExperiences,
+  type PendingEntry,
+} from "./pi-rsi/store.ts";
+
+export const PENDING_REPORT_FILE = "rsi-pending-report.json";
+
+/** A model call shaped like the extraction completion the extension uses. */
+export interface PendingReplayCompleteRequest {
+  systemPrompt: string;
+  prompt: string;
+  signal: AbortSignal;
+}
+
+export type PendingReplayComplete = (request: PendingReplayCompleteRequest) => Promise<string>;
+
+export interface PendingRetryOptions {
+  /** Missing means "no model available"; pending items are kept untouched. */
+  complete?: PendingReplayComplete;
+  config: Pick<RsiConfig, "maxPerSession" | "timeoutMs" | "mergeThreshold" | "pendingTtlDays" | "pendingMax">;
+  /** Upper bound for this run, independent of `config.pendingMax`. */
+  max?: number;
+  now?: () => Date;
+}
+
+export interface PendingRetryResult {
+  attempted: number;
+  processed: number;
+  kept: number;
+  skipped: number;
+  /** Number of experiences merged or created by the successful replays. */
+  experiences: number;
+  error?: string;
+}
+
+export interface PendingReplayReport extends PendingRetryResult {
+  at: string;
+}
+
+export function pendingReportPath(dir: string = defaultRsiDir()): string {
+  return join(dir, PENDING_REPORT_FILE);
+}
+
+function emptyResult(kept = 0): PendingRetryResult {
+  return { attempted: 0, processed: 0, kept, skipped: 0, experiences: 0 };
+}
+
+function clampRunLimit(value: number | undefined, fallback: number): number {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  return Math.min(20, Math.max(1, Math.trunc(value)));
+}
+
+async function replayOne(
+  dir: string,
+  entry: PendingEntry,
+  options: PendingRetryOptions,
+  complete: PendingReplayComplete,
+  now: Date,
+): Promise<number> {
+  const signal = AbortSignal.timeout(options.config.timeoutMs);
+  const prompt = buildExtractionPrompt(entry.item.digest, entry.item.cwd);
+  const text = await withTimeout(
+    complete({ systemPrompt: EXTRACTION_SYSTEM_PROMPT, prompt, signal }),
+    options.config.timeoutMs,
+  );
+  const inputs = parseExtraction(text, entry.item.errors, options.config.maxPerSession);
+  if (inputs.length === 0) return 0;
+  await withStoreLock(dir, async () => {
+    const file = experienceFilePath(dir);
+    let list = await loadExperiences(file);
+    for (const input of inputs) {
+      list = mergeInto(
+        list,
+        { ...input, originCwd: input.originCwd ?? entry.item.cwd },
+        now,
+        options.config.mergeThreshold,
+      ).list;
+    }
+    await rewriteExperiences(file, list);
+  });
+  return inputs.length;
+}
+
+/**
+ * Replay queued extractions once. Mirrors `/rsi-consolidate`: prune first,
+ * remove each item that replays, keep the ones that fail so the next run can
+ * retry them. Never throws for a single bad item.
+ */
+export async function retryPendingExperiences(
+  dir: string = defaultRsiDir(),
+  options: PendingRetryOptions,
+  now: Date = options.now?.() ?? new Date(),
+): Promise<PendingRetryResult> {
+  const entries = await listPending(dir);
+  if (entries.length === 0) return emptyResult();
+
+  const complete = options.complete;
+  if (complete === undefined) {
+    return { ...emptyResult(entries.length), error: "no model available for extraction" };
+  }
+
+  await prunePending(dir, options.config.pendingTtlDays, options.config.pendingMax, now);
+  const remaining = await listPending(dir);
+  const limit = clampRunLimit(options.max, options.config.pendingMax);
+  const batch = remaining.slice(0, limit);
+  const result: PendingRetryResult = {
+    ...emptyResult(),
+    skipped: remaining.length - batch.length,
+  };
+
+  for (const entry of batch) {
+    result.attempted += 1;
+    try {
+      result.experiences += await replayOne(dir, entry, options, complete, now);
+      await removePending(entry.path);
+      result.processed += 1;
+    } catch {
+      result.kept += 1;
+    }
+  }
+
+  return result;
+}
+
+export async function readPendingReport(dir: string = defaultRsiDir()): Promise<PendingReplayReport | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(pendingReportPath(dir), "utf8"));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    const raw = parsed as Record<string, unknown>;
+    const number = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+    if (typeof raw.at !== "string") return undefined;
+    return {
+      at: raw.at,
+      attempted: number(raw.attempted),
+      processed: number(raw.processed),
+      kept: number(raw.kept),
+      skipped: number(raw.skipped),
+      experiences: number(raw.experiences),
+      ...(typeof raw.error === "string" ? { error: raw.error } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Persist the last replay outcome for the panel. Counts only; never digests. */
+export async function writePendingReport(
+  dir: string,
+  result: PendingRetryResult,
+  now: Date = new Date(),
+): Promise<PendingReplayReport> {
+  const report: PendingReplayReport = { at: now.toISOString(), ...result };
+  const path = pendingReportPath(dir);
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  await rename(tmp, path);
+  return report;
+}
