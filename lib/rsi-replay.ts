@@ -9,7 +9,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { ReplayOutcome, ReplayRequest, ReplayRunner } from "./pi-rsi/improve/types.ts";
 import { createReplayRunner } from "./pi-rsi/improve/replay.ts";
-import { resolvePiRsiReplayCommand } from "./rsi-extension.ts";
+import { resolvePiRsiReplayCommand, type PiRsiResolverOptions } from "./rsi-pi-bin.ts";
 
 /**
  * M2: replay an eval task in this process instead of spawning `pi --print`.
@@ -277,19 +277,31 @@ export interface ReplayStrategyOptions {
   dataDir: string;
   /** `improve.piBin` as written in rsi-config.json, without env/defaults. */
   filePiBin?: string;
+  /** Passed through to CLI discovery so a caller's project/executable wins. */
+  cwd?: string;
+  execPath?: string;
+  fileExists?: (path: string) => boolean;
+  warn?: (message: string) => void;
   /** Test seam for CLI discovery. */
-  resolveCli?: (options: { env: NodeJS.ProcessEnv; dataDir: string }) => ReturnType<typeof resolvePiRsiReplayCommand>;
+  resolveCli?: (options: PiRsiResolverOptions & { dataDir: string }) => ReturnType<typeof resolvePiRsiReplayCommand>;
 }
 
 /**
  * Prefer the CLI when the user (or the bundled layout) provides one, because it
- * has the exact `pi --print` semantics. Otherwise replay in this process, which
- * is the only option in a packaged desktop app.
+ * has the exact `pi --print` semantics. Otherwise replay in this process, the
+ * fallback for dev checkouts and packaged layouts without a discoverable CLI.
  */
 export function chooseReplayStrategy(options: ReplayStrategyOptions): ReplayStrategy {
   const env = options.env ?? process.env;
   const resolveCli = options.resolveCli ?? resolvePiRsiReplayCommand;
-  const cli = resolveCli({ env, dataDir: options.dataDir });
+  const cli = resolveCli({
+    env,
+    dataDir: options.dataDir,
+    ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+    ...(options.execPath === undefined ? {} : { execPath: options.execPath }),
+    ...(options.fileExists === undefined ? {} : { fileExists: options.fileExists }),
+    ...(options.warn === undefined ? {} : { warn: options.warn }),
+  });
   if (cli !== undefined) return { kind: "cli", piBin: cli.piBin, argsPrefix: cli.argsPrefix };
   // An explicit piBin is the user's choice: a stale absolute path must fail
   // loudly instead of silently replaying through another runtime.
@@ -300,11 +312,14 @@ export function chooseReplayStrategy(options: ReplayStrategyOptions): ReplayStra
   return { kind: "in-process" };
 }
 
-export function createReplayRunnerFor(strategy: ReplayStrategy): ReplayRunner {
+export function createReplayRunnerFor(
+  strategy: ReplayStrategy,
+  options: { agentDir?: string } = {},
+): ReplayRunner {
   return strategy.kind === "cli"
     ? createReplayRunner({
         piBin: strategy.piBin,
         ...(strategy.argsPrefix.length === 0 ? {} : { argsPrefix: strategy.argsPrefix }),
       })
-    : createInProcessReplayRunner();
+    : createInProcessReplayRunner(options.agentDir === undefined ? {} : { agentDir: options.agentDir });
 }

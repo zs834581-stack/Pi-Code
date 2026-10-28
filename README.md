@@ -86,7 +86,7 @@ This build embeds pi-rsi as a built-in extension for project sessions. Chats and
 - Tools: `rsi_remember` stores an experience; `rsi_recall` searches experiences from every project, not just the current one.
 - Secrets such as API keys, JWTs, bearer tokens, emails, and local user paths are redacted before an experience is written.
 - Eval tasks: `~/.pi/agent/rsi/evals/*.jsonl` (or `<PI_RSI_DIR>/evals`). The target skill must be under `.pi/skills/` in the project.
-- Replay prefers a `pi` CLI: one you configure in `rsi-config.json` (`improve.piBin`) or `PI_RSI_PI_BIN`, otherwise the bundled CLI. Without a CLI it replays in process through the pi SDK, which is what a packaged desktop build uses. Settings › RSI suggests the configured, environment, and `PATH` executables, and offers a file picker on desktop.
+- Replay prefers a `pi` CLI: one you configure in `rsi-config.json` (`improve.piBin`) or `PI_RSI_PI_BIN`, otherwise the bundled CLI. Without a CLI it replays in process through the pi SDK. This applies to both Settings › RSI and `/rsi-improve`. Settings › RSI suggests the configured, environment, and `PATH` executables, and offers a file picker on desktop.
 - Automatic extraction defaults to `signal`. Set `PI_RSI_AUTO_EXTRACT=off` to disable it.
 - Pending extractions can be replayed from Settings › RSI or once per session with `maintenance.autoRetryPending`; the result is written to `rsi-pending-report.json`. Replaying also consolidates the store, so the active cap holds after recovery.
 - `npm run rsi:smoke` runs the improve pipeline in proposal-only mode without a model or CLI.
