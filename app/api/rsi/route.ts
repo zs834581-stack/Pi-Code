@@ -6,7 +6,9 @@ import { createModelRuntimeWithExtensions } from "@/lib/model-runtime";
 import { completeRsiText, pickRsiModel, type RsiModel } from "@/lib/rsi-completion";
 import { rsiDelete, rsiList, rsiRunConsolidate, rsiStatus, rsiUpdate, type RsiListFilter } from "@/lib/rsi-api";
 import { effectiveRsiSettings, rsiConfigPath } from "@/lib/rsi-config";
-import { resolvePiRsiDataDir, resolvePiRsiReplayCommand } from "@/lib/rsi-extension";
+import { readRsiJob, startRsiJob } from "@/lib/rsi-jobs";
+import { resolvePiRsiDataDir } from "@/lib/rsi-extension";
+import { chooseReplayStrategy, createReplayRunnerFor } from "@/lib/rsi-replay";
 import {
   readPendingReport,
   retryPendingExperiences,
@@ -17,7 +19,6 @@ import type { ExperienceKind } from "@/lib/pi-rsi/types";
 import { listPending } from "@/lib/pi-rsi/store";
 import { createJudge } from "@/lib/pi-rsi/improve/judge";
 import { rollbackImprovement } from "@/lib/pi-rsi/improve/promote";
-import { createReplayRunner } from "@/lib/pi-rsi/improve/replay";
 import { runImprovement } from "@/lib/pi-rsi/improve/run";
 
 export const dynamic = "force-dynamic";
@@ -75,6 +76,12 @@ function improveSummary(report: ImprovementReport) {
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
+  const jobId = url.searchParams.get("job");
+  if (jobId !== null && jobId.length > 0) {
+    const job = readRsiJob(jobId);
+    if (job === undefined) return errorResponse(`No improvement job ${jobId}`, 404);
+    return NextResponse.json({ job });
+  }
   const dir = rsiDir();
   const query: RsiListFilter = {};
   const kind = url.searchParams.get("kind");
@@ -171,56 +178,64 @@ export async function POST(req: Request) {
       case "improve": {
         if (typeof body.cwd !== "string" || body.cwd.length === 0) return errorResponse("Missing cwd");
         if (!(await isCwdAllowed(body.cwd))) return errorResponse("cwd is not an allowed project folder", 403);
-        const settings = effectiveRsiSettings(dir);
-        const skill = typeof body.skill === "string" && body.skill.trim().length > 0 ? body.skill.trim() : undefined;
-        const proposalOnly = body.proposalOnly === true;
-        const completion = proposalOnly ? undefined : await openCompletion(settings.improve.model ?? settings.config.model);
-        const replay = resolvePiRsiReplayCommand({ env: process.env, dataDir: dir });
-        const runner = createReplayRunner({
-          piBin: replay?.piBin ?? settings.improve.piBin,
-          ...(replay === undefined ? {} : { argsPrefix: replay.argsPrefix }),
-        });
-        const judge = completion === undefined
-          ? {
-              async judge() {
-                return { pass: false, reason: "no judge model available", error: "network" as const };
-              },
-            }
-          : createJudge(
-              {
-                complete: (prompt, options) => completeRsiText(completion.runtime, completion.model, {
-                  systemPrompt: "You grade agent eval output. Return only the requested JSON object.",
-                  prompt,
-                  maxTokens: 400,
-                  temperature: 0,
-                  signal: AbortSignal.timeout(options.timeoutMs),
-                }).then((text) => ({ text })),
-              },
-              {
-                ...(settings.improve.model === undefined ? {} : { model: settings.improve.model }),
-                timeoutMs: settings.improve.timeoutMs,
-              },
-            );
-        const outcome = await runImprovement({
-          cwd: body.cwd,
-          rsiDir: dir,
-          config: settings.improve,
-          deps: { runner, judge, now: () => new Date() },
-          ...(skill === undefined ? {} : { skill }),
-          ...(process.env.PI_RSI_SKILL === undefined ? {} : { envSkill: process.env.PI_RSI_SKILL }),
-          proposalOnly,
-          dryRun: body.dryRun === true,
-          force: body.force === true,
-          ...(typeof body.runs === "number" ? { runs: body.runs } : {}),
-          modelAvailable: completion !== undefined,
-        });
-        return NextResponse.json({
-          ok: outcome.ok,
-          status: outcome.status,
-          message: outcome.message,
-          ...(outcome.improvementId === undefined ? {} : { improvementId: outcome.improvementId }),
-          ...(outcome.report === undefined ? {} : { report: improveSummary(outcome.report) }),
-        });
+        const cwd = body.cwd;
+        const runImprove = async () => {
+          const settings = effectiveRsiSettings(dir);
+          const skill = typeof body.skill === "string" && body.skill.trim().length > 0 ? body.skill.trim() : undefined;
+          const proposalOnly = body.proposalOnly === true;
+          const completion = proposalOnly ? undefined : await openCompletion(settings.improve.model ?? settings.config.model);
+          const replay = chooseReplayStrategy({
+            env: process.env,
+            dataDir: dir,
+            filePiBin: settings.file.improve?.piBin,
+          });
+          const runner = createReplayRunnerFor(replay);
+          const judge = completion === undefined
+            ? {
+                async judge() {
+                  return { pass: false, reason: "no judge model available", error: "network" as const };
+                },
+              }
+            : createJudge(
+                {
+                  complete: (prompt, options) => completeRsiText(completion.runtime, completion.model, {
+                    systemPrompt: "You grade agent eval output. Return only the requested JSON object.",
+                    prompt,
+                    maxTokens: 400,
+                    temperature: 0,
+                    signal: AbortSignal.timeout(options.timeoutMs),
+                  }).then((text) => ({ text })),
+                },
+                {
+                  ...(settings.improve.model === undefined ? {} : { model: settings.improve.model }),
+                  timeoutMs: settings.improve.timeoutMs,
+                },
+              );
+          const outcome = await runImprovement({
+            cwd,
+            rsiDir: dir,
+            config: settings.improve,
+            deps: { runner, judge, now: () => new Date() },
+            ...(skill === undefined ? {} : { skill }),
+            ...(process.env.PI_RSI_SKILL === undefined ? {} : { envSkill: process.env.PI_RSI_SKILL }),
+            proposalOnly,
+            dryRun: body.dryRun === true,
+            force: body.force === true,
+            ...(typeof body.runs === "number" ? { runs: body.runs } : {}),
+            modelAvailable: completion !== undefined,
+          });
+          return {
+            ok: outcome.ok,
+            status: outcome.status,
+            message: outcome.message,
+            ...(outcome.improvementId === undefined ? {} : { improvementId: outcome.improvementId }),
+            ...(outcome.report === undefined ? {} : { report: improveSummary(outcome.report) }),
+          };
+        };
+        if (body.background === true) {
+          return NextResponse.json({ job: startRsiJob(cwd, runImprove) }, { status: 202 });
+        }
+        return NextResponse.json(await runImprove());
       }
       case "rollback": {
         if (typeof body.cwd !== "string" || body.cwd.length === 0) return errorResponse("Missing cwd");

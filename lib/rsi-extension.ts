@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, delimiter, isAbsolute, join, resolve } from "node:path";
 import {
   getAgentDir,
   type ExtensionAPI,
@@ -9,6 +9,7 @@ import {
   type InlineExtension,
 } from "@earendil-works/pi-coding-agent";
 import rsiExtension, { type RsiOptions } from "./pi-rsi/extension.ts";
+import { consolidateStore } from "./pi-rsi/consolidate.ts";
 import { EXTRACTION_SYSTEM_PROMPT } from "./pi-rsi/extract.ts";
 import { createReplayRunner } from "./pi-rsi/improve/replay.ts";
 import { effectiveRsiSettings, readRsiFileConfig, rsiConfigPath } from "./rsi-config.ts";
@@ -95,6 +96,32 @@ export function resolvePiRsiReplayCommand(
   return undefined;
 }
 
+/**
+ * `improve.piBin` values the settings panel offers as suggestions: the value
+ * already in rsi-config.json, `PI_RSI_PI_BIN`, and every `pi` executable on
+ * PATH. Free text stays valid, so an executable outside these still works.
+ */
+export function resolvePiBinCandidates(options: PiRsiResolverOptions = {}): string[] {
+  const env = options.env ?? process.env;
+  const exists = options.fileExists ?? existsSync;
+  const candidates: string[] = [];
+  const add = (value: string | undefined) => {
+    const trimmed = value?.trim();
+    if (trimmed !== undefined && trimmed.length > 0 && !candidates.includes(trimmed)) candidates.push(trimmed);
+  };
+  if (options.dataDir !== undefined) add(readRsiFileConfig(options.dataDir).improve?.piBin);
+  add(env.PI_RSI_PI_BIN);
+  const names = process.platform === "win32" ? ["pi.cmd", "pi.exe", "pi.bat", "pi"] : ["pi"];
+  for (const directory of (env.PATH ?? "").split(delimiter)) {
+    if (directory.trim().length === 0) continue;
+    for (const name of names) {
+      const candidate = join(directory, name);
+      if (exists(candidate)) add(candidate);
+    }
+  }
+  return candidates;
+}
+
 export interface PiWebRsiExtensionOptions extends PiRsiResolverOptions {
   rsiFactory?: (pi: ExtensionAPI, options?: RsiOptions) => void;
 }
@@ -155,6 +182,15 @@ function registerPendingReplay(
         max: maintenance.retryPendingMax,
       });
       await writePendingReport(dataDir, result);
+      // M4 closes the loop: once a replay lands new experiences, apply the same
+      // merge/revive/archive pass `/rsi-consolidate` runs, without replaying the
+      // queue a second time. Nothing replayed means nothing to consolidate.
+      if (result.processed > 0) {
+        await consolidateStore(dataDir, {
+          maxActive: settings.config.maxActive,
+          threshold: settings.config.mergeThreshold,
+        });
+      }
     } catch {
       // Maintenance must never break the session.
     }

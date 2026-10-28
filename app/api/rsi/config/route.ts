@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { effectiveRsiSettings, readRsiFileConfigResult, rsiConfigPath, writeRsiFileConfig } from "@/lib/rsi-config";
-import { resolvePiRsiDataDir } from "@/lib/rsi-extension";
+import { resolvePiBinCandidates, resolvePiRsiDataDir } from "@/lib/rsi-extension";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +17,7 @@ function view(dir: string) {
     config: effective.config,
     improve: effective.improve,
     maintenance: effective.maintenance,
+    piBinCandidates: resolvePiBinCandidates({ env: process.env, dataDir: dir }),
     ...(read.error === undefined ? {} : { error: read.error }),
   };
 }

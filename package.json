@@ -49,6 +49,8 @@
     "release:verify": "node scripts/verify-release-components.mjs",
     "drift": "node scripts/measure-fork-drift.mjs",
     "rsi:smoke": "node scripts/rsi-improve-smoke.mjs",
+    "rsi:sync": "node scripts/sync-pi-rsi.mjs",
+    "rsi:sync:check": "node scripts/sync-pi-rsi.mjs --check",
     "preview-runtime": "node scripts/build-preview-runtime.mjs",
     "desktop:verify": "node scripts/verify-packaged-codemode.mjs",
     "test:release-tools": "node --test scripts/*.test.mjs",

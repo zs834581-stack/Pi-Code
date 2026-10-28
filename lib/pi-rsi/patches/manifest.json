@@ -1,0 +1,12 @@
+{
+  "patches": [
+    {
+      "file": "extension.ts.patch",
+      "description": "Redacts `trigger`/`action`/`evidence`/`bounds`/`tags` before `rsi_remember` and `/rsi-remember` write, and adds the `rsi_recall` tool. Intended for upstream sync."
+    },
+    {
+      "file": "improve/replay.ts.patch",
+      "description": "Types the replay environment as `NodeJS.ProcessEnv` for `@types/node` 25. Runtime behavior is unchanged."
+    }
+  ]
+}

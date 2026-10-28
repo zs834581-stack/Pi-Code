@@ -901,6 +901,17 @@ export interface RsiExperienceInfo {
   stats: { injected: number; adopted: number; succeeded: number; failed: number };
 }
 
+/** Fields Settings › RSI can rewrite through `action: "update"`. */
+export interface RsiExperiencePatch {
+  kind?: RsiExperienceKind;
+  tags?: string[];
+  trigger?: string;
+  action?: string;
+  evidence?: string;
+  bounds?: string;
+  weight?: number;
+}
+
 export interface RsiStatusInfo {
   active: number;
   total: number;
@@ -986,6 +997,8 @@ export interface RsiConfigResponse {
   config: RsiConfigInfo;
   improve: RsiImproveInfo;
   maintenance: RsiMaintenanceInfo;
+  /** `improve.piBin` values worth offering: configured, env, PATH, bundled CLI. */
+  piBinCandidates: string[];
   error?: string;
 }
 
@@ -1033,6 +1046,21 @@ export interface RsiImproveResponse {
   improvementId?: string;
   report?: RsiImproveReportInfo;
   error?: string;
+}
+
+/** A background improvement, as `POST /api/rsi` starts it and `GET ?job=` reports it. */
+export interface RsiJobInfo {
+  id: string;
+  cwd: string;
+  status: "running" | "done" | "error";
+  startedAt: string;
+  finishedAt?: string;
+  elapsedMs: number;
+  result?: RsiImproveResponse;
+}
+
+export interface RsiJobResponse {
+  job: RsiJobInfo;
 }
 
 export interface RsiRollbackResponse {

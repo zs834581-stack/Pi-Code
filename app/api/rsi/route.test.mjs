@@ -83,3 +83,9 @@ test("POST rejects malformed and unknown requests", async () => {
   assert.equal((await POST(post(JSON.stringify({ action: "update", id: "x" })))).status, 400);
   assert.equal((await POST(post(JSON.stringify({ action: "improve" })))).status, 400);
 });
+
+test("GET reports an unknown improvement job instead of an empty list", async () => {
+  const response = await GET(new Request("http://localhost/api/rsi?job=missing"));
+  assert.equal(response.status, 404);
+  assert.deepEqual(await response.json(), { error: "No improvement job missing" });
+});

@@ -30,6 +30,7 @@ test("GET reports defaults and the config path without a file", async () => {
   assert.deepEqual(body.file, {});
   assert.equal(body.config.autoExtract, "signal");
   assert.equal(body.maintenance.autoRetryPending, false);
+  assert.ok(Array.isArray(body.piBinCandidates));
 });
 
 test("PUT persists sanitized settings that GET then reports as effective", async () => {
@@ -55,6 +56,7 @@ test("PUT persists sanitized settings that GET then reports as effective", async
 
   const reread = await (await GET()).json();
   assert.deepEqual(reread.file, written);
+  assert.ok(reread.piBinCandidates.includes("/opt/pi"), "the configured piBin is offered as a suggestion");
 });
 
 test("PUT rejects malformed bodies and refuses to overwrite a corrupt file", async () => {

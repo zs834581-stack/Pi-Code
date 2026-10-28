@@ -9544,3 +9544,82 @@ html.dark .settings-background-swatch {
     flex-basis: 120px;
   }
 }
+
+.settings-rsi-subheading {
+  margin: 4px 0 6px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.settings-rsi-top-list {
+  margin: 0 0 10px;
+  padding-left: 18px;
+  color: var(--text-muted);
+  font-size: var(--fs-small);
+}
+
+.settings-rsi-top-list li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.settings-rsi-top-trigger {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-rsi-stats-line {
+  margin: 2px 0 6px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.settings-rsi-improve {
+  margin-top: 10px;
+}
+
+.settings-rsi-textarea {
+  min-height: 62px;
+  resize: vertical;
+  font: inherit;
+}
+
+.settings-rsi-edit {
+  margin-bottom: 4px;
+}
+
+.settings-rsi-progress {
+  margin: 6px 0 0;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.settings-rsi-progress.is-error {
+  color: var(--danger);
+}
+
+@media (max-width: 640px) {
+  .settings-rsi-top-list li {
+    flex-direction: column;
+    gap: 2px;
+  }
+}
+
+.settings-rsi-combobox-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.settings-rsi-combobox-row .settings-rsi-input {
+  flex: 1;
+  min-width: 0;
+}
