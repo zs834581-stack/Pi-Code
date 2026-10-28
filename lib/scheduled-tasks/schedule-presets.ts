@@ -4,6 +4,8 @@
  * browser can use it.
  */
 
+import type { ScheduledRsiIntent } from "./types";
+
 export type SchedulePreset = "hourly" | "daily" | "weekdays" | "weekly";
 
 export interface PresetSpec {
@@ -49,6 +51,44 @@ export function presetFromCron(expr: string): PresetSpec | null {
 
 export function formatClock(hour: number, minute: number): string {
   return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
+/**
+ * One-click RSI schedules. A user who wants the flywheel to run on its own
+ * should not have to know that "improve" needs a cron at 03:00, no prompt and a
+ * time limit — the preset fills all of it in, and the form stays editable.
+ */
+export interface RsiTaskPreset {
+  id: "nightly-improve" | "hourly-consolidate";
+  /** i18n key for the button label. */
+  labelKey: string;
+  cron: string;
+  rsiIntent: Exclude<ScheduledRsiIntent, "none">;
+  toolPreset: "none";
+  maxDurationMin: number;
+}
+
+export const RSI_PRESETS: readonly RsiTaskPreset[] = [
+  {
+    id: "nightly-improve",
+    labelKey: "scheduled.preset.nightlyImprove",
+    cron: "0 3 * * *",
+    rsiIntent: "improve",
+    toolPreset: "none",
+    maxDurationMin: 30,
+  },
+  {
+    id: "hourly-consolidate",
+    labelKey: "scheduled.preset.hourlyConsolidate",
+    cron: "0 * * * *",
+    rsiIntent: "consolidate",
+    toolPreset: "none",
+    maxDurationMin: 20,
+  },
+];
+
+export function findRsiPreset(id: string): RsiTaskPreset | undefined {
+  return RSI_PRESETS.find((preset) => preset.id === id);
 }
 
 /** "09:30" to { hour, minute }, or null when it is not a valid 24-hour time. */

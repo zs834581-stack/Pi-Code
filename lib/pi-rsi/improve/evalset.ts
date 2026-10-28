@@ -79,7 +79,7 @@ function validateCheck(value: unknown, where: string): Check {
 	throw new Error(`${where}: unknown check type: ${type}`);
 }
 
-function validateTask(value: unknown, where: string): EvalTask {
+export function validateTask(value: unknown, where: string): EvalTask {
 	const raw = record(value, where);
 	const id = requiredString(raw, "id", where);
 	if (!ID.test(id) || id.includes("..")) throw new Error(`${where}: invalid id: ${id}`);

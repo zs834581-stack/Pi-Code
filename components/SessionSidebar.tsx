@@ -2368,6 +2368,7 @@ function SessionItem({
   // A chat with a folder asks in a dialog, which can also move the folder to the Trash.
   const [folderDeleteOpen, setFolderDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [solidifying, setSolidifying] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [treeFocused, setTreeFocused] = useState(false);
@@ -2409,6 +2410,37 @@ function SessionItem({
   const reportActionError = useCallback((message: string) => {
     appNotify.error({ message });
   }, []);
+
+  // RSI flywheel entry point: freeze this session into a regression case so a
+  // later improvement run can be judged against it. The API rejects sessions
+  // that did not finish cleanly, so the error path is the normal one for
+  // aborted chats.
+  const solidifySession = useCallback(async () => {
+    if (session.transient || solidifying) return;
+    setSolidifying(true);
+    try {
+      const res = await fetch("/api/rsi/evals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: session.id,
+          ...(session.cwd ? { cwd: session.cwd } : {}),
+          autoRubric: true,
+        }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        reportActionError(t("rsi.solidifyFailed", { error: body.error ?? `HTTP ${res.status}` }));
+        return;
+      }
+      const body = (await res.json()) as { task?: { id?: string } };
+      appNotify.success({ message: t("rsi.solidifyDone", { id: body.task?.id ?? "" }) });
+    } catch (e) {
+      reportActionError(t("rsi.solidifyFailed", { error: e instanceof Error ? e.message : String(e) }));
+    } finally {
+      setSolidifying(false);
+    }
+  }, [reportActionError, session.cwd, session.id, session.transient, solidifying, t]);
 
   const commitRename = useCallback(async () => {
     const name = renameValue.trim();
@@ -2473,6 +2505,7 @@ function SessionItem({
       ...(chatActions
         ? [{ label: t(chatActions.archived ? "sidebar.unarchiveChat" : "sidebar.archiveChat"), onSelect: chatActions.onToggleArchive }]
         : []),
+      { label: t("rsi.solidifyMenuItem"), onSelect: () => { void solidifySession(); } },
       { label: t("sidebar.delete"), onSelect: beginDeleteConfirmation },
       { kind: "separator" },
       {
@@ -2486,7 +2519,7 @@ function SessionItem({
     ], at);
     setMenuOpen(false);
     return shown;
-  }, [beginDeleteConfirmation, chatActions, onContinueInProject, session, locale, startRename, t]);
+  }, [beginDeleteConfirmation, chatActions, onContinueInProject, session, locale, solidifySession, startRename, t]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     const handled = dispatchSessionRowContextMenu({
@@ -2518,7 +2551,7 @@ function SessionItem({
     if (menuOpen) { setMenuOpen(false); return; }
     const rect = e.currentTarget.getBoundingClientRect();
     const openDomMenu = () => {
-      const estHeight = 124 + (onContinueInProject ? 30 : 0) + (chatActions ? 60 : 0);
+      const estHeight = 154 + (onContinueInProject ? 30 : 0) + (chatActions ? 60 : 0);
       const left = Math.max(8, Math.min(rect.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - 8));
       let top = rect.bottom + 4;
       if (top + estHeight > window.innerHeight - 8) top = rect.top - estHeight - 4;
@@ -2881,6 +2914,26 @@ function SessionItem({
                   </svg>
                   {t(chatActions.archived ? "sidebar.unarchiveChat" : "sidebar.archiveChat")}
                 </button>
+              )}
+              {!session.transient && (
+                <button
+                  role="menuitem"
+                  disabled={solidifying}
+                  onClick={() => { setMenuOpen(false); void solidifySession(); }}
+                  style={{
+                    display: "flex", alignItems: "center", gap: 8,
+                    width: "100%", height: 30, padding: "0 8px",
+                    background: "transparent", border: 0, borderRadius: 7,
+                    color: "var(--text)", cursor: solidifying ? "default" : "pointer",
+                    fontSize: 13, textAlign: "left", opacity: solidifying ? 0.6 : 1,
+                  }}
+                >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                  <path d="M9 11l3 3 8-8" />
+                  <path d="M20 12v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9" />
+                </svg>
+                {t("rsi.solidifyMenuItem")}
+              </button>
               )}
               <button
                 role="menuitem"

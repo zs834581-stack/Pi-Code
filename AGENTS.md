@@ -6,7 +6,7 @@
 npm run dev   # port 30141
 ```
 
-Typecheck: `node_modules/.bin/tsc --noEmit` · Lint: `npm run lint`
+Typecheck: `node_modules/.bin/tsc --noEmit` · Lint: `npm run lint` (eslint + branding + `rsi:sync:check` + `lint:rsi`)
 
 **Never run `next build` during dev**: it pollutes `.next/` and breaks `npm run dev`.
 
@@ -90,6 +90,7 @@ app/api/
   desktop/read-images/route.ts    POST read natively-picked images into attachment payloads
   desktop/save/route.ts           POST copy a file to, or write bytes at, a natively-picked path
   artifacts/settings/route.ts     GET/PUT the "artifacts in the side panel" prompt switch
+  rsi/**                          GET list/status + (with ?jobId) improvement job; POST actions consolidate|retryPending|improve|rollback; config/ GET/PUT; evals/ solidify session→case; improvements/ list+diff; skill/ preview+write a SKILL.md skeleton; export/ JSON envelope or ?format=jsonl download; import/ merge|replace with a dryRun preview
 
 lib/
   agent-client.ts      typed fetch helper for /api/agent commands
@@ -111,13 +112,15 @@ lib/
   npx.ts               npx runner used by skill install
   pi-types.ts          local structural types for pi SDK objects
   rpc-manager.ts      AgentSessionWrapper + registry + startRpcSession
-  scheduled-tasks/    scheduler, runner, cron, store, run index for scheduled tasks (see docs/agents/scheduled-tasks.md)
+  scheduled-tasks/    scheduler, runner, cron, store, run index, maintenance window (window.ts) for scheduled tasks; rsi-runner.ts executes a task's RSI intent (consolidate|extract|improve) with no chat session (see docs/agents/scheduled-tasks.md)
   session-reader.ts   SessionManager wrappers + path cache + buildSessionContext adapter
   tool-presets.ts     PRESET_NONE/DEFAULT/FULL + getPresetFromTools()
   types.ts            shared TypeScript types
   normalize.ts        normalizeToolCalls() — field name mismatch between file format and our types
   workspace-state.ts  persisted session/cwd/file-tab restore for desktop cold starts
   worktree.ts         project/worktree resolution and git worktree operations
+  rsi-api.ts rsi-completion.ts rsi-config.ts rsi-extension.ts rsi-eval-ingest.ts rsi-jobs.ts rsi-maintenance.ts rsi-observe.ts rsi-pi-bin.ts rsi-replay.ts rsi-runtime.ts rsi-improve-service.ts rsi-skill-gen.ts rsi-transfer.ts rsi-transfer-name.ts rsi-ui.ts  fork-layer RSI glue: config, jobs, UI strings, extension wiring, model completion, the shared gated improve run, experience→skill skeletons, session→eval solidify, experience-health aggregation, experience import/export (merge rules + the shared download name)
+  pi-rsi/             vendored recursive-self-improvement engine (see docs/agents/rsi.md); eslint-ignored, linted by Biome instead (`npm run lint:rsi`, formatter off on purpose); UPSTREAM.md + patches/ track the fork, `npm run rsi:sync:check` verifies it
 
 components/
   AppShell.tsx        layout + URL state + tab management
@@ -142,6 +145,7 @@ components/
   FileIcons.tsx       file icon helpers
   FileViewer.tsx      file content in a tab
   TabBar.tsx          tab bar (Chat + open file tabs)
+  RsiSettingsSection.tsx  Settings › RSI panel: status, top-5 experiences, consolidate/retry/improve/rollback actions
 
 hooks/
   useAgentSession.ts       messages, streaming, SSE, fork/navigate, reconciliation; built-in slash commands (/session, bare /mcp)
@@ -170,6 +174,7 @@ Read the doc for the area you touch before changing it. Upstream docs (no prefix
 - [settings-ui.md](docs/agents/settings-ui.md): Plugins and Skills routes, sidebar group switches, the shared `SettingsUi` blocks every settings panel and add pane uses. Files: `app/api/plugins/**`, `app/api/skills/**`, `components/SettingsUi.tsx`, `components/settings-ui-helpers.ts`, `components/SkillsConfig.tsx`, `components/PluginsConfig.tsx`; also before adding a settings section or add pane.
 - [subagents.md](docs/agents/subagents.md): the built-in subagent setting, profiles and their files, run status, completion notifications. Files: `lib/subagent*.ts`, `app/api/subagents/**`, `components/AgentsConfig.tsx`.
 - [scheduled-tasks.md](docs/agents/scheduled-tasks.md): scheduled tasks (the Scheduled page): server-side scheduler and its lease, catch-up and overlap rules, read-only default, the run index that hides runs from the project tree, why shared state is on `globalThis`. Files: `lib/scheduled-tasks/**`, `app/api/scheduled-tasks/**`, `instrumentation-node.ts`, `hooks/useScheduledTasks.ts`, `components/scheduled/**`, the Scheduled row in `components/SessionSidebar.tsx`, the page overlay in `components/AppShell.tsx`.
+- [rsi.md](docs/agents/rsi.md): recursive self-improvement (fork layer): the experience lifecycle (extract → credit → score → consolidate → merge → store) and its `before_agent_start`/`agent_settled` hooks, the `/rsi-improve` proposal pipeline (replay + gate + evals + promote) and its `improvements/<id>/` output, the experience→skill skeleton generator, the `PI_RSI_*` config, and the scheduled-task `rsiIntent` bridge. Remaining work with priorities and acceptance criteria: [rsi-roadmap.md](docs/agents/rsi-roadmap.md). Files: `lib/pi-rsi/**`, `lib/rsi-*.ts`, `lib/scheduled-tasks/rsi-runner.ts`, `app/api/rsi/**`, `components/RsiSettingsSection.tsx`, `components/RsiImprovementsSection.tsx`, `components/RsiSkillSkeletonSection.tsx`, `components/RsiTransferSection.tsx` (export/import the store as a file).
 - [artifacts.md](docs/agents/artifacts.md): inline HTML/SVG/React previews and `:::artifact` blocks: what renders where, the sandbox rules and the desktop `about:srcdoc` allowance, the auto-run rule for scripted pages, the bundled React runtime (inlined, because sandboxed frames cannot reach localhost; `npm run preview-runtime` regenerates it), the fix flow and the prompt switch. Files: `lib/artifacts.ts`, `lib/artifact-store.ts`, `lib/html-preview.ts`, `lib/artifact-settings.ts`, `lib/artifact-guide-extension.ts`, `hooks/useArtifactPublisher.ts`, `hooks/useHtmlPreviewFrame.ts`, `lib/preview-runtime.ts`, `scripts/build-preview-runtime.mjs`, `public/preview-runtime/`, `components/Artifact*.tsx`, `components/HtmlPreview*.tsx`, `components/artifact-tabs.ts`, `app/api/artifacts/**`, `is_inline_frame_document` in `src-tauri/src/lib.rs`.
 - [client-platform.md](docs/agents/client-platform.md): mobile software keyboard and viewport height, completion sound. Files: `hooks/useViewportHeight.ts`, `hooks/useAudio.ts`, the keyboard-open CSS.
 
@@ -272,3 +277,13 @@ changes to shared choices also run `node e2e/option-controls.mjs`.
 --accent --user-bg --tool-bg
 --font-mono
 ```
+
+<!-- BEGIN:nextjs-agent-rules -->
+
+# This is NOT the Next.js you know
+
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
+<!-- END:nextjs-agent-rules -->

@@ -7816,6 +7816,7 @@ span.linenumber {
 .scheduled-tag--active { color: var(--success); }
 .scheduled-tag--attention,
 .scheduled-tag--write { color: var(--warning); }
+.scheduled-tag--rsi { color: var(--accent, var(--text)); }
 
 .scheduled-unread-count {
   min-width: 18px;
@@ -7968,6 +7969,13 @@ span.linenumber {
 
 .scheduled-field > label,
 .scheduled-fieldset > legend {
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+
+/* Preset row: same weight as a field label, without a label element so the
+   buttons stay one tab stop each. */
+.scheduled-preset-label {
   font-size: var(--fs-body);
   font-weight: 600;
 }
@@ -9358,6 +9366,53 @@ html.dark .settings-background-swatch {
   text-transform: uppercase;
 }
 
+.settings-rsi-stat.is-warn {
+  border-color: var(--warning);
+}
+
+.settings-rsi-stat.is-warn .settings-rsi-stat-value {
+  color: var(--warning);
+}
+
+.settings-rsi-decay {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-rsi-decay > li {
+  display: grid;
+  grid-template-columns: 72px 1fr max-content;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.settings-rsi-decay-label {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-rsi-bar {
+  display: block;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-panel);
+  border: var(--hairline) solid var(--border);
+  overflow: hidden;
+}
+
+.settings-rsi-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 120ms ease;
+}
+
 .settings-rsi-report {
   margin: 8px 0 0;
   color: var(--text-muted);
@@ -9407,6 +9462,30 @@ html.dark .settings-background-swatch {
   margin-top: 10px;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+/* A switch plus its name. The gap inside the pair stays smaller than the gap between
+   pairs, so which text belongs to which switch is unambiguous. */
+.settings-rsi-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-rsi-switch-label {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* Import/export controls sit above the experience filters: they act on the whole
+   store, not on the filtered view below them. */
+.settings-rsi-transfer {
+  margin-top: 10px;
+}
+
+.settings-rsi-transfer .settings-rsi-list {
+  margin: 4px 0 8px;
 }
 
 .settings-rsi-filters {
@@ -9622,4 +9701,131 @@ html.dark .settings-background-swatch {
 .settings-rsi-combobox-row .settings-rsi-input {
   flex: 1;
   min-width: 0;
+}
+
+.settings-rsi-improve-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.settings-rsi-improve-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.settings-rsi-improve-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.settings-rsi-improve-skill {
+  font-weight: 600;
+  color: var(--text);
+}
+.settings-rsi-gate {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.settings-rsi-gate.is-pass { color: #1f7a47; }
+.settings-rsi-gate.is-reject { color: var(--danger); }
+.settings-rsi-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  background: var(--bg-panel);
+}
+.settings-rsi-badge-applied { color: #1f7a47; border-color: #1f7a47; }
+.settings-rsi-badge-applied-unrecorded { color: #b9770e; border-color: #b9770e; }
+.settings-rsi-badge-rejected { color: var(--danger); border-color: var(--danger); }
+.settings-rsi-badge-dry-run { color: #3b6fb0; border-color: #3b6fb0; }
+.settings-rsi-badge-proposal-only { color: var(--text-muted); }
+.settings-rsi-improve-detail {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.settings-rsi-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+.settings-rsi-grid > span:nth-child(odd) { color: var(--text-dim); }
+.settings-rsi-block { margin-top: 12px; }
+.settings-rsi-block h4 { margin: 0 0 6px; font-size: 13px; color: var(--text); }
+.settings-rsi-error {
+  color: var(--danger);
+  font-size: 12px;
+}
+.settings-rsi-error-list {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--danger);
+  font-size: 12px;
+}
+.settings-rsi-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.settings-rsi-table th,
+.settings-rsi-table td {
+  border: 1px solid var(--border);
+  padding: 4px 8px;
+  text-align: left;
+}
+.settings-rsi-table th { background: var(--bg-panel); color: var(--text-dim); font-weight: 600; }
+.settings-rsi-table .is-pass { color: #1f7a47; font-weight: 600; }
+.settings-rsi-table .is-reject { color: var(--danger); font-weight: 600; }
+.settings-rsi-diff {
+  margin: 0;
+  padding: 8px;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre;
+  line-height: 1.45;
+}
+.settings-rsi-diff-add { color: #1f7a47; background: rgba(31,122,71,.12); display: block; }
+.settings-rsi-diff-del { color: var(--danger); background: rgba(220,53,69,.12); display: block; }
+.settings-rsi-diff-ctx { color: var(--text-dim); display: block; }
+.settings-rsi-apply-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+.settings-rsi-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+.settings-rsi-code {
+  margin: 0;
+  padding: 10px;
+  max-height: 360px;
+  overflow: auto;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
 }

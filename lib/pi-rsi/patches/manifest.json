@@ -7,6 +7,10 @@
     {
       "file": "improve/replay.ts.patch",
       "description": "Types the replay environment as `NodeJS.ProcessEnv` for `@types/node` 25. Runtime behavior is unchanged."
+    },
+    {
+      "file": "improve/evalset.ts.patch",
+      "description": "Exports `validateTask` so fork glue (`lib/rsi-eval-ingest.ts`) can re-validate a solidified eval case through the same path the pipeline uses. Intended for upstream sync."
     }
   ]
 }

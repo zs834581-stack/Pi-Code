@@ -2,24 +2,16 @@ import { join } from "node:path";
 import { NextResponse } from "next/server";
 import type { ImprovementReport } from "@/lib/pi-rsi/improve/types";
 import { isCwdAllowed } from "@/lib/file-access";
-import { createModelRuntimeWithExtensions } from "@/lib/model-runtime";
-import { completeRsiText, pickRsiModel, type RsiModel } from "@/lib/rsi-completion";
-import { rsiDelete, rsiList, rsiRunConsolidate, rsiStatus, rsiUpdate, type RsiListFilter } from "@/lib/rsi-api";
+import { rsiArchive, rsiDelete, rsiList, rsiRunConsolidate, rsiStatus, rsiUpdate, type RsiListFilter } from "@/lib/rsi-api";
 import { effectiveRsiSettings, rsiConfigPath } from "@/lib/rsi-config";
 import { readRsiJob, startRsiJob } from "@/lib/rsi-jobs";
 import { resolvePiRsiDataDir } from "@/lib/rsi-extension";
-import { chooseReplayStrategy, createReplayRunnerFor } from "@/lib/rsi-replay";
-import {
-  readPendingReport,
-  retryPendingExperiences,
-  writePendingReport,
-  type PendingReplayComplete,
-} from "@/lib/rsi-maintenance";
+import { openRsiCompletion } from "@/lib/rsi-runtime";
+import { runImproveForProject } from "@/lib/rsi-improve-service";
+import { readPendingReport, retryPendingExperiences, writePendingReport } from "@/lib/rsi-maintenance";
 import type { ExperienceKind } from "@/lib/pi-rsi/types";
 import { listPending } from "@/lib/pi-rsi/store";
-import { createJudge } from "@/lib/pi-rsi/improve/judge";
 import { rollbackImprovement } from "@/lib/pi-rsi/improve/promote";
-import { runImprovement } from "@/lib/pi-rsi/improve/run";
 
 export const dynamic = "force-dynamic";
 
@@ -39,23 +31,6 @@ function messageOf(error: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-interface ModelCompletion {
-  runtime: Awaited<ReturnType<typeof createModelRuntimeWithExtensions>>;
-  model: RsiModel;
-  complete: PendingReplayComplete;
-}
-
-async function openCompletion(spec?: string): Promise<ModelCompletion | undefined> {
-  const runtime = await createModelRuntimeWithExtensions();
-  const model = await pickRsiModel(runtime, spec);
-  if (model === undefined) return undefined;
-  return {
-    runtime,
-    model,
-    complete: (request) => completeRsiText(runtime, model, request),
-  };
 }
 
 function improveSummary(report: ImprovementReport) {
@@ -153,9 +128,15 @@ export async function POST(req: Request) {
         if (!deleted) return errorResponse(`No experience ${body.id}`, 404);
         return NextResponse.json({ deleted: true });
       }
+      case "archive": {
+        if (typeof body.id !== "string" || body.id.length === 0) return errorResponse("Missing id");
+        const archived = await rsiArchive(dir, body.id);
+        if (archived === undefined) return errorResponse(`No experience ${body.id}`, 404);
+        return NextResponse.json({ archived: archived.id });
+      }
       case "consolidate": {
         const settings = effectiveRsiSettings(dir);
-        const completion = await openCompletion(settings.config.model);
+        const completion = await openRsiCompletion(settings.config.model);
         const result = await rsiRunConsolidate(dir, {
           config: settings.config,
           ...(body.dryRun === true ? { dryRun: true } : {}),
@@ -165,7 +146,7 @@ export async function POST(req: Request) {
       }
       case "retryPending": {
         const settings = effectiveRsiSettings(dir);
-        const completion = await openCompletion(settings.config.model);
+        const completion = await openRsiCompletion(settings.config.model);
         const max = typeof body.max === "number" ? body.max : settings.maintenance.retryPendingMax;
         const result = await retryPendingExperiences(dir, {
           ...(completion === undefined ? {} : { complete: completion.complete }),
@@ -179,50 +160,16 @@ export async function POST(req: Request) {
         if (typeof body.cwd !== "string" || body.cwd.length === 0) return errorResponse("Missing cwd");
         if (!(await isCwdAllowed(body.cwd))) return errorResponse("cwd is not an allowed project folder", 403);
         const cwd = body.cwd;
+        const skill = typeof body.skill === "string" && body.skill.trim().length > 0 ? body.skill.trim() : undefined;
         const runImprove = async () => {
-          const settings = effectiveRsiSettings(dir);
-          const skill = typeof body.skill === "string" && body.skill.trim().length > 0 ? body.skill.trim() : undefined;
-          const proposalOnly = body.proposalOnly === true;
-          const completion = proposalOnly ? undefined : await openCompletion(settings.improve.model ?? settings.config.model);
-          const replay = chooseReplayStrategy({
-            env: process.env,
-            dataDir: dir,
-            filePiBin: settings.file.improve?.piBin,
-          });
-          const runner = createReplayRunnerFor(replay);
-          const judge = completion === undefined
-            ? {
-                async judge() {
-                  return { pass: false, reason: "no judge model available", error: "network" as const };
-                },
-              }
-            : createJudge(
-                {
-                  complete: (prompt, options) => completeRsiText(completion.runtime, completion.model, {
-                    systemPrompt: "You grade agent eval output. Return only the requested JSON object.",
-                    prompt,
-                    maxTokens: 400,
-                    temperature: 0,
-                    signal: AbortSignal.timeout(options.timeoutMs),
-                  }).then((text) => ({ text })),
-                },
-                {
-                  ...(settings.improve.model === undefined ? {} : { model: settings.improve.model }),
-                  timeoutMs: settings.improve.timeoutMs,
-                },
-              );
-          const outcome = await runImprovement({
+          const outcome = await runImproveForProject({
+            dir,
             cwd,
-            rsiDir: dir,
-            config: settings.improve,
-            deps: { runner, judge, now: () => new Date() },
             ...(skill === undefined ? {} : { skill }),
-            ...(process.env.PI_RSI_SKILL === undefined ? {} : { envSkill: process.env.PI_RSI_SKILL }),
-            proposalOnly,
+            proposalOnly: body.proposalOnly === true,
             dryRun: body.dryRun === true,
             force: body.force === true,
             ...(typeof body.runs === "number" ? { runs: body.runs } : {}),
-            modelAvailable: completion !== undefined,
           });
           return {
             ok: outcome.ok,

@@ -11,6 +11,7 @@ import {
   listPending,
   resolveExperience,
   rewriteExperiences,
+  saveArchive,
 } from "./pi-rsi/store.ts";
 import type { Experience, ExperienceKind } from "./pi-rsi/types.ts";
 import {
@@ -147,6 +148,40 @@ export async function rsiDelete(dir: string = defaultRsiDir(), id: string): Prom
       list.filter((experience) => experience.id !== found.id),
     );
     return true;
+  });
+}
+
+/**
+ * Move one experience to `archive/experience.jsonl` without deleting it.
+ *
+ * The observation panel needs this for zombies (injected many times, never
+ * adopted): dropping the row would lose the evidence that the lesson was tried
+ * and did not take, which is exactly what a later consolidation wants to see.
+ */
+export async function rsiArchive(
+  dir: string = defaultRsiDir(),
+  id: string,
+  now: Date = new Date(),
+): Promise<Experience | undefined> {
+  const file = experienceFilePath(dir);
+  return withStoreLock(dir, async () => {
+    const list = await loadExperiences(file);
+    const found = resolveExperience(list, id);
+    if (found === undefined) return undefined;
+    const archived: Experience = {
+      ...found,
+      tags: [...found.tags],
+      aliases: [...found.aliases],
+      stats: { ...found.stats },
+      updatedAt: now.toISOString(),
+    };
+    const archive = await loadArchive(dir);
+    await saveArchive(dir, [...archive.filter((entry) => entry.id !== archived.id), archived]);
+    await rewriteExperiences(
+      file,
+      list.filter((experience) => experience.id !== found.id),
+    );
+    return archived;
   });
 }
 

@@ -36,7 +36,8 @@ test("the vendored copy matches UPSTREAM.md and its patches", async () => {
   assert.deepEqual(result.problems, []);
   assert.ok(result.ok);
   assert.ok(result.fileCount > 0);
-  assert.equal(result.patchCount, 2);
+  // Bump this when a patch is added on purpose; an accidental one should fail here.
+  assert.equal(result.patchCount, 3);
 });
 
 test("hashing ignores CRLF checkouts", () => {

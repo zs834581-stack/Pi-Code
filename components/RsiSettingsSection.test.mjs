@@ -4,6 +4,7 @@ import test from "node:test";
 
 const source = (await readFile(new URL("./RsiSettingsSection.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 const panelSource = (await readFile(new URL("./SettingsPanel.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
+const skillSource = (await readFile(new URL("./RsiSkillSkeletonSection.tsx", import.meta.url), "utf8")).replace(/\r\n/g, "\n");
 
 test("mounts the RSI panel as its own settings section without a project", () => {
   assert.match(panelSource, /import \{ RsiSettingsSection \} from "\.\/RsiSettingsSection";/);
@@ -54,4 +55,17 @@ test("keeps the panel on shared settings controls and CSS classes", () => {
   assert.match(source, /from "\.\/SettingsUi"/);
   assert.match(source, /className="settings-rsi settings-general"/);
   assert.doesNotMatch(source, /style=\{\{/);
+});
+
+test("every RSI switch shows its name as visible text, not only a tooltip", () => {
+  // A bare ConfigSwitch renders no text of its own — the name lives in aria-label/title
+  // only. Two of them side by side under 目标技能 therefore looked like one control
+  // duplicated; "dry run" and "proposal only" are different things and the difference
+  // has to be readable without hovering.
+  assert.equal((source.match(/<ConfigSwitch\b/g) ?? []).length, 1, "switches render through LabeledSwitch");
+  assert.match(source, /function LabeledSwitch\(\{[\s\S]*?<ConfigSwitch[\s\S]*?settings-rsi-switch-label">\{label\}/);
+  assert.match(skillSource, /<ConfigSwitch[\s\S]*?settings-rsi-switch-label">\{t\("rsi\.skillOverwrite"\)\}/);
+  // A <label> cannot name a <button role="switch">, so the old wrapper named nothing.
+  assert.doesNotMatch(source, /<label className="settings-rsi-inline-switch">/);
+  assert.doesNotMatch(skillSource, /<label className="settings-rsi-inline-switch">/);
 });

@@ -11,11 +11,17 @@ includes the RSI settings panel and API, pending replay plus consolidation,
 and the in-process replay runner used when no `pi` CLI exists. Those files
 are not compared against upstream and need no patch.
 
+Static checks: this directory is linted by Biome (`npm run lint:rsi`), not
+ESLint. `biome.json` turns the **formatter off** for this tree on purpose —
+reformatting would change every hash in the table below and fight the patch
+machinery. Never run `biome format --write` (or `biome check --write`) on
+`lib/pi-rsi/`; fix the code, then regenerate the patch and hash instead.
+
 - Source: `pi-1.4.0-source.tar -> packages/pi-rsi/src`
 - Commit: `0ec0feb713bf94f029062254cb21226c2274b7e2`
 - Copied: 2026-10-27
 - Files: 28
-- Patches: 2
+- Patches: 3
 
 ## Local patches
 
@@ -24,6 +30,7 @@ to replay on the next pi release; fork-only behavior belongs in `lib/rsi-*.ts`.
 
 - `patches/extension.ts.patch` - Redacts `trigger`/`action`/`evidence`/`bounds`/`tags` before `rsi_remember` and `/rsi-remember` write, and adds the `rsi_recall` tool. Intended for upstream sync.
 - `patches/improve/replay.ts.patch` - Types the replay environment as `NodeJS.ProcessEnv` for `@types/node` 25. Runtime behavior is unchanged.
+- `patches/improve/evalset.ts.patch` - Exports `validateTask` so fork glue (`lib/rsi-eval-ingest.ts`) can re-validate a solidified eval case through the same path the pipeline uses. Intended for upstream sync.
 
 ## SHA-256
 
@@ -39,7 +46,7 @@ bffa08c07612ea55f114ca9a1ddef3249d34d11e9aabe5e538c8a19ea7ed505b  format.ts
 749db1c40a020ff73cad673670b4a0d0337ce28cfba5aec45de0f6765003d1bb  gate.ts
 484ef9263319cbed0ea418dce43d74e73096810286d4a3c5afd17f11871a55b9  improve/checks.ts
 71f2637376ec9e7209676503865ed9ab7339300db3e9c923ea4c6bae07e93016  improve/config.ts
-c00fcbdf4cd628a6601df43d5dd624929eb7a13176ce62a66b36a789e8d4b06c  improve/evalset.ts
+a72d053263dad0dd69e19a41cd57585658275e58cef8ab7b427a23566054db6b  improve/evalset.ts
 c3136fcdc246c62f586a2d98cfed7baa25fb8d3f9c2e9c376a0a53328955e711  improve/gate.ts
 b4b67ec9e422c7c092b6e1e1d2b0510e7968d88c84530e4d8e400cf2e106ff0f  improve/judge.ts
 6c8c17c0a3c22f23185f4f5a4c6b38069013201bd221b092a7d65abebc960d5d  improve/promote.ts

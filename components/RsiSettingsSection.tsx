@@ -19,6 +19,10 @@ import { isTauriDesktop, selectFilesNative } from "@/lib/desktop-native";
 import { AppCombobox } from "./AppCombobox";
 import { AppSelect } from "./AppSelect";
 import { ConfigButton, ConfigField, ConfigSwitch } from "./SettingsUi";
+import { RsiImprovementsSection } from "./RsiImprovementsSection";
+import { RsiObservationSection } from "./RsiObservationSection";
+import { RsiSkillSkeletonSection } from "./RsiSkillSkeletonSection";
+import { RsiTransferSection } from "./RsiTransferSection";
 
 type ModelOption = { id: string; name: string; provider: string };
 
@@ -98,6 +102,22 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
   const [improveRuns, setImproveRuns] = useState("");
   const [job, setJob] = useState<RsiJobInfo | null>(null);
 
+  // Regression eval cases (the improvement flywheel's data entry point).
+  const [evals, setEvals] = useState<Array<{ id: string; prompt: string; checkType: string; cwd?: string }>>([]);
+  const [evalsBusy, setEvalsBusy] = useState(false);
+  const [evalsError, setEvalsError] = useState("");
+  const [evalsNotice, setEvalsNotice] = useState("");
+  const [solidifySessionId, setSolidifySessionId] = useState("");
+  const [checkType, setCheckType] = useState<"model_rubric" | "regex" | "assert" | "reference">("model_rubric");
+  const [checkRubric, setCheckRubric] = useState("");
+  const [checkPattern, setCheckPattern] = useState("");
+  const [checkFlags, setCheckFlags] = useState("");
+  const [checkContains, setCheckContains] = useState("");
+  const [checkNotContains, setCheckNotContains] = useState("");
+  const [checkExitCode, setCheckExitCode] = useState("");
+  const [checkAnswer, setCheckAnswer] = useState("");
+  const [autoRubric, setAutoRubric] = useState(false);
+
   const load = useCallback(async () => {
     setBusy("refresh");
     setError("");
@@ -122,6 +142,14 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
 
   useEffect(() => { void load(); }, [load]);
 
+  // The observation panel fetches its own numbers, so an import has to remount it —
+  // otherwise the list refreshes while the health cards keep showing the old store.
+  const [dataVersion, setDataVersion] = useState(0);
+  const refreshAfterImport = useCallback(() => {
+    setDataVersion((value) => value + 1);
+    void load();
+  }, [load]);
+
   // The model list is the same one a chat can pick from: it honors the enabled
   // models setting and project trust. A failed load leaves the stored value
   // selectable on its own instead of clearing it.
@@ -135,6 +163,90 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
       .catch(() => { /* the picker then offers only the stored value */ });
     return () => { cancelled = true; };
   }, [cwd]);
+
+  const loadEvals = useCallback(async () => {
+    setEvalsBusy(true);
+    setEvalsError("");
+    try {
+      const response = await fetch("/api/rsi/evals", { cache: "no-store" });
+      if (!response.ok) throw new Error(await readError(response));
+      const body = await response.json() as {
+        tasks: Array<{ id: string; prompt: string; checkType: string; cwd?: string }>;
+      };
+      setEvals(body.tasks);
+    } catch (evalsLoadError) {
+      setEvalsError(evalsLoadError instanceof Error ? evalsLoadError.message : String(evalsLoadError));
+    } finally {
+      setEvalsBusy(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadEvals(); }, [loadEvals]);
+
+  const solidify = async () => {
+    setEvalsBusy(true);
+    setEvalsError("");
+    setEvalsNotice("");
+    try {
+      const payload: Record<string, unknown> = {
+        sessionId: solidifySessionId.trim(),
+        checkType,
+        autoRubric: autoRubric && checkRubric.trim().length === 0,
+      };
+      if (checkType === "model_rubric" && checkRubric.trim().length > 0) payload.rubric = checkRubric.trim();
+      if (checkType === "regex") {
+        payload.pattern = checkPattern.trim();
+        if (checkFlags.trim().length > 0) payload.flags = checkFlags.trim();
+      }
+      if (checkType === "assert") {
+        const contains = checkContains.split("\n").map((line) => line.trim()).filter(Boolean);
+        const notContains = checkNotContains.split("\n").map((line) => line.trim()).filter(Boolean);
+        if (contains.length > 0) payload.contains = contains;
+        if (notContains.length > 0) payload.notContains = notContains;
+        const exitCode = Number.parseInt(checkExitCode.trim(), 10);
+        if (Number.isInteger(exitCode)) payload.exitCode = exitCode;
+      }
+      if (checkType === "reference") payload.answer = checkAnswer.trim();
+      const response = await fetch("/api/rsi/evals", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const body = await response.json() as { task: { id: string } };
+      setEvalsNotice(t("rsi.evalsCreated", { id: body.task.id }));
+      setSolidifySessionId("");
+      setCheckRubric("");
+      setCheckPattern("");
+      setCheckFlags("");
+      setCheckContains("");
+      setCheckNotContains("");
+      setCheckExitCode("");
+      setCheckAnswer("");
+      setAutoRubric(false);
+      await loadEvals();
+    } catch (solidifyError) {
+      setEvalsError(solidifyError instanceof Error ? solidifyError.message : String(solidifyError));
+    } finally {
+      setEvalsBusy(false);
+    }
+  };
+
+  const deleteEval = async (id: string) => {
+    setEvalsBusy(true);
+    setEvalsError("");
+    setEvalsNotice("");
+    try {
+      const response = await fetch(`/api/rsi/evals?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!response.ok) throw new Error(await readError(response));
+      setEvalsNotice(t("rsi.evalsDeleted", { id }));
+      await loadEvals();
+    } catch (deleteError) {
+      setEvalsError(deleteError instanceof Error ? deleteError.message : String(deleteError));
+    } finally {
+      setEvalsBusy(false);
+    }
+  };
 
   const pollJob = useCallback(async (id: string) => {
     try {
@@ -445,12 +557,8 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
             </ConfigField>
           </div>
           <div className="settings-rsi-inline-switch">
-            <ConfigSwitch
-              checked={improveDryRun}
-              onChange={setImproveDryRun}
-              label={t("rsi.improveDryRun")}
-            />
-            <ConfigSwitch
+            <LabeledSwitch checked={improveDryRun} onChange={setImproveDryRun} label={t("rsi.improveDryRun")} />
+            <LabeledSwitch
               checked={improveProposalOnly}
               onChange={setImproveProposalOnly}
               label={t("rsi.improveProposalOnly")}
@@ -468,6 +576,155 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
           )}
         </section>
       )}
+
+      <RsiObservationSection key={dataVersion} />
+
+      <section className="settings-general-section">
+        <h3 className="settings-general-heading">{t("rsi.evalsTitle")}</h3>
+        <p className="settings-rsi-hint">{t("rsi.evalsDescription")}</p>
+
+        {evals.length === 0 ? (
+          <p className="settings-rsi-muted">{t("rsi.evalsEmpty")}</p>
+        ) : (
+          <ul className="settings-rsi-eval-list">
+            {evals.map((evalCase) => (
+              <li key={evalCase.id} className="settings-rsi-eval-row">
+                <code className="settings-rsi-id">{evalCase.id}</code>
+                <span className="settings-rsi-eval-type">{evalCase.checkType}</span>
+                <span className="settings-rsi-eval-prompt" title={evalCase.prompt}>{evalCase.prompt}</span>
+                <ConfigButton
+                  variant="ghost"
+                  size="small"
+                  disabled={evalsBusy}
+                  onClick={() => { void deleteEval(evalCase.id); }}
+                >
+                  {t("rsi.evalsDelete")}
+                </ConfigButton>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <h4 className="settings-rsi-subheading">{t("rsi.evalsSolidifyTitle")}</h4>
+        <div className="settings-rsi-form">
+          <ConfigField label={t("rsi.evalsSessionId")}>
+            <input
+              className="settings-rsi-input"
+              value={solidifySessionId}
+              placeholder={t("rsi.evalsSessionIdHint")}
+              onChange={(event) => setSolidifySessionId(event.target.value)}
+            />
+          </ConfigField>
+          <ConfigField label={t("rsi.evalsCheckType")}>
+            <AppSelect
+              className="settings-rsi-input"
+              aria-label={t("rsi.evalsCheckType")}
+              value={checkType}
+              onValueChange={(value) => setCheckType(value as typeof checkType)}
+              options={[
+                { value: "model_rubric", label: "model_rubric" },
+                { value: "regex", label: "regex" },
+                { value: "assert", label: "assert" },
+                { value: "reference", label: "reference" },
+              ]}
+            />
+          </ConfigField>
+          {checkType === "model_rubric" && (
+            <ConfigField label={t("rsi.evalsRubric")}>
+              <textarea
+                className="settings-rsi-input settings-rsi-textarea"
+                value={checkRubric}
+                placeholder={t("rsi.evalsRubricHint")}
+                onChange={(event) => setCheckRubric(event.target.value)}
+              />
+            </ConfigField>
+          )}
+          {checkType === "regex" && (
+            <>
+              <ConfigField label={t("rsi.evalsPattern")}>
+                <input
+                  className="settings-rsi-input"
+                  value={checkPattern}
+                  placeholder={t("rsi.evalsPatternHint")}
+                  onChange={(event) => setCheckPattern(event.target.value)}
+                />
+              </ConfigField>
+              <ConfigField label={t("rsi.evalsFlags")}>
+                <input
+                  className="settings-rsi-input"
+                  value={checkFlags}
+                  placeholder="i"
+                  onChange={(event) => setCheckFlags(event.target.value)}
+                />
+              </ConfigField>
+            </>
+          )}
+          {checkType === "assert" && (
+            <>
+              <ConfigField label={t("rsi.evalsContains")}>
+                <textarea
+                  className="settings-rsi-input settings-rsi-textarea"
+                  value={checkContains}
+                  placeholder={t("rsi.evalsContainsHint")}
+                  onChange={(event) => setCheckContains(event.target.value)}
+                />
+              </ConfigField>
+              <ConfigField label={t("rsi.evalsNotContains")}>
+                <textarea
+                  className="settings-rsi-input settings-rsi-textarea"
+                  value={checkNotContains}
+                  placeholder={t("rsi.evalsNotContainsHint")}
+                  onChange={(event) => setCheckNotContains(event.target.value)}
+                />
+              </ConfigField>
+              <ConfigField label={t("rsi.evalsExitCode")}>
+                <input
+                  className="settings-rsi-input"
+                  inputMode="numeric"
+                  value={checkExitCode}
+                  placeholder="0"
+                  onChange={(event) => setCheckExitCode(event.target.value)}
+                />
+              </ConfigField>
+            </>
+          )}
+          {checkType === "reference" && (
+            <ConfigField label={t("rsi.evalsAnswer")}>
+              <textarea
+                className="settings-rsi-input settings-rsi-textarea"
+                value={checkAnswer}
+                placeholder={t("rsi.evalsAnswerHint")}
+                onChange={(event) => setCheckAnswer(event.target.value)}
+              />
+            </ConfigField>
+          )}
+        </div>
+        {checkType === "model_rubric" && (
+          <div className="settings-rsi-inline-switch">
+            <LabeledSwitch checked={autoRubric} onChange={setAutoRubric} label={t("rsi.evalsAutoRubric")} />
+          </div>
+        )}
+        {evalsError !== "" && (
+          <p role="alert" className="settings-general-error">
+            {t("rsi.errorPrefix")} {evalsError}
+          </p>
+        )}
+        {evalsNotice !== "" && <p role="status" className="settings-rsi-notice">{evalsNotice}</p>}
+        <div className="settings-rsi-actions">
+          <ConfigButton
+            variant="primary"
+            size="small"
+            disabled={evalsBusy || solidifySessionId.trim().length === 0}
+            onClick={() => { void solidify(); }}
+          >
+            {t("rsi.evalsSolidify")}
+          </ConfigButton>
+        </div>
+      </section>
+
+      <RsiSkillSkeletonSection cwd={cwd} />
+
+      <RsiImprovementsSection cwd={cwd} />
 
       {config !== null && draft !== null && (
         <section className="settings-general-section">
@@ -553,7 +810,7 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
             </ConfigField>
           </div>
           <div className="settings-rsi-inline-switch">
-            <ConfigSwitch
+            <LabeledSwitch
               checked={draft.autoRetryPending}
               onChange={(value) => setDraft({ ...draft, autoRetryPending: value })}
               label={t("rsi.autoRetryPending")}
@@ -569,6 +826,7 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
 
       <section className="settings-general-section">
         <h3 className="settings-general-heading">{t("rsi.experiences")}</h3>
+        <RsiTransferSection onImported={refreshAfterImport} />
         <div className="settings-rsi-filters">
           <input
             className="settings-rsi-input"
@@ -650,6 +908,29 @@ interface RsiExperienceRowLabels {
   tags: string;
   weightLabel: string;
   stats: string;
+}
+
+/**
+ * A switch with its name spelled out beside it. `ConfigSwitch` carries the name in
+ * `aria-label`/`title` only, so two of them in a row read as one control duplicated:
+ * "dry run" and "proposal only" are different things, and the difference has to be
+ * readable without hovering.
+ */
+function LabeledSwitch({
+  checked,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+}) {
+  return (
+    <span className="settings-rsi-switch">
+      <ConfigSwitch checked={checked} onChange={onChange} label={label} />
+      <span className="settings-rsi-switch-label">{label}</span>
+    </span>
+  );
 }
 
 function draftFromExperience(experience: RsiExperienceInfo): EditDraft {

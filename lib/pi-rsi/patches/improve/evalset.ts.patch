@@ -1,0 +1,11 @@
+diff --git a/improve/evalset.ts b/improve/evalset.ts
+--- a/improve/evalset.ts
++++ b/improve/evalset.ts
+@@ -80,6 +80,6 @@
+ }
+ 
+-function validateTask(value: unknown, where: string): EvalTask {
++export function validateTask(value: unknown, where: string): EvalTask {
+ 	const raw = record(value, where);
+ 	const id = requiredString(raw, "id", where);
+ 	if (!ID.test(id) || id.includes("..")) throw new Error(`${where}: invalid id: ${id}`);
