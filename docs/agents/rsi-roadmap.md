@@ -22,9 +22,10 @@ Priority is about *unblocking*, not size:
 | R4 | Scheduled-task one-click RSI presets + maintenance window | P1 | **Closed 2026-10-28** | — |
 | R5 | Static check for `lib/pi-rsi/` (Biome) | P1 | **Closed 2026-10-28** | R1 |
 | R6 | Experience import / export / share | P2 | **Closed 2026-10-29** | R2 |
+| R7 | Event-driven auto-learn rules (task end / session end → consolidate / improve / solidify) | P1 | **Closed 2026-10-29** | R4 (scheduled path), R6 |
 
-**Nothing is open.** R1–R5 closed on 2026-10-28, R6 on 2026-10-29; see the table above and the
-sections below for the evidence behind each. What is deliberately *not* built is listed under
+**Nothing is open.** R1–R5 closed on 2026-10-28, R6 and R7 on 2026-10-29; see the table above and
+the sections below for the evidence behind each. What is deliberately *not* built is listed under
 "Deliberately not planned" — a roadmap with no open rows is only trustworthy if it says so.
 
 ### Closed (kept here so the list is trustworthy)
@@ -42,6 +43,7 @@ sections below for the evidence behind each. What is deliberately *not* built is
 | R4 — RSI presets + maintenance window | 2026-10-28 | `RSI_PRESETS` in `schedule-presets.ts`, `lib/scheduled-tasks/window.ts` (+6 tests), `decideSlot` `outside-window` drop |
 | R5 — Biome for `lib/pi-rsi/` | 2026-10-28 | `biome.json`, `npm run lint:rsi` → 30 files clean; unused variable fails the gate |
 | R6 — experience import/export | 2026-10-29 | `lib/rsi-transfer.ts` (+13 tests), `app/api/rsi/{export,import}/route.ts` (+14 route tests), `components/RsiTransferSection.tsx` (+6), e2e round trip |
+| R7 — event-driven auto-learn rules | 2026-10-29 | `lib/rsi-autolearn.ts` (+12 tests), `lib/rsi-autolearn-presets.ts`, `lib/rsi-extension.ts` (`registerAutoLearn`), `components/RsiAutoLearnSection.tsx`, `app/api/rsi/config/route.ts` (exposes `autoLearn`) + route test |
 
 ---
 
@@ -372,6 +374,59 @@ Counter-proof: emptying `serializeJsonl` fails it with `actual: []` at `e2e/rsi.
 
 ---
 
+## R7 — Event-driven auto-learn rules (P1)
+
+**Why.** The experience loop already runs automatically (`before_agent_start` recalls, `agent_settled`
+extracts), and the heavy steps — consolidate / improve / eval-solidify — already run on a **schedule**
+via `rsiIntent` (R4) or by hand. What was missing is *event-driven* triggering: "when a task finishes"
+or "when the session ends, run the self-improvement". Today that gap forces either a manual click or a
+cron guess; the user asked for it directly ("能否让 RSI 在任务完成 / 特定命令后自动触发总结自学习").
+
+**Scope.**
+
+- `lib/rsi-autolearn-presets.ts` — client-safe type + the four preset rules (`extract-on-task`,
+  `consolidate-on-task`, `improve-on-session`, `solidify-on-session`); no server imports so the
+  settings UI can import it without pulling the RSI server graph into the browser.
+- `lib/rsi-autolearn.ts` — `sanitizeAutoLearn`, `shouldRunRule` (cooldown / max-per-day /
+  `requireEvals` guardrails), `buildAutoLearnTask`, a per-rule run-state file
+  (`auto-learn-state.json`), and `runAutoLearnRule` which maps each rule onto the **existing** code
+  paths: extract/consolidate → `runRsiTask`, improve → `runImproveForProject` (honors
+  `proposalOnly`), eval-solidify → `solidifySessionIntoEval`. No new model path, no fork of the gated
+  pipeline.
+- `lib/rsi-extension.ts` — `registerAutoLearn` hooks `agent_settled` (`task_complete`) and
+  `session_shutdown` (`session_end`); fire-and-forget, never breaks the session. This is fork glue, so
+  the vendored tree (`rsi:sync:check`) stays untouched.
+- Config: `autoLearn` block in `rsi-config.json` (added to `lib/rsi-config.ts` +
+  `RsiConfigResponse`); `GET/PUT /api/rsi/config` round-trips it.
+- `components/RsiAutoLearnSection.tsx` — four toggles + per-rule cooldown / max-per-day, plus
+  improve-only `proposalOnly` / `requireEvals` / target-skill, and global default cooldown / max-per-day.
+- i18n `rsi.autoLearn*` in en / zh-CN / zh-TW.
+
+**Acceptance criteria.** *(done 2026-10-29 — see the note at the end of this item)*
+
+- [x] A disabled / cooldown-not-elapsed / max-per-day-exceeded / `requireEvals`-without-evals rule does
+      not dispatch (`shouldRunRule` unit tests).
+- [x] Each action dispatches through the right dependency under a mocked engine: extract/consolidate →
+      `runRsiTask` with the matching `rsiIntent`; improve → `runImproveForProject` with `proposalOnly`;
+      eval-solidify → `solidifySessionIntoEval` with the session id.
+- [x] State is recorded *before* the action, so a slow/failed run still counts against the cooldown
+      (no runaway loop).
+- [x] `PUT /api/rsi/config` with `autoLearn` persists it and `GET` reports it back (route test).
+- [x] i18n parity test stays green; `tsc --noEmit` and `npm run lint` (incl. `rsi:sync:check`) clean.
+
+**Out of scope.** Triggering on a *specific command / tool call* (`tool_call` is available but the
+user did not select it); a sync service; promoting to global. The `task_complete` trigger reuses
+`agent_settled`, which fires after every settled round, so cooldowns are the practical rate limiter.
+
+**Outcome (2026-10-29).** Four preset rules surfaced as toggles in Settings › RSI; the fork extension
+registers `agent_settled` / `session_shutdown` and runs enabled rules through the same gated code the
+scheduled tasks use. Guardrails (cooldown, max-per-day, `requireEvals`, and for improve the existing
+`decideImprovement` gate) keep unattended self-edits bounded. Verification: 12 engine tests
+(`lib/rsi-autolearn.test.mjs`), a `autoLearn` config route round-trip, `tsc` clean, `npm run lint`
+green including `pi-rsi copy matches UPSTREAM.md (28 files, 3 patches)`.
+
+---
+
 ## Deliberately not planned
 
 - **Cross-machine sync service / shared team store** — R6 exports a file; anything more needs a
@@ -391,6 +446,10 @@ no roadmap.
 
 ## Change log
 
+- 2026-10-29 — R7 closed. Event-driven auto-learn: four preset rules (extract / consolidate after a task
+  completes, improve / solidify after a session ends) fire from `agent_settled` / `session_shutdown`
+  through the existing gated paths; cooldown / max-per-day / `requireEvals` keep them bounded. The
+  roadmap now has no open rows.
 - 2026-10-29 — R6 closed; the roadmap has no open rows. Export/import is a file you carry, not a
   sync service: `mode: replace`, redaction on both sides, and a rename (never an overwrite) when an
   id arrives with different content.

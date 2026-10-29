@@ -34,6 +34,15 @@ export async function listEvalTasksSafe(dir: string, maxTasks = 1000): Promise<E
 	}
 }
 
+/** Whether any regression eval case exists — gates the improve auto-learn rule. */
+export async function hasEvalTasks(dir: string): Promise<boolean> {
+	try {
+		return (await listEvalTasksSafe(dir)).length > 0;
+	} catch {
+		return false;
+	}
+}
+
 /** Append one eval task as a JSON line, rejecting duplicate ids and malformed tasks. */
 export async function appendEvalTask(
 	dir: string,

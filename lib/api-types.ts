@@ -1,6 +1,7 @@
 import type { McpExposure, ResourceDiagnostic } from "@earendil-works/pi-coding-agent";
 import type { McpImportNote } from "./mcp-import-core";
 import type { SubagentProfile } from "./subagents";
+import type { RsiAutoLearnConfig } from "./rsi-autolearn-presets";
 
 export interface SubagentProfilesResponse {
   profiles: SubagentProfile[];
@@ -989,6 +990,7 @@ export interface RsiConfigFileInfo {
   config?: Partial<RsiConfigInfo>;
   improve?: Partial<Omit<RsiImproveInfo, "gate">> & { gate?: Partial<RsiImproveInfo["gate"]> };
   maintenance?: Partial<RsiMaintenanceInfo>;
+  autoLearn?: RsiAutoLearnConfig;
 }
 
 export interface RsiConfigResponse {
@@ -997,6 +999,7 @@ export interface RsiConfigResponse {
   config: RsiConfigInfo;
   improve: RsiImproveInfo;
   maintenance: RsiMaintenanceInfo;
+  autoLearn: RsiAutoLearnConfig;
   /** `improve.piBin` values worth offering: configured, env, PATH, bundled CLI. */
   piBinCandidates: string[];
   error?: string;

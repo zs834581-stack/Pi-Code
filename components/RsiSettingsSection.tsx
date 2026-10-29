@@ -23,6 +23,7 @@ import { RsiImprovementsSection } from "./RsiImprovementsSection";
 import { RsiObservationSection } from "./RsiObservationSection";
 import { RsiSkillSkeletonSection } from "./RsiSkillSkeletonSection";
 import { RsiTransferSection } from "./RsiTransferSection";
+import { RsiAutoLearnSection } from "./RsiAutoLearnSection";
 
 type ModelOption = { id: string; name: string; provider: string };
 
@@ -579,6 +580,10 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
 
       <RsiObservationSection key={dataVersion} />
 
+      {config !== null && (
+        <RsiAutoLearnSection config={config} onSaved={load} />
+      )}
+
       <section className="settings-general-section">
         <h3 className="settings-general-heading">{t("rsi.evalsTitle")}</h3>
         <p className="settings-rsi-hint">{t("rsi.evalsDescription")}</p>
@@ -916,7 +921,7 @@ interface RsiExperienceRowLabels {
  * "dry run" and "proposal only" are different things, and the difference has to be
  * readable without hovering.
  */
-function LabeledSwitch({
+export function LabeledSwitch({
   checked,
   onChange,
   label,

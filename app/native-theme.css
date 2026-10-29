@@ -9829,3 +9829,39 @@ html.dark .settings-background-swatch {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+.settings-rsi-input-narrow {
+  max-width: 96px;
+}
+.settings-rsi-autolearn-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.settings-rsi-autolearn-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+}
+.settings-rsi-autolearn-detail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  padding-left: 4px;
+}
+.settings-rsi-autolearn-globals {
+  margin: 12px 0 4px;
+}
+.settings-rsi-autolearn-globals > summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: 13px;
+}

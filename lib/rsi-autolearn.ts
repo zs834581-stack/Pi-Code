@@ -1,0 +1,245 @@
+/**
+ * Auto-learn rules: turn RSI self-learning into an event-driven flywheel.
+ *
+ * The experience loop already runs automatically (before_agent_start recalls,
+ * agent_settled extracts); this module adds the *heavier* steps — consolidate,
+ * improve, and eval-solidify — as rules that fire when a lifecycle hook lands:
+ *
+ *   - "task_complete"  → agent_settled
+ *   - "session_end"    → session_shutdown
+ *
+ * Every rule is gated by cooldown / max-per-day guardrails and (for improve)
+ * an optional "only when eval cases exist" switch, so unattended self-edits stay
+ * bounded. Dispatch reuses the exact code paths the scheduled tasks use
+ * (runRsiTask / runImproveForProject / solidifySessionIntoEval) — no new model
+ * path, no fork of the gated pipeline.
+ *
+ * This file is fork glue, deliberately outside lib/pi-rsi/: it must not import
+ * rsi-config (that would create a cycle), and it never touches the vendored tree.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { runRsiTask } from "./scheduled-tasks/rsi-runner";
+import { runImproveForProject, type ImproveRunResult } from "./rsi-improve-service";
+import type { ScheduledTask } from "./scheduled-tasks/types";
+import type { ConcreteToolPreset } from "./tool-presets";
+import { solidifySessionIntoEval, type EvalTask } from "./rsi-eval-ingest";
+import {
+	type RsiAutoLearnConfig,
+	type RsiAutoLearnRule,
+	type RsiAutoLearnTrigger,
+	type RsiAutoLearnAction,
+	DEFAULT_AUTO_LEARN_COOLDOWN_MIN,
+} from "./rsi-autolearn-presets";
+
+export type { RsiAutoLearnConfig, RsiAutoLearnRule, RsiAutoLearnTrigger, RsiAutoLearnAction } from "./rsi-autolearn-presets";
+export { DEFAULT_AUTO_LEARN_COOLDOWN_MIN, DEFAULT_AUTO_LEARN_RULES, mergedAutoLearnRules } from "./rsi-autolearn-presets";
+
+const MIN_COOLDOWN_MIN = 0;
+const MAX_COOLDOWN_MIN = 60 * 24 * 7;
+const MIN_PER_DAY = 1;
+const MAX_PER_DAY = 1000;
+const STATE_FILE = "auto-learn-state.json";
+
+const TRIGGERS: readonly RsiAutoLearnTrigger[] = ["task_complete", "session_end"];
+const ACTIONS: readonly RsiAutoLearnAction[] = ["extract", "consolidate", "improve", "eval_solidify"];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function numberField(raw: unknown, min: number, max: number): number | undefined {
+	if (typeof raw !== "number" || !Number.isFinite(raw)) return undefined;
+	return Math.min(max, Math.max(min, Math.trunc(raw)));
+}
+
+export function sanitizeAutoLearn(value: unknown): RsiAutoLearnConfig {
+	if (!isRecord(value)) return { rules: [] };
+	const rawRules = Array.isArray(value.rules) ? (value.rules as unknown[]) : [];
+	const rules: RsiAutoLearnRule[] = [];
+	for (const raw of rawRules) {
+		if (!isRecord(raw)) continue;
+		const id = typeof raw.id === "string" ? raw.id.slice(0, 64) : "";
+		if (id.length === 0) continue;
+		if (!TRIGGERS.includes(raw.on as RsiAutoLearnTrigger)) continue;
+		if (!ACTIONS.includes(raw.action as RsiAutoLearnAction)) continue;
+		const rule: RsiAutoLearnRule = {
+			id,
+			enabled: raw.enabled === true,
+			on: raw.on as RsiAutoLearnTrigger,
+			action: raw.action as RsiAutoLearnAction,
+		};
+		const cooldownMin = numberField(raw.cooldownMin, MIN_COOLDOWN_MIN, MAX_COOLDOWN_MIN);
+		if (cooldownMin !== undefined) rule.cooldownMin = cooldownMin;
+		const maxPerDay = numberField(raw.maxPerDay, MIN_PER_DAY, MAX_PER_DAY);
+		if (maxPerDay !== undefined) rule.maxPerDay = maxPerDay;
+		if (rule.action === "improve") {
+			if (raw.proposalOnly === true) rule.proposalOnly = true;
+			if (raw.requireEvals === true) rule.requireEvals = true;
+			if (typeof raw.rsiSkill === "string" && raw.rsiSkill.trim().length > 0) {
+				rule.rsiSkill = raw.rsiSkill.trim().slice(0, 120);
+			}
+		}
+		rules.push(rule);
+	}
+	const result: RsiAutoLearnConfig = { rules };
+	const defaultCooldownMin = numberField(value.defaultCooldownMin, MIN_COOLDOWN_MIN, MAX_COOLDOWN_MIN);
+	if (defaultCooldownMin !== undefined) result.defaultCooldownMin = defaultCooldownMin;
+	const defaultMaxPerDay = numberField(value.defaultMaxPerDay, MIN_PER_DAY, MAX_PER_DAY);
+	if (defaultMaxPerDay !== undefined) result.defaultMaxPerDay = defaultMaxPerDay;
+	return result;
+}
+
+interface AutoLearnState {
+	[ruleId: string]: { lastRunAt?: string; day?: string; count?: number };
+}
+
+function dayKey(date: Date): string {
+	return date.toISOString().slice(0, 10);
+}
+
+export function loadAutoLearnState(dir: string): AutoLearnState {
+	try {
+		const raw = readFileSync(join(dir, STATE_FILE), "utf8");
+		const parsed = JSON.parse(raw);
+		return isRecord(parsed) ? (parsed as AutoLearnState) : {};
+	} catch {
+		return {};
+	}
+}
+
+export function saveAutoLearnState(dir: string, state: AutoLearnState): void {
+	const path = join(dir, STATE_FILE);
+	mkdirSync(dirname(path), { recursive: true });
+	const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+	try {
+		writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+		renameSync(tmp, path);
+	} catch (error) {
+		try {
+			renameSync(tmp, path);
+		} catch {
+			/* best effort */
+		}
+		throw error;
+	}
+}
+
+export interface RuleContext {
+	dir: string;
+	cwd: string;
+	sessionId: string;
+	/** Whether the eval set is non-empty (gates improve). */
+	hasEvals: boolean;
+	now: Date;
+}
+
+/** Pure guardrail decision — exported so the UI and tests can preview behaviour. */
+export function shouldRunRule(
+	rule: RsiAutoLearnRule,
+	config: RsiAutoLearnConfig,
+	state: AutoLearnState,
+	ctx: RuleContext,
+): boolean {
+	if (!rule.enabled) return false;
+	const entry = state[rule.id];
+	const cooldownMin = rule.cooldownMin ?? config.defaultCooldownMin ?? DEFAULT_AUTO_LEARN_COOLDOWN_MIN;
+	if (entry?.lastRunAt !== undefined) {
+		const elapsedMin = (ctx.now.getTime() - new Date(entry.lastRunAt).getTime()) / 60_000;
+		if (elapsedMin < cooldownMin) return false;
+	}
+	const maxPerDay = rule.maxPerDay ?? config.defaultMaxPerDay ?? Number.POSITIVE_INFINITY;
+	if (entry?.day === dayKey(ctx.now) && (entry.count ?? 0) >= maxPerDay) return false;
+	if (rule.action === "improve" && rule.requireEvals === true && !ctx.hasEvals) return false;
+	return true;
+}
+
+export type AutoLearnActionResult =
+	| { ran: false; reason: "disabled" | "guardrail" }
+	| { ran: true; detail: unknown };
+
+/** Build the synthetic scheduled task for extract/consolidate/improve. */
+export function buildAutoLearnTask(rule: RsiAutoLearnRule, ctx: RuleContext, nowIso: string): ScheduledTask {
+	return {
+		id: `auto-learn:${rule.id}`,
+		name: `RSI auto-learn: ${rule.action} (${rule.on})`,
+		prompt: `RSI: ${rule.action}`,
+		rsiIntent: rule.action === "eval_solidify" ? "extract" : (rule.action as "extract" | "consolidate" | "improve"),
+		...(rule.action === "improve" && rule.rsiSkill ? { rsiSkill: rule.rsiSkill } : {}),
+		cwd: ctx.cwd,
+		schedule: { kind: "manual" },
+		toolPreset: "none" as ConcreteToolPreset,
+		maxDurationMin: 30,
+		enabled: true,
+		createdAt: nowIso,
+		updatedAt: nowIso,
+		consecutiveFailures: 0,
+	};
+}
+
+export interface AutoLearnDeps {
+	runRsiTask: typeof runRsiTask;
+	runImprove: typeof runImproveForProject;
+	solidify: typeof solidifySessionIntoEval;
+	loadState: (dir: string) => AutoLearnState;
+	saveState: (dir: string, state: AutoLearnState) => void;
+}
+
+const defaultDeps: AutoLearnDeps = {
+	runRsiTask,
+	runImprove: runImproveForProject,
+	solidify: solidifySessionIntoEval,
+	loadState: loadAutoLearnState,
+	saveState: saveAutoLearnState,
+};
+
+function recordRun(state: AutoLearnState, ruleId: string, now: Date): void {
+	const day = dayKey(now);
+	const prev = state[ruleId];
+	if (prev?.day === day) {
+		state[ruleId] = { lastRunAt: now.toISOString(), day, count: (prev.count ?? 0) + 1 };
+	} else {
+		state[ruleId] = { lastRunAt: now.toISOString(), day, count: 1 };
+	}
+}
+
+/**
+ * Evaluate guardrails, then fire the rule's action. State is recorded before the
+ * action so a slow/failed run still counts against the cooldown — never loops.
+ * Returns { ran: false } when guardrails block it (not an error).
+ */
+export async function runAutoLearnRule(
+	rule: RsiAutoLearnRule,
+	config: RsiAutoLearnConfig,
+	ctx: RuleContext,
+	deps: AutoLearnDeps = defaultDeps,
+): Promise<AutoLearnActionResult> {
+	if (!rule.enabled) return { ran: false, reason: "disabled" };
+	const state = deps.loadState(ctx.dir);
+	if (!shouldRunRule(rule, config, state, ctx)) return { ran: false, reason: "guardrail" };
+	recordRun(state, rule.id, ctx.now);
+	deps.saveState(ctx.dir, state);
+	try {
+		if (rule.action === "eval_solidify") {
+			const task: EvalTask = await deps.solidify(ctx.dir, {
+				sessionId: ctx.sessionId,
+				autoRubric: true,
+				cwd: ctx.cwd,
+			});
+			return { ran: true, detail: { evalId: task.id } };
+		}
+		if (rule.action === "improve") {
+			const outcome: ImproveRunResult = await deps.runImprove({
+				dir: ctx.dir,
+				cwd: ctx.cwd,
+				...(rule.rsiSkill ? { skill: rule.rsiSkill } : {}),
+				proposalOnly: rule.proposalOnly === true,
+			});
+			return { ran: true, detail: outcome };
+		}
+		const result = await deps.runRsiTask(buildAutoLearnTask(rule, ctx, ctx.now.toISOString()), ctx.dir);
+		return { ran: true, detail: result };
+	} catch (error) {
+		return { ran: true, detail: { error: error instanceof Error ? error.message : String(error) } };
+	}
+}

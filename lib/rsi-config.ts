@@ -2,34 +2,41 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { dirname, join } from "node:path";
 import { DEFAULT_RSI_CONFIG, loadConfig, type RsiConfig } from "./pi-rsi/config.ts";
 import {
-  DEFAULT_IMPROVE_CONFIG,
-  loadImproveConfig,
-  mergeImproveConfig,
-  type ImproveConfig,
-  type ImproveOverrides,
+	DEFAULT_IMPROVE_CONFIG,
+	loadImproveConfig,
+	mergeImproveConfig,
+	type ImproveConfig,
+	type ImproveOverrides,
 } from "./pi-rsi/improve/config.ts";
 import { defaultRsiDir } from "./pi-rsi/store.ts";
+import {
+	type RsiAutoLearnConfig,
+	type RsiAutoLearnRule,
+	sanitizeAutoLearn,
+} from "./rsi-autolearn.ts";
 
 export const RSI_CONFIG_FILE = "rsi-config.json";
 
 export interface RsiMaintenanceConfig {
-  /** Retry queued extractions once per session in the background. */
-  autoRetryPending: boolean;
-  /** Upper bound on queued extractions retried in one run. */
-  retryPendingMax: number;
+	/** Retry queued extractions once per session in the background. */
+	autoRetryPending: boolean;
+	/** Upper bound on queued extractions retried in one run. */
+	retryPendingMax: number;
 }
 
 export interface RsiFileConfig {
-  config?: Partial<RsiConfig>;
-  improve?: ImproveOverrides;
-  maintenance?: Partial<RsiMaintenanceConfig>;
+	config?: Partial<RsiConfig>;
+	improve?: ImproveOverrides;
+	maintenance?: Partial<RsiMaintenanceConfig>;
+	autoLearn?: RsiAutoLearnConfig;
 }
 
 export interface EffectiveRsiSettings {
-  file: RsiFileConfig;
-  config: RsiConfig;
-  improve: ImproveConfig;
-  maintenance: RsiMaintenanceConfig;
+	file: RsiFileConfig;
+	config: RsiConfig;
+	improve: ImproveConfig;
+	maintenance: RsiMaintenanceConfig;
+	autoLearn: RsiAutoLearnConfig;
 }
 
 export const DEFAULT_RSI_MAINTENANCE: RsiMaintenanceConfig = {
@@ -138,16 +145,20 @@ export function sanitizeRsiFileConfig(value: unknown): RsiFileConfig {
     result.improve = improve;
   }
 
-  if (isRecord(value.maintenance)) {
-    const raw = value.maintenance;
-    const maintenance: Partial<RsiMaintenanceConfig> = {};
-    if (typeof raw.autoRetryPending === "boolean") maintenance.autoRetryPending = raw.autoRetryPending;
-    const retryPendingMax = numberField(raw.retryPendingMax, { min: 1, max: 20, int: true });
-    if (retryPendingMax !== undefined) maintenance.retryPendingMax = retryPendingMax;
-    result.maintenance = maintenance;
-  }
+	if (isRecord(value.maintenance)) {
+		const raw = value.maintenance;
+		const maintenance: Partial<RsiMaintenanceConfig> = {};
+		if (typeof raw.autoRetryPending === "boolean") maintenance.autoRetryPending = raw.autoRetryPending;
+		const retryPendingMax = numberField(raw.retryPendingMax, { min: 1, max: 20, int: true });
+		if (retryPendingMax !== undefined) maintenance.retryPendingMax = retryPendingMax;
+		result.maintenance = maintenance;
+	}
 
-  return result;
+	if (isRecord(value.autoLearn)) {
+		result.autoLearn = sanitizeAutoLearn(value.autoLearn);
+	}
+
+	return result;
 }
 
 export function rsiConfigPath(dir: string = defaultRsiDir()): string {
@@ -176,16 +187,17 @@ export function readRsiFileConfigResult(dir: string = defaultRsiDir()): RsiFileC
 
 /** Effective settings: file values win over env, which wins over built-in defaults. */
 export function effectiveRsiSettings(
-  dir: string = defaultRsiDir(),
-  env: Record<string, string | undefined> = process.env,
+	dir: string = defaultRsiDir(),
+	env: Record<string, string | undefined> = process.env,
 ): EffectiveRsiSettings {
-  const file = readRsiFileConfig(dir);
-  return {
-    file,
-    config: { ...loadConfig(env), ...(file.config ?? {}) },
-    improve: mergeImproveConfig(loadImproveConfig(env), file.improve ?? {}),
-    maintenance: { ...DEFAULT_RSI_MAINTENANCE, ...(file.maintenance ?? {}) },
-  };
+	const file = readRsiFileConfig(dir);
+	return {
+		file,
+		config: { ...loadConfig(env), ...(file.config ?? {}) },
+		improve: mergeImproveConfig(loadImproveConfig(env), file.improve ?? {}),
+		maintenance: { ...DEFAULT_RSI_MAINTENANCE, ...(file.maintenance ?? {}) },
+		autoLearn: file.autoLearn ?? { rules: [] },
+	};
 }
 
 /** Replace the file with a sanitized payload (missing fields fall back to env/defaults). */

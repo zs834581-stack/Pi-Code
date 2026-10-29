@@ -14,6 +14,8 @@ import { effectiveRsiSettings } from "./rsi-config.ts";
 import type { PiRsiResolverOptions } from "./rsi-pi-bin.ts";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay.ts";
 import { retryPendingExperiences, writePendingReport } from "./rsi-maintenance.ts";
+import { hasEvalTasks } from "./rsi-eval-ingest.ts";
+import { runAutoLearnRule, type RsiAutoLearnConfig, type RsiAutoLearnTrigger } from "./rsi-autolearn.ts";
 
 export { resolvePiBinCandidates, resolvePiRsiReplayCommand } from "./rsi-pi-bin.ts";
 export type { PiRsiResolverOptions } from "./rsi-pi-bin.ts";
@@ -147,6 +149,52 @@ export function createPiWebRsiExtension(
     } catch (error) {
       console.error("[pi-web] RSI pending replay failed to register:", error);
     }
+    try {
+      registerAutoLearn(pi, dataDir, settings.autoLearn);
+    } catch (error) {
+      console.error("[pi-web] RSI auto-learn failed to register:", error);
+    }
   };
   return { name: "rsi", factory, replaceable: true, builtin: true };
+}
+
+/**
+ * R7: fire self-learning rules from lifecycle hooks.
+ *
+ * - "task_complete"  → agent_settled (every settled round)
+ * - "session_end"    → session_shutdown
+ *
+ * Heavy actions (consolidate/improve/eval-solidify) run fire-and-forget and must
+ * never break the session; guardrails in runAutoLearnRule (cooldown, max-per-day,
+ * require-evals) keep unattended runs bounded. The eval set is read once per event.
+ */
+function registerAutoLearn(
+  pi: ExtensionAPI,
+  dataDir: string,
+  autoLearn: RsiAutoLearnConfig,
+): void {
+  if (autoLearn.rules.length === 0) return;
+  const fire = (trigger: RsiAutoLearnTrigger) => (_event: unknown, ctx: ExtensionContext) => {
+    const cwd = ctx.cwd ?? "";
+    const sessionId = ctx.sessionManager?.getSessionId() ?? "";
+    void (async () => {
+      let hasEvals = false;
+      try {
+        hasEvals = await hasEvalTasks(dataDir);
+      } catch {
+        // Default false: an improve rule with requireEvals then no-ops this round.
+      }
+      const now = new Date();
+      for (const rule of autoLearn.rules) {
+        if (rule.on !== trigger) continue;
+        void runAutoLearnRule(rule, autoLearn, { dir: dataDir, cwd, sessionId, hasEvals, now }).catch(
+          () => {
+            // Auto-learn must never surface as a session error.
+          },
+        );
+      }
+    })();
+  };
+  pi.on("agent_settled", fire("task_complete"));
+  pi.on("session_shutdown", fire("session_end"));
 }

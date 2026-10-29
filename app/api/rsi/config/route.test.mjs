@@ -59,6 +59,38 @@ test("PUT persists sanitized settings that GET then reports as effective", async
   assert.ok(reread.piBinCandidates.includes("/opt/pi"), "the configured piBin is offered as a suggestion");
 });
 
+test("PUT persists autoLearn rules that GET then reports", async () => {
+  const response = await PUT(put({
+    config: { autoExtract: "signal" },
+    autoLearn: {
+      rules: [
+        { id: "improve-on-session", enabled: true, on: "session_end", action: "improve", requireEvals: true, cooldownMin: 120 },
+        { id: "solidify-on-session", enabled: false, on: "session_end", action: "eval_solidify" },
+      ],
+      defaultCooldownMin: 15,
+    },
+  }));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.autoLearn.rules.length, 2);
+  const imp = body.autoLearn.rules.find((r) => r.id === "improve-on-session");
+  assert.equal(imp.enabled, true);
+  assert.equal(imp.requireEvals, true);
+  assert.equal(body.autoLearn.defaultCooldownMin, 15);
+
+  const written = JSON.parse(await readFile(rsiConfigPath(dir), "utf8"));
+  assert.deepEqual(written.autoLearn, {
+    rules: [
+      { id: "improve-on-session", enabled: true, on: "session_end", action: "improve", requireEvals: true, cooldownMin: 120 },
+      { id: "solidify-on-session", enabled: false, on: "session_end", action: "eval_solidify" },
+    ],
+    defaultCooldownMin: 15,
+  });
+
+  const reread = await (await GET()).json();
+  assert.equal(reread.autoLearn.rules.length, 2);
+});
+
 test("PUT rejects malformed bodies and refuses to overwrite a corrupt file", async () => {
   assert.equal((await PUT(put("{"))).status, 400);
 

@@ -148,6 +148,37 @@ Note the improve path writes to `.pi/skills`, so a scheduled improve is an unatt
 is still gated by `decideImprovement` (no eval tasks ⇒ no promotion), and `proposalOnly` / `dryRun`
 remain available through the RSI config for a review-only cadence.
 
+## Auto-learn rules (R7, 2026-10-29)
+
+The experience loop already runs automatically (recall on `before_agent_start`, extract on
+`agent_settled`). Auto-learn rules add the *heavier* self-learning steps as **event-driven** triggers,
+reusing the same gated code the scheduled tasks use — no new model path:
+
+- **`agent_settled`** (a task / round completes) → rules with `on: "task_complete"`.
+- **`session_shutdown`** (the session ends) → rules with `on: "session_end"`.
+
+Four presets ship as toggles in Settings › RSI (`components/RsiAutoLearnSection.tsx`), each overlayable
+by stored rules in `rsi-config.json` (`autoLearn.rules`):
+
+| Preset id | Trigger | Action | Notes |
+|-----------|---------|--------|-------|
+| `extract-on-task` | task_complete | `extract` | Redundant with `autoExtract: "always"`; kept as an explicit opt-in. |
+| `consolidate-on-task` | task_complete | `consolidate` | Zero model calls; safe to enable often. |
+| `improve-on-session` | session_end | `improve` | Unattended self-edit — gated by `decideImprovement`. `requireEvals` (default on) skips it unless `evals/` has cases; `proposalOnly` grades without writing. |
+| `solidify-on-session` | session_end | `eval_solidify` | Captures the just-finished session as a regression case (`solidifySessionIntoEval`, `autoRubric`). |
+
+Guardrails (per rule and as config defaults) bound unattended runs: `cooldownMin` (min minutes between
+runs of a rule), `maxPerDay` (rolling daily cap), and `requireEvals` for improve. `runAutoLearnRule`
+records run state to `auto-learn-state.json` *before* acting, so a slow or failed run still counts
+against the cooldown — no runaway loop. Dispatch maps each action onto `runRsiTask`
+(extract/consolidate), `runImproveForProject` (improve, honors `proposalOnly`), or
+`solidifySessionIntoEval` (eval-solidify). Hooks are registered in `lib/rsi-extension.ts`
+(`registerAutoLearn`), fork glue, so the vendored tree is untouched and `rsi:sync:check` stays green.
+
+**Out of scope:** triggering on a *specific command / tool call* (`tool_call` is available but was not
+requested); a sync service. The `task_complete` hook reuses `agent_settled`, which fires after every
+settled round, so cooldowns are the practical rate limiter.
+
 ## API (`app/api/rsi/`)
 
 - `route.ts`: `GET` returns status + pending + (with `?jobId=`) a running/last improvement job;
@@ -293,6 +324,12 @@ criteria in [`rsi-roadmap.md`](rsi-roadmap.md) (R1–R6); this list is only the 
   `validateTask` export is now a recorded patch (`patches/improve/evalset.ts.patch`). The check now
   runs as part of `npm run lint`, so a hand edit fails the build instead of surfacing on the next
   upstream sync.
+- **Event-driven auto-learn** — *closed (2026-10-29, R7)*: `lib/rsi-autolearn.ts` +
+  `lib/rsi-autolearn-presets.ts` + `lib/rsi-extension.ts` (`registerAutoLearn`) fire
+  consolidate/improve/eval-solidify from `agent_settled` / `session_shutdown`, gated by cooldown /
+  max-per-day / `requireEvals`; toggles live in `components/RsiAutoLearnSection.tsx`. The experience
+  loop (recall + extract) was already automatic, so this adds the heavier steps on events — it does not
+  replace the scheduled-task path.
 
 ## Pitfalls
 
