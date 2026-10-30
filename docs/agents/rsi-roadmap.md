@@ -12,7 +12,7 @@ Priority is about *unblocking*, not size:
 - **P2** — makes the value portable (share experiences across machines).
 - **P3** — nice to have, only with a concrete ask.
 
-## Status at a glance (2026-10-28)
+## Status at a glance (2026-10-30)
 
 | ID | Item | Pri | Status | Depends on |
 |----|------|-----|--------|------------|
@@ -23,10 +23,22 @@ Priority is about *unblocking*, not size:
 | R5 | Static check for `lib/pi-rsi/` (Biome) | P1 | **Closed 2026-10-28** | R1 |
 | R6 | Experience import / export / share | P2 | **Closed 2026-10-29** | R2 |
 | R7 | Event-driven auto-learn rules (task end / session end → consolidate / improve / solidify) | P1 | **Closed 2026-10-29** | R4 (scheduled path), R6 |
+| R8 | Sealed eval split (train / gate / sealed) — honest held-out generalization set | P0 | **Closed 2026-10-30** | — |
+| R9 | Run provenance + fixed comparison identity (eval-set / gate / judge / runtime hashes) | P0 | **Closed 2026-10-30** | R8 (identity hashes the split) |
+| R10 | Noise baseline / control runs — reject a gain inside 2σ of unmodified-skill variance | P0 | **Closed 2026-10-30** | R8 (measures the feedback set) |
+| R13 | Frozen evaluator: sealed set read-only + checksum, no mutation path | P1 | **Closed 2026-10-30** | R8, R9, R10 |
+| R12 | Declared mutation surface + CheckSurface + Novelty / Validate guardrails | P1 | **Closed 2026-10-30** | R8, R9, R10 |
+| R11 | Candidate genealogy + versioned parent selection (champion / lineage) | P1 | **Closed 2026-10-30** | R8, R9, R10 |
+| R14 | Swappable per-stage operators (recipe abstraction) | P3 | **Not planned** — over-engineering | — |
 
-**Nothing is open.** R1–R5 closed on 2026-10-28, R6 and R7 on 2026-10-29; see the table above and
-the sections below for the evidence behind each. What is deliberately *not* built is listed under
-"Deliberately not planned" — a roadmap with no open rows is only trustworthy if it says so.
+**R8/R9/R10 closed on 2026-10-30** form the *trustworthy-gain minimum closed loop*: a held-out
+sealed set, a provenance identity that makes runs comparable, and a noise baseline that stops a
+run-to-run variance gain from being promoted. They were done first, in that order, at the user's
+direction. The **second (robustness) wave R13 → R12 → R11 is now closed**, done in that order at the
+user's direction.
+R14 (swappable operators), a cross-machine sync service, and gate auto-tuning are deliberately not
+planned — see "Deliberately not planned". The **second (robustness) wave R13 → R12 → R11 is now closed**
+as well, in that order. An evidence row for every closed item is below.
 
 ### Closed (kept here so the list is trustworthy)
 
@@ -44,6 +56,12 @@ the sections below for the evidence behind each. What is deliberately *not* buil
 | R5 — Biome for `lib/pi-rsi/` | 2026-10-28 | `biome.json`, `npm run lint:rsi` → 30 files clean; unused variable fails the gate |
 | R6 — experience import/export | 2026-10-29 | `lib/rsi-transfer.ts` (+13 tests), `app/api/rsi/{export,import}/route.ts` (+14 route tests), `components/RsiTransferSection.tsx` (+6), e2e round trip |
 | R7 — event-driven auto-learn rules | 2026-10-29 | `lib/rsi-autolearn.ts` (+12 tests), `lib/rsi-autolearn-presets.ts`, `lib/rsi-extension.ts` (`registerAutoLearn`), `components/RsiAutoLearnSection.tsx`, `app/api/rsi/config/route.ts` (exposes `autoLearn`) + route test |
+| R8 — sealed eval split | 2026-10-30 | `lib/pi-rsi/improve/{types,evalset,run}.ts` + recorded patches; `app/api/rsi/evals/route.ts`, `lib/rsi-eval-ingest.ts`, `components/RsiSettingsSection.tsx` (split badge + form select), `components/RsiImprovementsSection.tsx` (held-out report); `lib/rsi-credible-gain.test.mjs` (+6 tests) |
+| R9 — run provenance / fixed identity | 2026-10-30 | `ImprovementIdentity` in `lib/pi-rsi/improve/types.ts`, `computeIdentity()` in `run.ts` (`evalSetHash` + `gateConfigHash` + judge + runtime + createdAt), `app/api/rsi/improvements/route.ts`, `components/RsiImprovementsSection.tsx` (identity block) |
+| R10 — noise baseline / control runs | 2026-10-30 | `ImprovementControl` in `types.ts`, `measureControlRuns()` + `PI_RSI_EVAL_CONTROL_RUNS` in `run.ts`, `NOISE_SIGMAS = 2` guard in `gate.ts`, `components/RsiImprovementsSection.tsx` (control block); `lib/rsi-credible-gain.test.mjs` (within-noise rejection end-to-end) |
+| R13 — frozen evaluator | 2026-10-30 | `lib/rsi-sealed-lock.ts` (lock / checksum / freeze), `lib/rsi-eval-ingest.ts` (write choke-point intercept), `app/api/rsi/evals/route.ts` (sealed integrity in GET, 403 on conflicting writes, freeze entry, DELETE guard), `lib/rsi-improve-service.ts` (defense-in-depth before improve); `lib/rsi-sealed-lock.test.mjs` (+20 tests); `rsi:sync:check` still *28 files, 6 patches* (zero vendored changes) |
+| R12 — declared mutation surface + guardrails | 2026-10-30 | `lib/rsi-guardrail.ts` (`resolveGuardrailConfig` / `createGuardrail` / `checkSurface` / Novelty, default managed block `<!--rsi:begin/end-->`), `ImproveGateOptions.guardrail?` + hard block before `force` in `lib/pi-rsi/improve/gate.ts`, recorded patch; `lib/rsi-config.ts` + `app/api/rsi/config/route.ts` expose `guardrail`; `components/RsiSettingsSection.tsx` draft/save/UI, `components/RsiImprovementsSection.tsx` report badge; i18n `rsi.guardrail*` in 3 locales; `lib/rsi-guardrail.test.mjs` (+16 tests) |
+| R11 — candidate genealogy + parent selection | 2026-10-30 | `lib/rsi-genealogy.ts` (`lineage.json`, version numbers, parent/children, champion, evolution tree, parent baseline reader), `lib/rsi-improve-service.ts` (record lineage, branch from selected parent baseline), `app/api/rsi/route.ts` (`parentImprovementId` passthrough), new `app/api/rsi/lineage/route.ts`; `components/RsiImprovementsSection.tsx` (evolution-tree viewer + parent block) and `components/RsiSettingsSection.tsx` (parent `<select>` in the improve form); i18n `rsi.lineage*`/`rsi.impParentId`/`rsi.impBaselineHash` in 3 locales; `lib/rsi-genealogy.test.mjs` (+9 tests) |
 
 ---
 
@@ -427,15 +445,246 @@ green including `pi-rsi copy matches UPSTREAM.md (28 files, 3 patches)`.
 
 ---
 
+## R8 — Sealed eval split (P0)
+
+**Why.** Against the RSIHub framework this was the single largest gap. The same `evals/*.jsonl`
+pool both feeds proposal feedback (the LLM reads replay scores while iterating the candidate) and
+decides promotion — so the loop can overfit the very set it is graded on, with no honest estimate of
+generalization. RSIHub's central rule is a **train / gate / sealed** division: `sealed` tasks never
+enter the mutation-feedback loop. pi-rsi had no split concept at all (grep for
+`sealed|train|gate|split` across `lib/` returned only unrelated hits).
+
+**Scope.**
+
+- `EvalSplit = "train" | "gate" | "sealed"`, `EvalTask.split?`, `ImprovementTaskResult.split?`,
+  and `ImprovementReport.sealedSummary? / sealedDetail?` in the vendored `improve/types.ts`.
+- `validateTask` (vendored `improve/evalset.ts`) parses and carries `raw.split`, accepting only the
+  three legal values (illegal/missing → `undefined`). It **rebuilds** the object from known fields,
+  so `split` had to be added explicitly or a solidify→reload round-trip would silently drop it.
+- `run.ts`: `feedbackTasks = split !== "sealed"` (train+gate, this is what gates) and
+  `sealedTasks = split === "sealed"` (measured, reported, **never** gated); the inline aggregation
+  was extracted into a reusable `summarize()` so both sets are aggregated independently;
+  `sealedSummary` / `sealedDetail` appear only when sealed tasks exist.
+- Fork glue: `GET /api/rsi/evals` returns `split: task.split ?? "train"`, both `POST` modes carry
+  `split` through; `solidifySessionIntoEval` defaults new cases to `train`.
+- UI: a split badge per eval case and a split select in the solidify form
+  (`components/RsiSettingsSection.tsx`); a held-out results block in the improvement report
+  (`components/RsiImprovementsSection.tsx`). i18n `rsi.evalSplit*` in all three locales.
+
+**Acceptance criteria.** *(done 2026-10-30)*
+
+- [x] `validateTask` keeps only train/gate/sealed and discards illegal values; a write→read
+      round-trip through `loadEvalTasks` preserves the split.
+- [x] With sealed tasks present, the gate uses **only** the feedback summary: a sealed set with
+      heavy regressions does not flip a promoting gate to reject — asserted in
+      `lib/rsi-credible-gain.test.mjs` (`summary.regressions === 0` while
+      `sealedSummary.regressions === 2`).
+- [x] Sealed tasks are replayed and reported (`sealedSummary`, `sealedDetail`) but never reach
+      `decideImprovement`.
+- [x] Backward compatible: with no sealed tasks `sealedSummary === undefined` and behavior is
+      unchanged from before the split.
+- [x] Zero-model end-to-end fixture (`lib/rsi-credible-gain.test.mjs`) drives the whole pipeline
+      with a mocked runner/judge.
+
+**Outcome (2026-10-30).** Landed across four vendored files as recorded patches (hashes refreshed,
+`rsi:sync:check` → *28 files, 6 patches*) plus fork-glue/UI. Sealed is opt-in by tagging a case —
+nothing is held out by default, so an existing eval set keeps its previous meaning.
+
+## R9 — Run provenance / fixed comparison identity (P0)
+
+**Why.** Without provenance you cannot answer "where did this gain come from", nor tell whether two
+runs are comparable. RSIHub requires recording the candidate commit, evaluator fingerprint, dataset
+hash, runtime/model and an integrity receipt. pi-rsi wrote a `report.json` per run but recorded no
+model, eval-set hash, or runtime — so a delta across runs was never trustworthy.
+
+**Scope.**
+
+- `ImprovementIdentity { evalSetHash, gateConfigHash, judgeModel?, runtime, createdAt }` in the
+  vendored `improve/types.ts`.
+- `computeIdentity()` in `run.ts`: the corpus is each task's `id|prompt|check.type|split` sorted and
+  joined, hashed with `hashText`; the gate policy is `JSON.stringify(config.gate)` hashed the same
+  way; `runtimeLabel()` derives `"pi-cli"` / `"in-process"` from `PI_RSI_PI_BIN`.
+- Computed **early**, so even a proposal-only report (zero model calls) carries provenance.
+- `GET /api/rsi/improvements?id=` passes `identity` through; the report renders short hashes,
+  runtime, judge model, and an explicit "only runs with the same identity are comparable" hint.
+
+**Acceptance criteria.** *(done 2026-10-30)*
+
+- [x] Every run has an `identity` with a 64-hex `evalSetHash` and `gateConfigHash`.
+- [x] Changing a task's split/prompt/check or the gate config changes the corresponding hash —
+      the fixed comparison identity.
+- [x] A proposal-only run still records identity and spends `actualCalls: 0`.
+- [x] The comparability contract is surfaced in the UI (identity block + hint).
+
+**Outcome (2026-10-30).** Identity is advisory, not enforced — the pipeline does not yet refuse to
+compare two reports with different hashes; R9 makes the difference *visible* so a human (or a later
+R11 genealogy layer) can act on it. It deliberately stops short of immutability certification.
+
+## R10 — Noise baseline / control runs (P0)
+
+**Why.** RSIHub measures 12–18.9% run-to-run inconsistency for an *unmodified* agent. Comparing a
+candidate only against zero mistakes variance for real gain. pi-rsi's `PI_RSI_EVAL_RUNS=3` does
+several rollouts to estimate the gain, but never measures the unmodified skill's own variance — so
+there was no noise floor to clear.
+
+**Scope.**
+
+- `ImprovementControl { runs, mean, stddev }` in the vendored `improve/types.ts`.
+- `controlRunsFromEnv()` reads `PI_RSI_EVAL_CONTROL_RUNS`, default **0** (off — no added cost),
+  clamped to 0–20. Kept as an env var rather than a new `ImproveConfig` field so only four vendored
+  files change instead of five.
+- `measureControlRuns()` replays the **unmodified baseline** skill over the feedback set
+  `controlRuns` times, collects each round's pass rate, and returns the population mean / stddev.
+  It runs only when `controlRuns > 0 && modelAvailable && feedbackTasks.length > 0`, goes through
+  the budgeted judge and total deadline, and records (never throws) on failure.
+- `gate.ts`: `NOISE_SIGMAS = 2`; a gain below `2σ` of the control is rejected with
+  `"gain within noise (… < 2σ of …)"` **before** the absolute-gain check.
+- UI renders the control block (runs / mean / stddev / 2σ threshold).
+
+**Acceptance criteria.** *(done 2026-10-30)*
+
+- [x] `decideImprovement` unit tests: a gain inside the noise band is rejected, a gain above 2σ is
+      promoted, and with no `control` the decision is unchanged.
+- [x] End-to-end: with control enabled the report carries `control.runs / mean / stddev > 0` and a
+      within-noise gain is rejected with reason containing `"gain within noise"`.
+- [x] With the env var unset, no extra model calls are spent and `report.control === undefined`.
+- [x] i18n parity, `tsc --noEmit`, and `npm run lint` (incl. `rsi:sync:check`) all green.
+
+**Outcome (2026-10-30).** The control is off by default: opting in costs `controlRuns × feedbackTasks`
+extra baseline evaluations. It closes the loop R8/R9/R10 set out to close — a gain is now measured
+on a held-out set, tagged with a comparable identity, and cleared against measured noise.
+
+---
+
+## R13 — Frozen evaluator (P1)
+
+**Why.** R8 carved out a `sealed` set that is measured but never gated — an honest held-out
+generalization estimate. But nothing stopped a later `improve`, a stray `solidify`, or a `DELETE` from
+*mutating* that very set, which would silently poison the one number that is supposed to be trustworthy.
+The held-out set must be read-only once it is curated.
+
+**Scope.**
+
+- `lib/rsi-sealed-lock.ts` — a lock file (`sealed-lock.json`) holding a content checksum over all sealed
+  tasks, a `frozen` flag, and per-entry hashes; `writeSealedLock` / `readSealedIntegrity` /
+  `freezeSealed` / `recordSealedAppend`.
+- `lib/rsi-eval-ingest.ts` is the *only* write path to `evals/`; it intercepts `appendEvalTask`,
+  `deleteEvalTask`, and `solidifySessionIntoEval` to refuse any rewrite/delete of a **frozen** sealed
+  task and to extend the checksum when a new sealed case is appended (so an append is allowed, an edit
+  is not).
+- `GET /api/rsi/evals` returns the sealed integrity (frozen / count / checksum / violations); conflicting
+  writes return **403**; a new "freeze sealed set" curation entry; `DELETE` of a frozen sealed task is
+  refused.
+- `lib/rsi-improve-service.ts` runs a defense-in-depth integrity check *before* the improve loop: if the
+  sealed set is tampered with, missing locked cases, or has unfrozen additions, improve refuses rather
+  than promote against a bad held-out set.
+
+**Acceptance criteria.** *(done 2026-10-30)*
+
+- [x] Writing or deleting a frozen sealed task is rejected (403 / error); appending a new sealed case
+      updates the checksum and stays allowed.
+- [x] `readSealedIntegrity` detects any checksum mismatch or unfrozen addition and reports violations.
+- [x] `improve` aborts with a clear message when the sealed set integrity check fails.
+- [x] Zero vendored-tree changes: `rsi:sync:check` stays *28 files, 6 patches*; `npx tsc --noEmit`,
+      `npm run lint`, and `lib/rsi-sealed-lock.test.mjs` (+20 tests) all green.
+
+**Outcome (2026-10-30).** The sealed set is now a real read-only contract: curate it, freeze it, and the
+improvement loop can no longer edit its way to a better held-out number. Fork-only code, so no patch
+churn.
+
+## R12 — Declared mutation surface + guardrails (P1)
+
+**Why.** Even with R13 freezing the eval set, the *candidate skill* itself can still drift outside the
+block RSI is allowed to edit. RSIHub's Mutate stage is bounded by a declared surface and a novelty /
+validate guardrail; pi-rsi had neither, so a candidate could rewrite the whole `SKILL.md` (or produce a
+near-duplicate of a past attempt) undetected.
+
+**Scope.**
+
+- `lib/rsi-guardrail.ts` — `resolveGuardrailConfig` (from RSI config), `createGuardrail`, `checkSurface`
+  (baseline→candidate diff confined to the declared surface; default surface is the managed block
+  `<!--rsi:begin-->` … `<!--rsi:end-->`), and `Novelty` (skip a near-duplicate candidate against recent
+  `candidate.md`s within a similarity window).
+- Vendored hook: `ImproveGateOptions.guardrail?` on `decideImprovement` (`lib/pi-rsi/improve/gate.ts`);
+  a failed guardrail returns `promote: false` **before** `force` can override it — the guardrail sits
+  ahead of the force switch so it can never be bypassed.
+- Config + UI: `RsiFileConfig.guardrail?` in `lib/rsi-config.ts`, exposed via
+  `app/api/rsi/config/route.ts`; `components/RsiSettingsSection.tsx` draft/save/UI; the report shows a
+  guardrail badge (`components/RsiImprovementsSection.tsx`). i18n `rsi.guardrail*` in all three locales.
+
+**Acceptance criteria.** *(done 2026-10-30)*
+
+- [x] A candidate with changes outside the declared surface is blocked and reported.
+- [x] A near-duplicate candidate is skipped by Novelty with the similar id surfaced.
+- [x] The guardrail beats `force`: `force: true` does not promote a guardrail-failed candidate.
+- [x] Disabled config leaves `guardrail` absent, so the engine behaves exactly as before.
+- [x] `npx tsc --noEmit`, `npm run lint`, `writePatches`/`sync:check` replay the gate patch, and
+      `lib/rsi-guardrail.test.mjs` (+16 tests) green.
+
+**Outcome (2026-10-30).** The mutate step is now bounded by a declared surface and a novelty check, and
+the guardrail is placed *before* `force` so it cannot be turned off by the override switch. Landed as a
+vendored `gate.ts` patch plus fork-glue `lib/rsi-guardrail.ts`.
+
+## R11 — Candidate genealogy + versioned parent selection (P1)
+
+**Why.** R8/R9/R10 make a single run trustworthy, but the engine still keeps no lineage: every
+`improve` overwrites the skill with no record of *which* run produced it or what came before, so you
+cannot "continue from the champion" or branch from an older version. RSIHub tracks Select lineage;
+pi-rsi had nothing.
+
+**Scope.**
+
+- `lib/rsi-genealogy.ts` — `<rsiDir>/lineage.json` of nodes (`id`, `parentId?`, `version?` assigned to
+  applied runs, `createdAt`, `status`, `gatePromote`, `candidateHash?`); `recordLineage` (idempotent,
+  assigns the next skill version to applied runs exactly once), `lineageTree` (forest from parent links,
+  cycle-safe), `listLineage` (nodes + tree + champion derived from `findLastApplied` + current version),
+  and `readParentBaseline` (reads a parent improvement's `candidate.md`).
+- `lib/rsi-improve-service.ts` — records lineage after every run, and when a parent is selected reads its
+  baseline and passes it as the candidate's starting skeleton (so improve branches from the chosen
+  version, not the live skill).
+- API: `parentImprovementId` passthrough in `app/api/rsi/route.ts`; new `app/api/rsi/lineage/route.ts`
+  returning the full view.
+- UI: `components/RsiImprovementsSection.tsx` renders the evolution tree (version, champion tag, status
+  badge, jump-to-report) and a per-report parent block; `components/RsiSettingsSection.tsx` adds a parent
+  `<select>` to the improve form (default = current skill / champion). i18n `rsi.lineage*` /
+  `rsi.impParentId` / `rsi.impBaselineHash` in all three locales.
+
+**Acceptance criteria.** *(done 2026-10-30)*
+
+- [x] Every run is recorded; applied runs get an incrementing skill version; rollback moves the champion
+      back and the tree reflects it.
+- [x] Selecting a parent feeds that parent's `candidate.md` into the next improvement as its baseline.
+- [x] The evolution tree renders roots/children/depth/champion correctly, including a no-crash cycle.
+- [x] `npx tsc --noEmit`, `npm run lint`, and `lib/rsi-genealogy.test.mjs` (+9 tests) green; the
+      `e2e/rsi.mjs` flywheel still passes.
+
+**Outcome (2026-10-30).** Improvement runs are now a lineage, not a single overwrite: each applied run
+is a version, the champion is derivable, and a new improvement can branch from any past version. Fork-only
+code plus the `run.ts` parent-baseline hook and the `gate.ts` guardrail hook already landed in R12.
+
+---
+
 ## Deliberately not planned
 
+- **R14 — swappable per-stage operators (a "recipe" abstraction)** — RSIHub models Select / Mutate /
+  Gate as replaceable operators. pi-rsi is a local desktop tool with one fixed, gated pipeline, not a
+  multi-method research harness; turning it into an operator registry is the single biggest
+  architectural lift and there is no concrete ask for it. Do not build it "because the framework
+  has it". The robustness wave (R13 → R12 → R11) is deliberately ahead of it.
 - **Cross-machine sync service / shared team store** — R6 exports a file; anything more needs a
   backend and a threat model for prompt-injection via imported experiences.
 - **Auto-tuning the gate thresholds** (`minAbsoluteGain`, `minWinFraction`) — tempting, but the
   gate is the only thing keeping a bad self-modification out; tune it by hand with data from R2.
+  R10 adds a *measured* noise floor to that decision, not a self-adjusting threshold.
 - **Per-project experience stores** — one global store is a deliberate choice (cross-project recall);
   splitting it would need a scoping design first.
 - **Reformatting `lib/pi-rsi/`** — would invalidate `patches/` on every sync.
+
+The **robustness wave is closed and ordered R13 → R12 → R11**: the sealed evaluator is frozen first
+(R13, so R8's holdout cannot be mutated by any improve/solidify path), then the declared mutation
+surface + CheckSurface + Novelty/Validate guardrails were formalized (R12), then candidate genealogy and
+versioned parent selection with an evolution-tree viewer landed (R11). All three are now Closed with
+their own Scope / acceptance write-ups above.
 
 ## Keeping this honest
 
@@ -446,6 +695,22 @@ no roadmap.
 
 ## Change log
 
+- 2026-10-30 — R11 / R12 / R13 closed as the "robustness wave", done in that order at the user's
+  direction: R13 froze the sealed evaluator (read-only + checksum, write choke-point at `rsi-eval-ingest`,
+  defense-in-depth before improve), R12 added the declared mutation surface + `checkSurface` + Novelty
+  guardrails gating before `force` (vendored `gate.ts` patch), and R11 added candidate genealogy
+  (`lineage.json`, version numbers, champion, evolution tree, parent-baseline branching, parent selector
+  in the improve form). R12/R11 reused the R8 `gate.ts`/`run.ts`/`types.ts` patches (now full
+  R8+R12/R11 deltas, replay byte-exact, `rsi:sync:check` → *28 files, 6 patches*); R13 added zero
+  vendored changes. New `lib/rsi-genealogy.ts` / `lib/rsi-guardrail.ts` / `lib/rsi-sealed-lock.ts` fork
+  glue and three test files (+45 tests). R14 (swappable operators) remains deliberately not planned.
+- 2026-10-30 — R8 / R9 / R10 closed as the "trustworthy-gain minimum closed loop", done first at the
+  user's direction: sealed eval split (held-out generalization), run provenance / fixed comparison
+  identity (eval-set + gate + judge + runtime hashes), and a noise baseline / control runs that
+  rejects a gain inside 2σ of unmodified-skill variance. Landed in the vendored engine as four more
+  recorded patches (`rsi:sync:check` → *28 files, 6 patches*), fork-glue API + Settings/history UI,
+  three locales, and `lib/rsi-credible-gain.test.mjs` (6 zero-model tests). The second (robustness)
+  wave R13 → R12 → R11 is now the open work; R14 (swappable operators) is deliberately not planned.
 - 2026-10-29 — R7 closed. Event-driven auto-learn: four preset rules (extract / consolidate after a task
   completes, improve / solidify after a session ends) fire from `agent_settled` / `session_shutdown`
   through the existing gated paths; cooldown / max-per-day / `requireEvals` keep them bounded. The

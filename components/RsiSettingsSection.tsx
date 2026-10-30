@@ -36,6 +36,10 @@ interface Draft {
   runs: string;
   autoRetryPending: boolean;
   retryPendingMax: string;
+  guardrailEnabled: boolean;
+  guardrailAllowOutside: boolean;
+  guardrailNovelty: boolean;
+  guardrailThreshold: string;
 }
 
 interface EditDraft {
@@ -48,6 +52,18 @@ interface EditDraft {
   weight: string;
 }
 
+/** R13 — frozen sealed evaluator status, returned by GET /api/rsi/evals. */
+interface SealedState {
+  frozen: boolean;
+  count: number;
+  lockedCount: number;
+  checksum: string;
+  recordedChecksum?: string;
+  ok: boolean;
+  violations: Array<{ type: string; id: string }>;
+  unfrozen: string[];
+}
+
 type BusyState = "" | "refresh" | "save" | "consolidate" | "retry" | "improve" | "rollback" | "delete" | "update";
 
 const KINDS: readonly RsiExperienceKind[] = ["procedure", "failure", "fact"];
@@ -55,6 +71,7 @@ const MAX_RENDERED = 100;
 const JOB_POLL_MS = 2000;
 
 function draftFromConfig(config: RsiConfigResponse): Draft {
+  const guardrail = config.guardrail ?? {};
   return {
     autoExtract: config.config.autoExtract,
     model: config.config.model ?? "",
@@ -64,6 +81,10 @@ function draftFromConfig(config: RsiConfigResponse): Draft {
     runs: String(config.improve.runs),
     autoRetryPending: config.maintenance.autoRetryPending,
     retryPendingMax: String(config.maintenance.retryPendingMax),
+    guardrailEnabled: guardrail.enabled !== false,
+    guardrailAllowOutside: guardrail.surface?.allowOutsideChanges === true,
+    guardrailNovelty: guardrail.novelty?.enabled === true,
+    guardrailThreshold: String(guardrail.novelty?.threshold ?? 0.95),
   };
 }
 
@@ -86,6 +107,10 @@ function elapsedSeconds(job: RsiJobInfo): number {
   return Math.max(0, Math.round(job.elapsedMs / 1000));
 }
 
+function shortNodeId(id: string): string {
+  return id.length <= 12 ? id : `${id.slice(0, 8)}…${id.slice(-4)}`;
+}
+
 export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
   const { t } = useI18n();
   const [list, setList] = useState<RsiListResponse | null>(null);
@@ -101,15 +126,19 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
   const [improveProposalOnly, setImproveProposalOnly] = useState(false);
   const [improveSkill, setImproveSkill] = useState("");
   const [improveRuns, setImproveRuns] = useState("");
+  const [improveParentId, setImproveParentId] = useState("");
+  const [lineageNodes, setLineageNodes] = useState<Array<{ id: string; version?: number }>>([]);
   const [job, setJob] = useState<RsiJobInfo | null>(null);
 
   // Regression eval cases (the improvement flywheel's data entry point).
-  const [evals, setEvals] = useState<Array<{ id: string; prompt: string; checkType: string; cwd?: string }>>([]);
+  const [evals, setEvals] = useState<Array<{ id: string; prompt: string; checkType: string; cwd?: string; split?: string }>>([]);
   const [evalsBusy, setEvalsBusy] = useState(false);
   const [evalsError, setEvalsError] = useState("");
   const [evalsNotice, setEvalsNotice] = useState("");
+  const [sealed, setSealed] = useState<SealedState | null>(null);
   const [solidifySessionId, setSolidifySessionId] = useState("");
   const [checkType, setCheckType] = useState<"model_rubric" | "regex" | "assert" | "reference">("model_rubric");
+  const [evalSplit, setEvalSplit] = useState<"train" | "gate" | "sealed">("train");
   const [checkRubric, setCheckRubric] = useState("");
   const [checkPattern, setCheckPattern] = useState("");
   const [checkFlags, setCheckFlags] = useState("");
@@ -141,7 +170,20 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
     }
   }, []);
 
+  // R11 — feed the improve form's parent selector from the candidate genealogy.
+  const loadLineage = useCallback(async () => {
+    try {
+      const res = await fetch("/api/rsi/lineage", { cache: "no-store" });
+      if (!res.ok) return;
+      const body = (await res.json()) as { nodes: Array<{ id: string; version?: number }> };
+      setLineageNodes(body.nodes.filter((node) => node.version !== undefined));
+    } catch {
+      // Lineage is optional in the improve form; ignore fetch failures.
+    }
+  }, []);
+
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void loadLineage(); }, [loadLineage]);
 
   // The observation panel fetches its own numbers, so an import has to remount it —
   // otherwise the list refreshes while the health cards keep showing the old store.
@@ -172,9 +214,11 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
       const response = await fetch("/api/rsi/evals", { cache: "no-store" });
       if (!response.ok) throw new Error(await readError(response));
       const body = await response.json() as {
-        tasks: Array<{ id: string; prompt: string; checkType: string; cwd?: string }>;
+        tasks: Array<{ id: string; prompt: string; checkType: string; cwd?: string; split?: string }>;
+        sealed?: SealedState;
       };
       setEvals(body.tasks);
+      setSealed(body.sealed ?? null);
     } catch (evalsLoadError) {
       setEvalsError(evalsLoadError instanceof Error ? evalsLoadError.message : String(evalsLoadError));
     } finally {
@@ -208,6 +252,7 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
         if (Number.isInteger(exitCode)) payload.exitCode = exitCode;
       }
       if (checkType === "reference") payload.answer = checkAnswer.trim();
+      if (evalSplit !== "train") payload.split = evalSplit;
       const response = await fetch("/api/rsi/evals", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -244,6 +289,27 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
       await loadEvals();
     } catch (deleteError) {
       setEvalsError(deleteError instanceof Error ? deleteError.message : String(deleteError));
+    } finally {
+      setEvalsBusy(false);
+    }
+  };
+
+  const freezeSealedSet = async () => {
+    setEvalsBusy(true);
+    setEvalsError("");
+    setEvalsNotice("");
+    try {
+      const response = await fetch("/api/rsi/evals", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "freeze" }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const body = await response.json() as { sealed: SealedState };
+      setSealed(body.sealed);
+      setEvalsNotice(t("rsi.sealedFreezeNotice", { count: String(body.sealed.count) }));
+    } catch (freezeError) {
+      setEvalsError(freezeError instanceof Error ? freezeError.message : String(freezeError));
     } finally {
       setEvalsBusy(false);
     }
@@ -305,6 +371,14 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
           autoRetryPending: draft.autoRetryPending,
           retryPendingMax: numberValue(draft.retryPendingMax, config.maintenance.retryPendingMax),
         },
+        guardrail: {
+          enabled: draft.guardrailEnabled,
+          surface: { kind: "managed-block", allowOutsideChanges: draft.guardrailAllowOutside },
+          novelty: {
+            enabled: draft.guardrailNovelty,
+            threshold: numberValue(draft.guardrailThreshold, 0.95),
+          },
+        },
       };
       const response = await fetch("/api/rsi/config", {
         method: "PUT",
@@ -341,6 +415,8 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
         if (skill.length > 0) body.skill = skill;
         const runs = Number.parseInt(improveRuns, 10);
         if (Number.isInteger(runs) && runs > 0) body.runs = runs;
+        const parentId = improveParentId.trim();
+        if (parentId.length > 0) body.parentImprovementId = parentId;
       }
       const response = await fetch("/api/rsi", {
         method: "POST",
@@ -556,6 +632,21 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
                 onChange={(event) => setImproveRuns(event.target.value)}
               />
             </ConfigField>
+            <ConfigField label={t("rsi.impParentId")}>
+              <AppSelect
+                className="settings-rsi-input"
+                aria-label={t("rsi.impParentId")}
+                value={improveParentId}
+                onValueChange={(value) => setImproveParentId(value)}
+                options={[
+                  { value: "", label: t("rsi.impParentCurrent") },
+                  ...lineageNodes.map((node) => ({
+                    value: node.id,
+                    label: `v${node.version} · ${shortNodeId(node.id)}`,
+                  })),
+                ]}
+              />
+            </ConfigField>
           </div>
           <div className="settings-rsi-inline-switch">
             <LabeledSwitch checked={improveDryRun} onChange={setImproveDryRun} label={t("rsi.improveDryRun")} />
@@ -588,6 +679,39 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
         <h3 className="settings-general-heading">{t("rsi.evalsTitle")}</h3>
         <p className="settings-rsi-hint">{t("rsi.evalsDescription")}</p>
 
+        {sealed !== null && (
+          <div className={`settings-rsi-sealed-bar ${sealed.ok ? "settings-rsi-sealed-ok" : "settings-rsi-sealed-alert"}`}>
+            <div className="settings-rsi-sealed-bar-head">
+              <span className={`settings-rsi-sealed-badge settings-rsi-sealed-badge-${sealed.frozen ? "frozen" : "unfrozen"}`}>
+                {t(sealed.frozen ? "rsi.sealedFrozen" : "rsi.sealedNotFrozen")}
+              </span>
+              <span className="settings-rsi-sealed-count">{t("rsi.sealedCaseCount", { count: String(sealed.count) })}</span>
+              <code className="settings-rsi-sealed-checksum" title={sealed.checksum}>{sealed.checksum.slice(0, 12)}…</code>
+            </div>
+            {sealed.ok ? (
+              <p className="settings-rsi-muted">{t("rsi.sealedIntact")}</p>
+            ) : (
+              <p className="settings-general-error settings-rsi-sealed-problem">
+                {t("rsi.sealedCompromised")}
+                {sealed.violations.length > 0 && ` — ${sealed.violations.map((v) => `${v.type}: ${v.id}`).join(", ")}`}
+                {sealed.unfrozen.length > 0 && ` — ${t("rsi.sealedUnfrozen", { count: String(sealed.unfrozen.length) })}`}
+              </p>
+            )}
+            {!sealed.ok && sealed.violations.length === 0 && (
+              <div className="settings-rsi-actions">
+                <ConfigButton
+                  variant="ghost"
+                  size="small"
+                  disabled={evalsBusy}
+                  onClick={() => { void freezeSealedSet(); }}
+                >
+                  {t("rsi.sealedFreeze")}
+                </ConfigButton>
+              </div>
+            )}
+          </div>
+        )}
+
         {evals.length === 0 ? (
           <p className="settings-rsi-muted">{t("rsi.evalsEmpty")}</p>
         ) : (
@@ -596,11 +720,18 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
               <li key={evalCase.id} className="settings-rsi-eval-row">
                 <code className="settings-rsi-id">{evalCase.id}</code>
                 <span className="settings-rsi-eval-type">{evalCase.checkType}</span>
+                <span className={`settings-rsi-eval-split settings-rsi-eval-split-${evalCase.split ?? "train"}`}>
+                  {t(`rsi.evalSplit${(evalCase.split ?? "train").replace(/^\w/, (c) => c.toUpperCase())}`)}
+                </span>
+                {(evalCase.split ?? "train") === "sealed" && (
+                  <span className="settings-rsi-eval-lock" title={t("rsi.sealedProtected")}>{t("rsi.sealedProtected")}</span>
+                )}
                 <span className="settings-rsi-eval-prompt" title={evalCase.prompt}>{evalCase.prompt}</span>
                 <ConfigButton
                   variant="ghost"
                   size="small"
-                  disabled={evalsBusy}
+                  disabled={evalsBusy || (evalCase.split ?? "train") === "sealed"}
+                  title={(evalCase.split ?? "train") === "sealed" ? t("rsi.sealedDeleteRefused") : undefined}
                   onClick={() => { void deleteEval(evalCase.id); }}
                 >
                   {t("rsi.evalsDelete")}
@@ -631,6 +762,19 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
                 { value: "regex", label: "regex" },
                 { value: "assert", label: "assert" },
                 { value: "reference", label: "reference" },
+              ]}
+            />
+          </ConfigField>
+          <ConfigField label={t("rsi.evalSplit")}>
+            <AppSelect
+              className="settings-rsi-input"
+              aria-label={t("rsi.evalSplit")}
+              value={evalSplit}
+              onValueChange={(value) => setEvalSplit(value as typeof evalSplit)}
+              options={[
+                { value: "train", label: t("rsi.evalSplitTrain") },
+                { value: "gate", label: t("rsi.evalSplitGate") },
+                { value: "sealed", label: t("rsi.evalSplitSealed") },
               ]}
             />
           </ConfigField>
@@ -820,6 +964,37 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
               onChange={(value) => setDraft({ ...draft, autoRetryPending: value })}
               label={t("rsi.autoRetryPending")}
             />
+          </div>
+          <div className="settings-rsi-block settings-rsi-guardrail-config">
+            <h4 className="settings-rsi-subheading">{t("rsi.configGuardrail")}</h4>
+            <p className="settings-rsi-muted">{t("rsi.configGuardrailHint")}</p>
+            <div className="settings-rsi-inline-switch">
+              <LabeledSwitch
+                checked={draft.guardrailEnabled}
+                onChange={(value) => setDraft({ ...draft, guardrailEnabled: value })}
+                label={t("rsi.configGuardrailEnabled")}
+              />
+              <LabeledSwitch
+                checked={draft.guardrailAllowOutside}
+                onChange={(value) => setDraft({ ...draft, guardrailAllowOutside: value })}
+                label={t("rsi.configGuardrailAllowOutside")}
+              />
+              <LabeledSwitch
+                checked={draft.guardrailNovelty}
+                onChange={(value) => setDraft({ ...draft, guardrailNovelty: value })}
+                label={t("rsi.configGuardrailNovelty")}
+              />
+            </div>
+            <div className="settings-rsi-form">
+              <ConfigField label={t("rsi.configGuardrailThreshold")}>
+                <input
+                  className="settings-rsi-input"
+                  inputMode="decimal"
+                  value={draft.guardrailThreshold}
+                  onChange={(event) => setDraft({ ...draft, guardrailThreshold: event.target.value })}
+                />
+              </ConfigField>
+            </div>
           </div>
           <div className="settings-rsi-actions">
             <ConfigButton variant="primary" size="small" disabled={busyAction} onClick={() => void save()}>

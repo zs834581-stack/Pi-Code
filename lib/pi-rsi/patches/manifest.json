@@ -10,7 +10,19 @@
     },
     {
       "file": "improve/evalset.ts.patch",
-      "description": "Exports `validateTask` so fork glue (`lib/rsi-eval-ingest.ts`) can re-validate a solidified eval case through the same path the pipeline uses. Intended for upstream sync."
+      "description": "Exports `validateTask` so fork glue (`lib/rsi-eval-ingest.ts`) can re-validate a solidified eval case through the same path the pipeline uses, and threads the `split` provenance field through task validation so train/gate/sealed cases survive a solidify→reload round-trip. Intended for upstream sync."
+    },
+    {
+      "file": "improve/gate.ts.patch",
+      "description": "Rejects a candidate gain that falls within the measured noise band (2σ of the control-run pass-rate spread) so promotion cannot be driven by run-to-run variance (R10), and hard-blocks a proposal that fails the declared-surface + novelty guardrail (R12). Intended for upstream sync."
+    },
+    {
+      "file": "improve/run.ts.patch",
+      "description": "Splits evals into a gated feedback set (train+gate) and a held-out sealed set (reported only), records run provenance identity, optionally measures a noise baseline by replaying the unmodified skill `PI_RSI_EVAL_CONTROL_RUNS` times (R8/R9/R10), injects the declared-surface + novelty guardrail before the gate (R12), and branches the candidate from an optional selected parent's baseline (R12/R11). Intended for upstream sync."
+    },
+    {
+      "file": "improve/types.ts.patch",
+      "description": "Adds the `EvalSplit` (`train`/`gate`/`sealed`) provenance division to eval tasks/results, plus `ImprovementIdentity`, `ImprovementControl`, the `sealedSummary`/`sealedDetail`/`identity`/`control` report fields (R8/R9/R10), the declared-surface guardrail result, and the parent-selection / parent-baseline-hash fields for candidate genealogy (R12/R11). Intended for upstream sync."
     }
   ]
 }

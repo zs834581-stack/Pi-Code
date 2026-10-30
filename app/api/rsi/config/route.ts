@@ -18,6 +18,7 @@ function view(dir: string) {
     improve: effective.improve,
     maintenance: effective.maintenance,
     autoLearn: effective.autoLearn,
+    guardrail: effective.guardrail,
     piBinCandidates: resolvePiBinCandidates({ env: process.env, dataDir: dir }),
     ...(read.error === undefined ? {} : { error: read.error }),
   };

@@ -62,6 +62,18 @@ interface ReportDetail {
 	forced: boolean;
 	summary: SummaryLite;
 	tasksDetail: TaskRow[];
+	sealedSummary?: SummaryLite;
+	sealedDetail?: TaskRow[];
+	identity?: { evalSetHash: string; gateConfigHash: string; judgeModel?: string; runtime: string; createdAt: string };
+	control?: { runs: number; mean: number; stddev: number };
+	guardrail?: {
+		ok: boolean;
+		reason?: string;
+		surface?: { ok: boolean; declared: string; outsideChanges: number };
+		novelty?: { skipped: boolean; score: number; similarTo?: string; threshold: number; compared: number };
+	};
+	parentId?: string;
+	baselineHash?: string;
 	gate: { promote: boolean; reason: string };
 	errors: string[];
 	baseline: string;
@@ -88,6 +100,59 @@ function pct(value: number): string {
 	return `${(value * 100).toFixed(1)}%`;
 }
 
+function shortHash(hash: string): string {
+	if (hash.length <= 12) return hash;
+	return `${hash.slice(0, 8)}…${hash.slice(-4)}`;
+}
+
+// R11 — client-safe shapes of GET /api/rsi/lineage.
+interface LineageNodeView {
+	id: string;
+	parentId?: string;
+	version?: number;
+	createdAt: string;
+	status: string;
+	gatePromote: boolean;
+	candidateHash?: string;
+}
+interface LineageTreeView {
+	node: LineageNodeView;
+	depth: number;
+	isChampion: boolean;
+	children: LineageTreeView[];
+}
+interface LineageView {
+	nodes: LineageNodeView[];
+	tree: LineageTreeView[];
+	championId?: string;
+	currentVersion: number;
+}
+
+function LineageTreeRow({ node, onOpen }: { node: LineageTreeView; onOpen: (id: string) => void }) {
+	const { t } = useI18n();
+	return (
+		<>
+			<li className="settings-rsi-lineage-row" style={{ paddingLeft: `${node.depth * 16}px` }}>
+				{node.depth > 0 && <span className="settings-rsi-lineage-branch">└</span>}
+				<span className={`settings-rsi-lineage-version ${node.isChampion ? "settings-rsi-lineage-champion" : ""}`}>
+					{node.node.version === undefined ? "—" : `v${node.node.version}`}
+				</span>
+				{node.isChampion && <span className="settings-rsi-lineage-champion-tag">{t("rsi.lineageChampion")}</span>}
+				<code className="settings-rsi-id" title={node.node.id}>{shortHash(node.node.id)}</code>
+				<span className={`settings-rsi-badge settings-rsi-badge-${node.node.status}`}>
+					{t(STATUS_LABEL[node.node.status] ?? "rsi.impStatusUnknown")}
+				</span>
+				<ConfigButton variant="ghost" size="small" onClick={() => onOpen(node.node.id)}>
+					{t("rsi.lineageViewReport")}
+				</ConfigButton>
+			</li>
+			{node.children.map((child) => (
+				<LineageTreeRow key={child.node.id} node={child} onOpen={onOpen} />
+			))}
+		</>
+	);
+}
+
 export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
 	const { t } = useI18n();
 	const [items, setItems] = useState<ListItem[]>([]);
@@ -98,6 +163,19 @@ export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
 	const [detailError, setDetailError] = useState("");
 	const [rollingBack, setRollingBack] = useState(false);
 	const [notice, setNotice] = useState("");
+	const [lineage, setLineage] = useState<LineageView | null>(null);
+	const [lineageError, setLineageError] = useState("");
+
+	const loadLineage = useCallback(async () => {
+		try {
+			const res = await fetch("/api/rsi/lineage", { cache: "no-store" });
+			if (!res.ok) throw new Error(await res.json().then((b) => b.error ?? res.statusText).catch(() => res.statusText));
+			setLineage((await res.json()) as LineageView);
+			setLineageError("");
+		} catch (error) {
+			setLineageError(error instanceof Error ? error.message : String(error));
+		}
+	}, []);
 
 	const loadList = useCallback(async () => {
 		setLoading(true);
@@ -160,25 +238,49 @@ export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
 				setOpenId(null);
 				setDetail(null);
 				await loadList();
+				// R11 — a rollback moves the champion back; refresh the tree.
+				void loadLineage();
 			} catch (error) {
 				setNotice(error instanceof Error ? error.message : String(error));
 			} finally {
 				setRollingBack(false);
 			}
 		},
-		[cwd, loadList, t],
+		[cwd, loadList, loadLineage, t],
 	);
 
 	useEffect(() => {
 		void loadList();
-	}, [loadList]);
+		void loadLineage();
+	}, [loadList, loadLineage]);
 
 	return (
 		<section className="settings-general-section">
 			<h3 className="settings-general-heading">{t("rsi.improvementsTitle")}</h3>
 			<p className="settings-rsi-hint">{t("rsi.improvementsHint")}</p>
+			<div className="settings-rsi-block settings-rsi-lineage">
+				<h4 className="settings-rsi-subheading">{t("rsi.lineageTitle")}</h4>
+				<p className="settings-rsi-muted">{t("rsi.lineageHint")}</p>
+				{lineage !== null && (
+					<p className="settings-rsi-muted">
+						{t("rsi.lineageCurrentVersion", { version: String(lineage.currentVersion) })}
+						{lineage.championId !== undefined && ` · ${t("rsi.lineageChampion")}: ${shortHash(lineage.championId)}`}
+					</p>
+				)}
+				{lineageError !== "" && <p role="alert" className="settings-general-error">{lineageError}</p>}
+				{lineage !== null && lineage.tree.length === 0 && (
+					<p className="settings-rsi-muted">{t("rsi.lineageEmpty")}</p>
+				)}
+				{lineage !== null && lineage.tree.length > 0 && (
+					<ul className="settings-rsi-lineage-tree">
+						{lineage.tree.map((root) => (
+							<LineageTreeRow key={root.node.id} node={root} onOpen={(id) => void openDetail(id)} />
+						))}
+					</ul>
+				)}
+			</div>
 			<div className="settings-rsi-actions">
-				<ConfigButton variant="secondary" size="small" disabled={loading} onClick={() => void loadList()}>
+				<ConfigButton variant="secondary" size="small" disabled={loading} onClick={() => { void loadList(); void loadLineage(); }}>
 					{t("rsi.refresh")}
 				</ConfigButton>
 			</div>
@@ -242,6 +344,114 @@ export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
 												<span>{t("rsi.impComplete")}</span>
 												<span>{detail.summary.complete ? t("rsi.yes") : t("rsi.no")}</span>
 											</div>
+
+											{detail.sealedSummary !== undefined && (
+												<div className="settings-rsi-block">
+													<h4>{t("rsi.impSealedSummary")}</h4>
+													<p className="settings-rsi-muted">{t("rsi.impSealedHint")}</p>
+													<div className="settings-rsi-grid">
+														<span>{t("rsi.impBaselineRate")}</span>
+														<span>{pct(detail.sealedSummary.baselinePassRate)}</span>
+														<span>{t("rsi.impCandidateRate")}</span>
+														<span>{pct(detail.sealedSummary.candidatePassRate)}</span>
+														<span>{t("rsi.impWins")}</span>
+														<span>{detail.sealedSummary.wins}</span>
+														<span>{t("rsi.impRegressions")}</span>
+														<span>{detail.sealedSummary.regressions}</span>
+														<span>{t("rsi.impTasks")}</span>
+														<span>{detail.sealedSummary.tasks}</span>
+													</div>
+												</div>
+											)}
+
+											{detail.control !== undefined && detail.control.runs > 0 && (
+												<div className="settings-rsi-block">
+													<h4>{t("rsi.impControl")}</h4>
+													<p className="settings-rsi-muted">{t("rsi.impControlHint")}</p>
+													<div className="settings-rsi-grid">
+														<span>{t("rsi.impControlRuns")}</span>
+														<span>{detail.control.runs}</span>
+														<span>{t("rsi.impControlMean")}</span>
+														<span>{pct(detail.control.mean)}</span>
+														<span>{t("rsi.impControlStddev")}</span>
+														<span>{pct(detail.control.stddev)}</span>
+														<span>{t("rsi.impControlThreshold")}</span>
+														<span>{pct(2 * detail.control.stddev)}</span>
+													</div>
+												</div>
+											)}
+
+											{detail.identity !== undefined && (
+												<div className="settings-rsi-block">
+													<h4>{t("rsi.impIdentity")}</h4>
+													<p className="settings-rsi-muted">{t("rsi.impIdentityHint")}</p>
+													<div className="settings-rsi-grid">
+														<span>{t("rsi.impIdentityEvalSet")}</span>
+														<span title={detail.identity.evalSetHash}>{shortHash(detail.identity.evalSetHash)}</span>
+														<span>{t("rsi.impIdentityGate")}</span>
+														<span title={detail.identity.gateConfigHash}>{shortHash(detail.identity.gateConfigHash)}</span>
+														<span>{t("rsi.impIdentityRuntime")}</span>
+														<span>{detail.identity.runtime}</span>
+														<span>{t("rsi.impIdentityJudge")}</span>
+														<span>{detail.identity.judgeModel ?? t("rsi.impIdentityJudgeDefault")}</span>
+													</div>
+												</div>
+											)}
+
+											{detail.guardrail !== undefined && (
+												<div className="settings-rsi-block">
+													<h4>
+														{t("rsi.guardrailTitle")}
+														<span className={`settings-rsi-guardrail-badge ${detail.guardrail.ok ? "settings-rsi-guardrail-pass" : "settings-rsi-guardrail-block"}`}>
+															{t(detail.guardrail.ok ? "rsi.guardrailPassed" : "rsi.guardrailBlocked")}
+														</span>
+													</h4>
+													<div className="settings-rsi-grid">
+														<span>{t("rsi.guardrailSurface")}</span>
+														<span>
+															{detail.guardrail.surface === undefined
+																? "—"
+																: detail.guardrail.surface.declared === "unrestricted"
+																	? t("rsi.guardrailSurfaceUnrestricted")
+																	: t(detail.guardrail.surface.ok ? "rsi.guardrailSurfaceOk" : "rsi.guardrailSurfaceViolation", { n: String(detail.guardrail.surface.outsideChanges) })}
+														</span>
+														<span>{t("rsi.guardrailNovelty")}</span>
+														<span>
+															{detail.guardrail.novelty === undefined
+																? "—"
+																: detail.guardrail.novelty.skipped
+																	? t("rsi.guardrailNoveltyDuplicate", {
+																			id: detail.guardrail.novelty.similarTo ?? "?",
+																			score: detail.guardrail.novelty.score.toFixed(2),
+																			threshold: String(detail.guardrail.novelty.threshold),
+																		})
+																	: t("rsi.guardrailNoveltyClear", {
+																			n: String(detail.guardrail.novelty.compared),
+																			score: detail.guardrail.novelty.score.toFixed(2),
+																		})}
+														</span>
+													</div>
+													{detail.guardrail.reason !== undefined && (
+														<p className="settings-rsi-muted">{t("rsi.guardrailReason")}: {detail.guardrail.reason}</p>
+													)}
+												</div>
+											)}
+
+											{detail.parentId !== undefined && (
+												<div className="settings-rsi-block">
+													<h4>{t("rsi.lineageParent")}</h4>
+													<div className="settings-rsi-grid">
+														<span>{t("rsi.impParentId")}</span>
+														<span title={detail.parentId}>{shortHash(detail.parentId)}</span>
+														{detail.baselineHash !== undefined && (
+															<>
+																<span>{t("rsi.impBaselineHash")}</span>
+																<span title={detail.baselineHash}>{shortHash(detail.baselineHash)}</span>
+															</>
+														)}
+													</div>
+												</div>
+											)}
 
 											{detail.errors.length > 0 && (
 												<div className="settings-rsi-block">

@@ -9747,6 +9747,91 @@ html.dark .settings-background-swatch {
 .settings-rsi-badge-rejected { color: var(--danger); border-color: var(--danger); }
 .settings-rsi-badge-dry-run { color: #3b6fb0; border-color: #3b6fb0; }
 .settings-rsi-badge-proposal-only { color: var(--text-muted); }
+/* Provenance split on an eval case (R8): train/gate feed the gate, sealed is held out. */
+.settings-rsi-eval-split {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  background: var(--bg-panel);
+  white-space: nowrap;
+}
+.settings-rsi-eval-split-train { color: #3b6fb0; border-color: #3b6fb0; }
+.settings-rsi-eval-split-gate { color: #b9770e; border-color: #b9770e; }
+.settings-rsi-eval-split-sealed { color: #7a4fb0; border-color: #7a4fb0; background: rgba(122,79,176,.12); }
+/* R13 — frozen sealed evaluator status bar + per-case protection marker. */
+.settings-rsi-sealed-bar {
+  margin: 10px 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+}
+.settings-rsi-sealed-ok { border-left: 3px solid #1f7a47; }
+.settings-rsi-sealed-alert { border-left: 3px solid var(--danger); }
+.settings-rsi-sealed-bar-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.settings-rsi-sealed-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+}
+.settings-rsi-sealed-badge-frozen { color: #1f7a47; border-color: #1f7a47; }
+.settings-rsi-sealed-badge-unfrozen { color: #b9770e; border-color: #b9770e; }
+.settings-rsi-sealed-count { font-size: 12px; color: var(--text-dim); }
+.settings-rsi-sealed-checksum {
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-subtle, var(--bg-panel));
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.settings-rsi-sealed-problem { margin: 8px 0 0; font-size: 12px; }
+.settings-rsi-sealed-bar .settings-rsi-muted { margin: 8px 0 0; font-size: 12px; }
+.settings-rsi-sealed-bar .settings-rsi-actions { margin-top: 8px; }
+.settings-rsi-eval-lock {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: #7a4fb0;
+  border: 1px solid #7a4fb0;
+  background: rgba(122,79,176,.12);
+  white-space: nowrap;
+}
+/* R12 — guardrail verdict badge on an improvement report + config sub-block. */
+.settings-rsi-guardrail-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  vertical-align: middle;
+}
+.settings-rsi-guardrail-pass { color: #1f7a47; border-color: #1f7a47; }
+.settings-rsi-guardrail-block { color: var(--danger); border-color: var(--danger); }
+.settings-rsi-guardrail-config {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+}
+.settings-rsi-guardrail-config .settings-rsi-subheading { margin: 0 0 4px; }
+.settings-rsi-guardrail-config .settings-rsi-muted { margin: 0 0 8px; font-size: 12px; }
+.settings-rsi-guardrail-config .settings-rsi-form { margin-top: 8px; }
 .settings-rsi-improve-detail {
   margin-top: 10px;
   padding-top: 10px;
@@ -9762,6 +9847,42 @@ html.dark .settings-background-swatch {
 .settings-rsi-grid > span:nth-child(odd) { color: var(--text-dim); }
 .settings-rsi-block { margin-top: 12px; }
 .settings-rsi-block h4 { margin: 0 0 6px; font-size: 13px; color: var(--text); }
+.settings-rsi-lineage { margin-top: 4px; }
+.settings-rsi-lineage-tree {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.settings-rsi-lineage-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 13px;
+}
+.settings-rsi-lineage-branch { color: var(--text-dim); }
+.settings-rsi-lineage-version {
+  min-width: 34px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+}
+.settings-rsi-lineage-version.settings-rsi-lineage-champion {
+  color: #1f7a47;
+  font-weight: 600;
+}
+.settings-rsi-lineage-champion-tag {
+  font-size: 11px;
+  font-weight: 600;
+  color: #1f7a47;
+  border: 1px solid rgba(31, 122, 71, .4);
+  border-radius: 999px;
+  padding: 0 6px;
+}
+.settings-rsi-id {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-dim);
+}
 .settings-rsi-error {
   color: var(--danger);
   font-size: 12px;

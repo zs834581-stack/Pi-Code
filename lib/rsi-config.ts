@@ -14,6 +14,12 @@ import {
 	type RsiAutoLearnRule,
 	sanitizeAutoLearn,
 } from "./rsi-autolearn.ts";
+import {
+	resolveGuardrailConfig,
+	type RsiGuardrailConfig,
+	type RsiNoveltyConfig,
+	type RsiSurfaceConfig,
+} from "./rsi-guardrail.ts";
 
 export const RSI_CONFIG_FILE = "rsi-config.json";
 
@@ -29,6 +35,8 @@ export interface RsiFileConfig {
 	improve?: ImproveOverrides;
 	maintenance?: Partial<RsiMaintenanceConfig>;
 	autoLearn?: RsiAutoLearnConfig;
+	/** R12 — declared mutation surface + CheckSurface + Novelty guardrail. */
+	guardrail?: RsiGuardrailConfig;
 }
 
 export interface EffectiveRsiSettings {
@@ -37,6 +45,7 @@ export interface EffectiveRsiSettings {
 	improve: ImproveConfig;
 	maintenance: RsiMaintenanceConfig;
 	autoLearn: RsiAutoLearnConfig;
+	guardrail: RsiGuardrailConfig;
 }
 
 export const DEFAULT_RSI_MAINTENANCE: RsiMaintenanceConfig = {
@@ -158,6 +167,29 @@ export function sanitizeRsiFileConfig(value: unknown): RsiFileConfig {
 		result.autoLearn = sanitizeAutoLearn(value.autoLearn);
 	}
 
+	if (isRecord(value.guardrail)) {
+		const raw = value.guardrail;
+		const guardrail: RsiGuardrailConfig = {};
+		if (typeof raw.enabled === "boolean") guardrail.enabled = raw.enabled;
+		if (isRecord(raw.surface)) {
+			const surface: RsiSurfaceConfig = {};
+			if (typeof raw.surface.allowOutsideChanges === "boolean") {
+				surface.allowOutsideChanges = raw.surface.allowOutsideChanges;
+			}
+			guardrail.surface = surface;
+		}
+		if (isRecord(raw.novelty)) {
+			const novelty: RsiNoveltyConfig = {};
+			if (typeof raw.novelty.enabled === "boolean") novelty.enabled = raw.novelty.enabled;
+			const threshold = numberField(raw.novelty.threshold, { min: 0, max: 1, int: false });
+			if (threshold !== undefined) novelty.threshold = threshold;
+			const window = numberField(raw.novelty.window, { min: 1, max: 50, int: true });
+			if (window !== undefined) novelty.window = window;
+			guardrail.novelty = novelty;
+		}
+		result.guardrail = guardrail;
+	}
+
 	return result;
 }
 
@@ -197,6 +229,7 @@ export function effectiveRsiSettings(
 		improve: mergeImproveConfig(loadImproveConfig(env), file.improve ?? {}),
 		maintenance: { ...DEFAULT_RSI_MAINTENANCE, ...(file.maintenance ?? {}) },
 		autoLearn: file.autoLearn ?? { rules: [] },
+		guardrail: file.guardrail ?? {},
 	};
 }
 
@@ -221,4 +254,5 @@ export const RSI_CONFIG_DEFAULTS = {
   config: DEFAULT_RSI_CONFIG,
   improve: DEFAULT_IMPROVE_CONFIG,
   maintenance: DEFAULT_RSI_MAINTENANCE,
+  guardrail: resolveGuardrailConfig(undefined),
 };

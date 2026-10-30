@@ -1,6 +1,6 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { Check, EvalTask } from "./types.ts";
+import type { Check, EvalSplit, EvalTask } from "./types.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
@@ -94,12 +94,15 @@ export function validateTask(value: unknown, where: string): EvalTask {
 	) {
 		throw new Error(`${where}: timeoutMs must be a positive integer`);
 	}
+	const split: EvalSplit | undefined =
+		raw.split === "train" || raw.split === "gate" || raw.split === "sealed" ? raw.split : undefined;
 	return {
 		id,
 		prompt,
 		check,
 		...(raw.cwd === undefined ? {} : { cwd: raw.cwd as string }),
 		...(raw.timeoutMs === undefined ? {} : { timeoutMs: raw.timeoutMs as number }),
+		...(split === undefined ? {} : { split }),
 	};
 }
 

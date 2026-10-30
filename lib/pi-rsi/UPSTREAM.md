@@ -21,7 +21,7 @@ machinery. Never run `biome format --write` (or `biome check --write`) on
 - Commit: `0ec0feb713bf94f029062254cb21226c2274b7e2`
 - Copied: 2026-10-27
 - Files: 28
-- Patches: 3
+- Patches: 6
 
 ## Local patches
 
@@ -30,7 +30,10 @@ to replay on the next pi release; fork-only behavior belongs in `lib/rsi-*.ts`.
 
 - `patches/extension.ts.patch` - Redacts `trigger`/`action`/`evidence`/`bounds`/`tags` before `rsi_remember` and `/rsi-remember` write, and adds the `rsi_recall` tool. Intended for upstream sync.
 - `patches/improve/replay.ts.patch` - Types the replay environment as `NodeJS.ProcessEnv` for `@types/node` 25. Runtime behavior is unchanged.
-- `patches/improve/evalset.ts.patch` - Exports `validateTask` so fork glue (`lib/rsi-eval-ingest.ts`) can re-validate a solidified eval case through the same path the pipeline uses. Intended for upstream sync.
+- `patches/improve/evalset.ts.patch` - Exports `validateTask` so fork glue (`lib/rsi-eval-ingest.ts`) can re-validate a solidified eval case through the same path the pipeline uses, and threads the `split` provenance field through task validation so train/gate/sealed cases survive a solidify→reload round-trip. Intended for upstream sync.
+- `patches/improve/types.ts.patch` - Adds the `EvalSplit` (`train`/`gate`/`sealed`) provenance division to eval tasks/results, plus `ImprovementIdentity`, `ImprovementControl`, and the `sealedSummary`/`sealedDetail`/`identity`/`control` report fields for the R8/R9/R10 credible-gain work. Intended for upstream sync.
+- `patches/improve/gate.ts.patch` - Rejects a candidate gain that falls within the measured noise band (2σ of the control-run pass-rate spread), so promotion cannot be driven by run-to-run variance (R10). Intended for upstream sync.
+- `patches/improve/run.ts.patch` - Splits evals into a gated feedback set (train+gate) and a held-out sealed set (reported only), records run provenance identity, and optionally measures a noise baseline by replaying the unmodified skill `PI_RSI_EVAL_CONTROL_RUNS` times (R8/R9/R10). Intended for upstream sync.
 
 ## SHA-256
 
@@ -46,15 +49,15 @@ bffa08c07612ea55f114ca9a1ddef3249d34d11e9aabe5e538c8a19ea7ed505b  format.ts
 749db1c40a020ff73cad673670b4a0d0337ce28cfba5aec45de0f6765003d1bb  gate.ts
 484ef9263319cbed0ea418dce43d74e73096810286d4a3c5afd17f11871a55b9  improve/checks.ts
 71f2637376ec9e7209676503865ed9ab7339300db3e9c923ea4c6bae07e93016  improve/config.ts
-a72d053263dad0dd69e19a41cd57585658275e58cef8ab7b427a23566054db6b  improve/evalset.ts
-c3136fcdc246c62f586a2d98cfed7baa25fb8d3f9c2e9c376a0a53328955e711  improve/gate.ts
+aa4e21ea7aac46b96f7147bc4469719633fd9a2396a09a92aa4df00342161111  improve/evalset.ts
+bea2aa08281e3e02f72cd08684295cd7f476e89f2ce506c864146872fa58e845  improve/gate.ts
 b4b67ec9e422c7c092b6e1e1d2b0510e7968d88c84530e4d8e400cf2e106ff0f  improve/judge.ts
 6c8c17c0a3c22f23185f4f5a4c6b38069013201bd221b092a7d65abebc960d5d  improve/promote.ts
 d0c5adf48c8df44056cc27d48a82540259dce69f4c0f031619cd3a44ae6e7330  improve/proposal.ts
 d3c300566cdef2b38641b10b50452390daa1ecc516c02c83e9b6195b2bcf704f  improve/replay.ts
-291e7814f348b1aa397f9654e31ab2f3450ad87d3be469db46935e1da3c5fc9a  improve/run.ts
+f8941dc5c37719afafdd61bacfd8d01f254c8f266b566c0b5289a002f9e9a974  improve/run.ts
 27a803f342bc93e879f83b62f59253d769a172704436d42416912d7cd507dcfb  improve/skill-block.ts
-a48c052e6ae0e3ead28f4da383cf242e0eca7e61eb496d38c80337d283bbbef0  improve/types.ts
+0b6d78f19deb2c448ce51587f7421d0a062d03808702cc0b99bacff2797b517f  improve/types.ts
 2037e7193ddd09dfde280e40c511d294cc8aa9f0f5a6dd2337fef033c5b09a9f  index.ts
 06d11d2224449ec1d697faff42e258e6f38e998d62d46423dd8cccae4c25b53a  lock.ts
 df5bf6312201eb21d62f6b3f5272fbb60b0c18508271f0d3597d7ce123fa2937  merge.ts

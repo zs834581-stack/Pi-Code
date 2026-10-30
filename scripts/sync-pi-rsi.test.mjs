@@ -37,7 +37,9 @@ test("the vendored copy matches UPSTREAM.md and its patches", async () => {
   assert.ok(result.ok);
   assert.ok(result.fileCount > 0);
   // Bump this when a patch is added on purpose; an accidental one should fail here.
-  assert.equal(result.patchCount, 3);
+  // 6 = extension.ts + improve/replay.ts + improve/evalset.ts (R1) +
+  // improve/types.ts + improve/gate.ts + improve/run.ts (R8/R9/R10).
+  assert.equal(result.patchCount, 6);
 });
 
 test("hashing ignores CRLF checkouts", () => {

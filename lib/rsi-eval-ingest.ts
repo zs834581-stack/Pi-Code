@@ -2,8 +2,15 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { openSessionManager, resolveSessionPath } from "./session-reader";
 import { loadEvalTasks, validateTask } from "./pi-rsi/improve/evalset";
-import type { Check, EvalTask } from "./pi-rsi/improve/types";
+import type { Check, EvalSplit, EvalTask } from "./pi-rsi/improve/types";
 import { buildDigest, inferOutcome, type TranscriptEntry } from "./pi-rsi/episode";
+import {
+	SealedFrozenError,
+	readSealedLock,
+	recordSealedAppend,
+	verifySealed,
+	type SealedIntegrity,
+} from "./rsi-sealed-lock";
 
 /**
  * Turns sessions into eval cases. This is fork glue, not engine code: it reads
@@ -43,6 +50,32 @@ export async function hasEvalTasks(dir: string): Promise<boolean> {
 	}
 }
 
+/**
+ * R13 — integrity of the frozen sealed evaluator. Pure read; used by the evals
+ * API (to surface protection status) and by the improve entry point (to refuse
+ * running against a tampered/unfrozen sealed set).
+ */
+export async function readSealedIntegrity(dir: string): Promise<SealedIntegrity> {
+	const tasks = await listEvalTasksSafe(dir);
+	const lock = await readSealedLock(dir);
+	return verifySealed(tasks, lock);
+}
+
+/**
+ * R13 — guard shared by every write/delete path. If a sealed set exists it must
+ * be fully frozen and match the lock; otherwise we refuse to touch evals at all,
+ * so nobody can silently evolve on top of a tampered evaluator.
+ */
+async function assertSealedSetIntact(existing: readonly EvalTask[], dir: string): Promise<void> {
+	if (!existing.some((task) => task.split === "sealed")) return;
+	const lock = await readSealedLock(dir);
+	if (!verifySealed(existing, lock).ok) {
+		throw new SealedFrozenError(
+			"sealed eval integrity check failed (modified, missing, unfrozen case, or checksum mismatch); repair or re-freeze the sealed set first",
+		);
+	}
+}
+
 /** Append one eval task as a JSON line, rejecting duplicate ids and malformed tasks. */
 export async function appendEvalTask(
 	dir: string,
@@ -52,12 +85,23 @@ export async function appendEvalTask(
 	const target = join(evalsDir(dir), file);
 	await mkdir(evalsDir(dir), { recursive: true });
 	const existing = await listEvalTasksSafe(dir);
-	if (existing.some((candidate) => candidate.id === task.id)) {
+	// R13: never write on top of a tampered/unfrozen sealed set.
+	await assertSealedSetIntact(existing, dir);
+	const duplicate = existing.find((candidate) => candidate.id === task.id);
+	if (duplicate !== undefined) {
+		if (duplicate.split === "sealed") {
+			throw new SealedFrozenError(`sealed eval case ${task.id} is frozen and read-only`);
+		}
 		throw new Error(`eval id already exists: ${task.id}`);
 	}
 	// Re-validate through the same path the improvement pipeline uses.
 	validateTask(task, "append");
 	await writeFile(target, `${JSON.stringify(task)}\n`, { flag: "a" });
+	// R13: a newly curated sealed case is frozen on append (append-only, never a
+	// rewrite of an existing frozen case — the duplicate guard above enforces that).
+	if (task.split === "sealed") {
+		await recordSealedAppend(dir, [...existing, task]);
+	}
 	return target;
 }
 
@@ -110,6 +154,8 @@ export interface SolidifyOptions {
 	autoRubric?: boolean;
 	cwd?: string;
 	timeoutMs?: number;
+	/** Provenance split for the new case; defaults to `train` (feedback). Use `sealed` to hold a case out. */
+	split?: EvalSplit;
 	/** Caller-supplied id; validated and de-duplicated against existing tasks. */
 	id?: string;
 }
@@ -154,6 +200,7 @@ export async function solidifySessionIntoEval(dir: string, opts: SolidifyOptions
 		id,
 		prompt,
 		check,
+		split: opts.split ?? "train",
 		...(opts.cwd === undefined ? {} : { cwd: opts.cwd }),
 		...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
 	};
@@ -172,6 +219,15 @@ export function sessionDigestPreview(entries: readonly TranscriptEntry[], maxCha
  * cases can both be deleted from the UI.
  */
 export async function deleteEvalTask(dir: string, id: string): Promise<boolean> {
+	// R13: a frozen sealed case can never be deleted, and no deletion is allowed
+	// while the sealed set is not intact.
+	const existing = await listEvalTasksSafe(dir);
+	const target = existing.find((task) => task.id === id);
+	if (target !== undefined && target.split === "sealed") {
+		throw new SealedFrozenError(`sealed eval case ${id} is frozen and read-only; deletion refused`);
+	}
+	await assertSealedSetIntact(existing, dir);
+
 	const dirPath = evalsDir(dir);
 	let names: string[];
 	try {

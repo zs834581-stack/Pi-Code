@@ -1,5 +1,8 @@
 import { completeRsiText } from "./rsi-completion";
 import { effectiveRsiSettings } from "./rsi-config";
+import { readSealedIntegrity } from "./rsi-eval-ingest";
+import { readParentBaseline, recordLineage } from "./rsi-genealogy";
+import { createGuardrail, resolveGuardrailConfig } from "./rsi-guardrail";
 import { openRsiCompletion } from "./rsi-runtime";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay";
 import { createJudge } from "./pi-rsi/improve/judge";
@@ -24,6 +27,8 @@ export interface ImproveRunOptions {
 	proposalOnly?: boolean;
 	dryRun?: boolean;
 	force?: boolean;
+	/** R11 — branch the proposal from a chosen parent improvement's candidate. */
+	parentImprovementId?: string;
 }
 
 export interface ImproveRunResult {
@@ -55,6 +60,23 @@ function judgeFor(
 }
 
 export async function runImproveForProject(options: ImproveRunOptions): Promise<ImproveRunResult> {
+	// R13 — frozen evaluator: refuse to run the self-improvement loop against a
+	// sealed set that was tampered with, is missing locked cases, has unfrozen
+	// additions, or whose checksum changed. The gate is the only thing keeping a
+	// bad self-modification out, so its held-out set must be intact first.
+	const sealed = await readSealedIntegrity(options.dir);
+	if (!sealed.ok) {
+		const problem =
+			sealed.violations.length > 0
+				? sealed.violations.map((violation) => `${violation.type}: ${violation.id}`).join(", ")
+				: `${sealed.unfrozen.length} unfrozen sealed case(s)`;
+		return {
+			ok: false,
+			status: "error",
+			message: `sealed eval integrity check failed; refusing to improve (${problem})`,
+		};
+	}
+
 	const settings = effectiveRsiSettings(options.dir);
 	const proposalOnly = options.proposalOnly === true;
 	const completion = proposalOnly
@@ -74,11 +96,36 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 			}
 		: judgeFor(completion, settings.improve.model, settings.improve.timeoutMs);
 
+	// R12 — inject the declared-surface + novelty guardrail. When disabled in
+	// config, the hook is absent so the vendored engine behaves exactly as before.
+	const guardrailConfig = resolveGuardrailConfig(settings.guardrail);
+
+	// R11 — resolve the selected parent version's full skill text. The engine
+	// uses it as the proposal's baseline skeleton while `baseHash` still guards
+	// the on-disk skill against a concurrent edit at apply time.
+	const parentId = options.parentImprovementId;
+	let parentBaselineText: string | undefined;
+	if (parentId !== undefined && parentId.length > 0) {
+		parentBaselineText = await readParentBaseline(options.dir, parentId);
+		if (parentBaselineText === undefined) {
+			return {
+				ok: false,
+				status: "error",
+				message: `parent improvement ${parentId} has no candidate.md to branch from`,
+			};
+		}
+	}
+
 	const outcome = await runImprovement({
 		cwd: options.cwd,
 		rsiDir: options.dir,
 		config: settings.improve,
-		deps: { runner, judge, now: () => new Date() },
+		deps: {
+			runner,
+			judge,
+			now: () => new Date(),
+			...(guardrailConfig.enabled ? { guardrail: createGuardrail(guardrailConfig) } : {}),
+		},
 		...(options.skill === undefined ? {} : { skill: options.skill }),
 		...(process.env.PI_RSI_SKILL === undefined ? {} : { envSkill: process.env.PI_RSI_SKILL }),
 		proposalOnly,
@@ -86,7 +133,26 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 		force: options.force === true,
 		...(options.runs === undefined ? {} : { runs: options.runs }),
 		modelAvailable: completion !== undefined,
+		...(parentBaselineText === undefined ? {} : { parentBaselineText }),
+		...(parentId === undefined || parentId.length === 0 ? {} : { parentImprovementId: parentId }),
 	});
+
+	// R11 — genealogy is bookkeeping: record every run that produced a report,
+	// assign skill versions to applied ones, and never let it fail the improve.
+	if (outcome.report !== undefined) {
+		try {
+			await recordLineage(options.dir, {
+				id: outcome.report.id,
+				...(outcome.report.parentId === undefined ? {} : { parentId: outcome.report.parentId }),
+				status: outcome.report.status,
+				gatePromote: outcome.report.gate.promote,
+				candidateHash: outcome.report.candidateHash,
+				createdAt: outcome.report.createdAt,
+			});
+		} catch {
+			// A lineage write failure must not turn a successful improve into an error.
+		}
+	}
 
 	return {
 		ok: outcome.ok,

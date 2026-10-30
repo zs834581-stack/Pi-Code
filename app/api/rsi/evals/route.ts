@@ -1,7 +1,16 @@
 import { NextResponse } from "next/server";
 import { resolvePiRsiDataDir } from "@/lib/rsi-extension";
-import { appendEvalTask, deleteEvalTask, listEvalTasksSafe, solidifySessionIntoEval } from "@/lib/rsi-eval-ingest";
-import type { Check, EvalTask } from "@/lib/pi-rsi/improve/types";
+import {
+	appendEvalTask,
+	deleteEvalTask,
+	listEvalTasksSafe,
+	readSealedIntegrity,
+	solidifySessionIntoEval,
+} from "@/lib/rsi-eval-ingest";
+import { freezeSealed, SealedFrozenError } from "@/lib/rsi-sealed-lock";
+import type { Check, EvalSplit, EvalTask } from "@/lib/pi-rsi/improve/types";
+
+const SPLITS: readonly EvalSplit[] = ["train", "gate", "sealed"];
 
 export const dynamic = "force-dynamic";
 
@@ -15,6 +24,12 @@ function errorResponse(message: string, status = 400): NextResponse {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Parse and validate the provenance `split` field; rejects anything outside train/gate/sealed. */
+function parseSplit(value: unknown): EvalSplit | undefined {
+	if (typeof value !== "string") return undefined;
+	return (SPLITS as readonly string[]).includes(value) ? (value as EvalSplit) : undefined;
 }
 
 function asStringArray(value: unknown): string[] | undefined {
@@ -78,16 +93,34 @@ function parseCheck(body: Record<string, unknown>): Check | undefined {
 	return undefined;
 }
 
+/** Serializable view of the frozen sealed evaluator (R13). */
+async function sealedView(dir: string) {
+	const integrity = await readSealedIntegrity(dir);
+	return {
+		frozen: integrity.frozen,
+		count: integrity.count,
+		lockedCount: integrity.lockedCount,
+		checksum: integrity.checksum,
+		recordedChecksum: integrity.recordedChecksum,
+		ok: integrity.ok,
+		violations: integrity.violations,
+		unfrozen: integrity.unfrozen,
+	};
+}
+
 export async function GET() {
 	try {
-		const tasks = await listEvalTasksSafe(rsiDir());
+		const dir = rsiDir();
+		const tasks = await listEvalTasksSafe(dir);
 		return NextResponse.json({
 			tasks: tasks.map((task) => ({
 				id: task.id,
 				prompt: task.prompt,
 				checkType: task.check.type,
 				cwd: task.cwd,
+				split: task.split ?? "train",
 			})),
+			sealed: await sealedView(dir),
 		});
 	} catch (error) {
 		return errorResponse(error instanceof Error ? error.message : String(error), 500);
@@ -115,6 +148,7 @@ export async function POST(req: Request) {
 				...(typeof body.id === "string" && body.id.length > 0 ? { id: body.id } : {}),
 				...(typeof body.cwd === "string" && body.cwd.length > 0 ? { cwd: body.cwd } : {}),
 				...(typeof body.timeoutMs === "number" ? { timeoutMs: body.timeoutMs } : {}),
+				...(parseSplit(body.split) !== undefined ? { split: parseSplit(body.split) } : {}),
 			});
 			return NextResponse.json({ task });
 		}
@@ -124,16 +158,19 @@ export async function POST(req: Request) {
 		if (typeof body.prompt !== "string" || body.prompt.length === 0) return errorResponse("Missing prompt");
 		const check = parseCheck(body);
 		if (check === undefined) return errorResponse("Missing or invalid check");
+		const split = parseSplit(body.split);
 		const task: EvalTask = {
 			id: body.id,
 			prompt: body.prompt,
 			check,
 			...(typeof body.cwd === "string" && body.cwd.length > 0 ? { cwd: body.cwd } : {}),
 			...(typeof body.timeoutMs === "number" ? { timeoutMs: body.timeoutMs } : {}),
+			...(split !== undefined ? { split } : {}),
 		};
 		await appendEvalTask(dir, task);
-		return NextResponse.json({ task });
+		return NextResponse.json({ task, sealed: await sealedView(dir) });
 	} catch (error) {
+		if (error instanceof SealedFrozenError) return errorResponse(error.message, 403);
 		return errorResponse(error instanceof Error ? error.message : String(error), 500);
 	}
 }
@@ -145,8 +182,32 @@ export async function DELETE(req: Request) {
 	try {
 		const removed = await deleteEvalTask(rsiDir(), id);
 		if (!removed) return errorResponse(`No eval task ${id}`, 404);
-		return NextResponse.json({ deleted: true });
+		return NextResponse.json({ deleted: true, sealed: await sealedView(rsiDir()) });
 	} catch (error) {
+		if (error instanceof SealedFrozenError) return errorResponse(error.message, 403);
+		return errorResponse(error instanceof Error ? error.message : String(error), 500);
+	}
+}
+
+/**
+ * R13 — curation entry point: freeze (or re-freeze after adding a new sealed
+ * case by hand) the current sealed subset and record its checksum. Refuses to
+ * launder a modified/missing frozen case. Body: `{ "action": "freeze" }`.
+ */
+export async function PUT(req: Request) {
+	let body: unknown;
+	try {
+		body = await req.json();
+	} catch {
+		return errorResponse("Invalid JSON body");
+	}
+	if (!isRecord(body) || body.action !== "freeze") return errorResponse("Unknown action");
+	try {
+		const dir = rsiDir();
+		await freezeSealed(dir, await listEvalTasksSafe(dir));
+		return NextResponse.json({ sealed: await sealedView(dir) });
+	} catch (error) {
+		if (error instanceof SealedFrozenError) return errorResponse(error.message, 403);
 		return errorResponse(error instanceof Error ? error.message : String(error), 500);
 	}
 }

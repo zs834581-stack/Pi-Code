@@ -986,11 +986,19 @@ export interface RsiMaintenanceInfo {
   retryPendingMax: number;
 }
 
+/** R12 — declared mutation surface + guardrail settings (client-safe shape). */
+export interface RsiGuardrailInfo {
+  enabled?: boolean;
+  surface?: { kind?: "managed-block"; allowOutsideChanges?: boolean };
+  novelty?: { enabled?: boolean; threshold?: number; window?: number };
+}
+
 export interface RsiConfigFileInfo {
   config?: Partial<RsiConfigInfo>;
   improve?: Partial<Omit<RsiImproveInfo, "gate">> & { gate?: Partial<RsiImproveInfo["gate"]> };
   maintenance?: Partial<RsiMaintenanceInfo>;
   autoLearn?: RsiAutoLearnConfig;
+  guardrail?: RsiGuardrailInfo;
 }
 
 export interface RsiConfigResponse {
@@ -1000,6 +1008,7 @@ export interface RsiConfigResponse {
   improve: RsiImproveInfo;
   maintenance: RsiMaintenanceInfo;
   autoLearn: RsiAutoLearnConfig;
+  guardrail: RsiGuardrailInfo;
   /** `improve.piBin` values worth offering: configured, env, PATH, bundled CLI. */
   piBinCandidates: string[];
   error?: string;

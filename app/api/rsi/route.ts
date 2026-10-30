@@ -170,6 +170,9 @@ export async function POST(req: Request) {
             dryRun: body.dryRun === true,
             force: body.force === true,
             ...(typeof body.runs === "number" ? { runs: body.runs } : {}),
+            ...(typeof body.parentImprovementId === "string" && body.parentImprovementId.length > 0
+              ? { parentImprovementId: body.parentImprovementId }
+              : {}),
           });
           return {
             ok: outcome.ok,
