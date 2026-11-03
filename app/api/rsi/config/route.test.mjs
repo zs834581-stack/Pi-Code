@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import test, { after } from "node:test";
+import { createJiti } from "jiti";
+
+const dir = await mkdtemp(join(tmpdir(), "pi-rsi-config-route-test-"));
+const originalDir = process.env.PI_RSI_DIR;
+process.env.PI_RSI_DIR = dir;
+const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
+const { GET, PUT } = await jiti.import("./route.ts");
+const { rsiConfigPath } = await jiti.import("@/lib/rsi-config.ts");
+
+after(async () => {
+  if (originalDir === undefined) delete process.env.PI_RSI_DIR;
+  else process.env.PI_RSI_DIR = originalDir;
+  await rm(dir, { recursive: true, force: true });
+});
+
+const put = (body) => new Request("http://localhost/api/rsi/config", {
+  method: "PUT",
+  headers: { "Content-Type": "application/json" },
+  body: typeof body === "string" ? body : JSON.stringify(body),
+});
+
+test("GET reports defaults and the config path without a file", async () => {
+  const body = await (await GET()).json();
+  assert.equal(body.path, rsiConfigPath(dir));
+  assert.deepEqual(body.file, {});
+  assert.equal(body.config.autoExtract, "signal");
+  assert.equal(body.maintenance.autoRetryPending, false);
+  assert.ok(Array.isArray(body.piBinCandidates));
+});
+
+test("PUT persists sanitized settings that GET then reports as effective", async () => {
+  const response = await PUT(put({
+    config: { autoExtract: "off", maxActive: 120, mergeThreshold: 0.5, unknown: true },
+    improve: { piBin: "/opt/pi", runs: 2 },
+    maintenance: { autoRetryPending: true, retryPendingMax: 4 },
+  }));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.config.autoExtract, "off");
+  assert.equal(body.config.maxActive, 120);
+  assert.equal(body.improve.piBin, "/opt/pi");
+  assert.equal(body.maintenance.autoRetryPending, true);
+  assert.equal(body.maintenance.retryPendingMax, 4);
+
+  const written = JSON.parse(await readFile(rsiConfigPath(dir), "utf8"));
+  assert.deepEqual(written, {
+    config: { autoExtract: "off", maxActive: 120, mergeThreshold: 0.5 },
+    improve: { piBin: "/opt/pi", runs: 2 },
+    maintenance: { autoRetryPending: true, retryPendingMax: 4 },
+  });
+
+  const reread = await (await GET()).json();
+  assert.deepEqual(reread.file, written);
+  assert.ok(reread.piBinCandidates.includes("/opt/pi"), "the configured piBin is offered as a suggestion");
+});
+
+test("PUT persists autoLearn rules that GET then reports", async () => {
+  const response = await PUT(put({
+    config: { autoExtract: "signal" },
+    autoLearn: {
+      rules: [
+        { id: "improve-on-session", enabled: true, on: "session_end", action: "improve", requireEvals: true, cooldownMin: 120 },
+        { id: "solidify-on-session", enabled: false, on: "session_end", action: "eval_solidify" },
+      ],
+      defaultCooldownMin: 15,
+    },
+  }));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.autoLearn.rules.length, 2);
+  const imp = body.autoLearn.rules.find((r) => r.id === "improve-on-session");
+  assert.equal(imp.enabled, true);
+  assert.equal(imp.requireEvals, true);
+  assert.equal(body.autoLearn.defaultCooldownMin, 15);
+
+  const written = JSON.parse(await readFile(rsiConfigPath(dir), "utf8"));
+  assert.deepEqual(written.autoLearn, {
+    rules: [
+      { id: "improve-on-session", enabled: true, on: "session_end", action: "improve", requireEvals: true, cooldownMin: 120 },
+      { id: "solidify-on-session", enabled: false, on: "session_end", action: "eval_solidify" },
+    ],
+    defaultCooldownMin: 15,
+  });
+
+  const reread = await (await GET()).json();
+  assert.equal(reread.autoLearn.rules.length, 2);
+});
+
+test("PUT rejects malformed bodies and refuses to overwrite a corrupt file", async () => {
+  assert.equal((await PUT(put("{"))).status, 400);
+
+  await writeFile(rsiConfigPath(dir), "{ not json", "utf8");
+  const conflict = await PUT(put({ config: { autoExtract: "signal" } }));
+  assert.equal(conflict.status, 409);
+  const error = await conflict.json();
+  assert.match(error.error, /Existing rsi-config\.json is invalid/);
+  assert.equal(await readFile(rsiConfigPath(dir), "utf8"), "{ not json");
+});

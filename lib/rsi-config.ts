@@ -1,0 +1,258 @@
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DEFAULT_RSI_CONFIG, loadConfig, type RsiConfig } from "./pi-rsi/config.ts";
+import {
+	DEFAULT_IMPROVE_CONFIG,
+	loadImproveConfig,
+	mergeImproveConfig,
+	type ImproveConfig,
+	type ImproveOverrides,
+} from "./pi-rsi/improve/config.ts";
+import { defaultRsiDir } from "./pi-rsi/store.ts";
+import {
+	type RsiAutoLearnConfig,
+	type RsiAutoLearnRule,
+	sanitizeAutoLearn,
+} from "./rsi-autolearn.ts";
+import {
+	resolveGuardrailConfig,
+	type RsiGuardrailConfig,
+	type RsiNoveltyConfig,
+	type RsiSurfaceConfig,
+} from "./rsi-guardrail.ts";
+
+export const RSI_CONFIG_FILE = "rsi-config.json";
+
+export interface RsiMaintenanceConfig {
+	/** Retry queued extractions once per session in the background. */
+	autoRetryPending: boolean;
+	/** Upper bound on queued extractions retried in one run. */
+	retryPendingMax: number;
+}
+
+export interface RsiFileConfig {
+	config?: Partial<RsiConfig>;
+	improve?: ImproveOverrides;
+	maintenance?: Partial<RsiMaintenanceConfig>;
+	autoLearn?: RsiAutoLearnConfig;
+	/** R12 — declared mutation surface + CheckSurface + Novelty guardrail. */
+	guardrail?: RsiGuardrailConfig;
+}
+
+export interface EffectiveRsiSettings {
+	file: RsiFileConfig;
+	config: RsiConfig;
+	improve: ImproveConfig;
+	maintenance: RsiMaintenanceConfig;
+	autoLearn: RsiAutoLearnConfig;
+	guardrail: RsiGuardrailConfig;
+}
+
+export const DEFAULT_RSI_MAINTENANCE: RsiMaintenanceConfig = {
+  autoRetryPending: false,
+  retryPendingMax: 3,
+};
+
+interface NumberSpec {
+  min: number;
+  max: number;
+  int: boolean;
+}
+
+const CONFIG_NUMBERS: Record<string, NumberSpec> = {
+  timeoutMs: { min: 1000, max: 60000, int: true },
+  maxChars: { min: 500, max: 50000, int: true },
+  maxPerSession: { min: 1, max: 10, int: true },
+  maxActive: { min: 50, max: 5000, int: true },
+  pendingTtlDays: { min: 1, max: 90, int: true },
+  pendingMax: { min: 1, max: 500, int: true },
+  mergeThreshold: { min: 0.1, max: 0.95, int: false },
+};
+
+const IMPROVE_NUMBERS: Record<string, NumberSpec> = {
+  runs: { min: 1, max: 5, int: true },
+  timeoutMs: { min: 1000, max: 600000, int: true },
+  totalTimeoutMs: { min: 60000, max: 7200000, int: true },
+  maxTasks: { min: 1, max: 100, int: true },
+  maxCalls: { min: 10, max: 1000, int: true },
+  maxExperiences: { min: 1, max: 20, int: true },
+};
+
+const GATE_NUMBERS: Record<string, NumberSpec> = {
+  minCases: { min: 1, max: 100, int: true },
+  minAbsoluteGain: { min: 0, max: 1, int: false },
+  maxRegressions: { min: 0, max: 100, int: true },
+  minWinFraction: { min: 0, max: 1, int: false },
+  minRuns: { min: 3, max: 5, int: true },
+};
+
+const AUTO_EXTRACT_MODES = new Set(["off", "signal", "always"]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function numberField(raw: unknown, spec: NumberSpec): number | undefined {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return undefined;
+  const value = spec.int ? Math.trunc(raw) : raw;
+  return Math.min(spec.max, Math.max(spec.min, value));
+}
+
+function stringField(raw: unknown, maxLength: number): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const value = raw.trim();
+  return value.length === 0 || value.length > maxLength ? undefined : value;
+}
+
+function numbersFrom(
+  raw: Record<string, unknown>,
+  specs: Record<string, NumberSpec>,
+): Record<string, number | undefined> {
+  const result: Record<string, number | undefined> = {};
+  for (const [key, spec] of Object.entries(specs)) {
+    if (key in raw) result[key] = numberField(raw[key], spec);
+  }
+  return result;
+}
+
+/** Keep known fields, clamp numbers to the same bounds as the env loader, and drop everything else. */
+export function sanitizeRsiFileConfig(value: unknown): RsiFileConfig {
+  if (!isRecord(value)) return {};
+  const result: RsiFileConfig = {};
+
+  if (isRecord(value.config)) {
+    const raw = value.config;
+    const config: Partial<RsiConfig> = {};
+    if (typeof raw.autoExtract === "string" && AUTO_EXTRACT_MODES.has(raw.autoExtract)) {
+      config.autoExtract = raw.autoExtract as RsiConfig["autoExtract"];
+    }
+    const model = stringField(raw.model, 200);
+    if (model !== undefined) config.model = model;
+    for (const [key, number] of Object.entries(numbersFrom(raw, CONFIG_NUMBERS))) {
+      if (number !== undefined) (config as Record<string, unknown>)[key] = number;
+    }
+    result.config = config;
+  }
+
+  if (isRecord(value.improve)) {
+    const raw = value.improve;
+    const improve: NonNullable<RsiFileConfig["improve"]> = {};
+    const piBin = stringField(raw.piBin, 1000);
+    if (piBin !== undefined) improve.piBin = piBin;
+    const model = stringField(raw.model, 200);
+    if (model !== undefined) improve.model = model;
+    for (const [key, number] of Object.entries(numbersFrom(raw, IMPROVE_NUMBERS))) {
+      if (number !== undefined) (improve as Record<string, unknown>)[key] = number;
+    }
+    if (isRecord(raw.gate)) {
+      const gate: NonNullable<NonNullable<RsiFileConfig["improve"]>["gate"]> = {};
+      for (const [key, number] of Object.entries(numbersFrom(raw.gate, GATE_NUMBERS))) {
+        if (number !== undefined) (gate as Record<string, unknown>)[key] = number;
+      }
+      improve.gate = gate;
+    }
+    result.improve = improve;
+  }
+
+	if (isRecord(value.maintenance)) {
+		const raw = value.maintenance;
+		const maintenance: Partial<RsiMaintenanceConfig> = {};
+		if (typeof raw.autoRetryPending === "boolean") maintenance.autoRetryPending = raw.autoRetryPending;
+		const retryPendingMax = numberField(raw.retryPendingMax, { min: 1, max: 20, int: true });
+		if (retryPendingMax !== undefined) maintenance.retryPendingMax = retryPendingMax;
+		result.maintenance = maintenance;
+	}
+
+	if (isRecord(value.autoLearn)) {
+		result.autoLearn = sanitizeAutoLearn(value.autoLearn);
+	}
+
+	if (isRecord(value.guardrail)) {
+		const raw = value.guardrail;
+		const guardrail: RsiGuardrailConfig = {};
+		if (typeof raw.enabled === "boolean") guardrail.enabled = raw.enabled;
+		if (isRecord(raw.surface)) {
+			const surface: RsiSurfaceConfig = {};
+			if (typeof raw.surface.allowOutsideChanges === "boolean") {
+				surface.allowOutsideChanges = raw.surface.allowOutsideChanges;
+			}
+			guardrail.surface = surface;
+		}
+		if (isRecord(raw.novelty)) {
+			const novelty: RsiNoveltyConfig = {};
+			if (typeof raw.novelty.enabled === "boolean") novelty.enabled = raw.novelty.enabled;
+			const threshold = numberField(raw.novelty.threshold, { min: 0, max: 1, int: false });
+			if (threshold !== undefined) novelty.threshold = threshold;
+			const window = numberField(raw.novelty.window, { min: 1, max: 50, int: true });
+			if (window !== undefined) novelty.window = window;
+			guardrail.novelty = novelty;
+		}
+		result.guardrail = guardrail;
+	}
+
+	return result;
+}
+
+export function rsiConfigPath(dir: string = defaultRsiDir()): string {
+  return join(dir, RSI_CONFIG_FILE);
+}
+
+export interface RsiFileConfigRead {
+  file: RsiFileConfig;
+  error?: string;
+}
+
+/** Read + sanitize the file. Runtime callers treat any failure as "no file". */
+export function readRsiFileConfig(dir: string = defaultRsiDir()): RsiFileConfig {
+  return readRsiFileConfigResult(dir).file;
+}
+
+export function readRsiFileConfigResult(dir: string = defaultRsiDir()): RsiFileConfigRead {
+  const path = rsiConfigPath(dir);
+  if (!existsSync(path)) return { file: {} };
+  try {
+    return { file: sanitizeRsiFileConfig(JSON.parse(readFileSync(path, "utf8"))) };
+  } catch (error) {
+    return { file: {}, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Effective settings: file values win over env, which wins over built-in defaults. */
+export function effectiveRsiSettings(
+	dir: string = defaultRsiDir(),
+	env: Record<string, string | undefined> = process.env,
+): EffectiveRsiSettings {
+	const file = readRsiFileConfig(dir);
+	return {
+		file,
+		config: { ...loadConfig(env), ...(file.config ?? {}) },
+		improve: mergeImproveConfig(loadImproveConfig(env), file.improve ?? {}),
+		maintenance: { ...DEFAULT_RSI_MAINTENANCE, ...(file.maintenance ?? {}) },
+		autoLearn: file.autoLearn ?? { rules: [] },
+		guardrail: file.guardrail ?? {},
+	};
+}
+
+/** Replace the file with a sanitized payload (missing fields fall back to env/defaults). */
+export function writeRsiFileConfig(dir: string, value: unknown): RsiFileConfig {
+  const payload = sanitizeRsiFileConfig(value);
+  const path = rsiConfigPath(dir);
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    renameSync(tmp, path);
+    chmodSync(path, 0o600);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+  return payload;
+}
+
+export const RSI_CONFIG_DEFAULTS = {
+  config: DEFAULT_RSI_CONFIG,
+  improve: DEFAULT_IMPROVE_CONFIG,
+  maintenance: DEFAULT_RSI_MAINTENANCE,
+  guardrail: resolveGuardrailConfig(undefined),
+};

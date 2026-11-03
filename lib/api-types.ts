@@ -1,6 +1,7 @@
 import type { McpExposure, ResourceDiagnostic } from "@earendil-works/pi-coding-agent";
 import type { McpImportNote } from "./mcp-import-core";
 import type { SubagentProfile } from "./subagents";
+import type { RsiAutoLearnConfig } from "./rsi-autolearn-presets";
 
 export interface TerminalSettingsResponse {
   shell: string;
@@ -887,4 +888,210 @@ export interface PluginToggleResult {
 
 export interface PluginsBulkResponse extends PluginsResponse {
   results: PluginToggleResult[];
+}
+
+export type RsiExperienceKind = "procedure" | "failure" | "fact";
+
+export interface RsiExperienceInfo {
+  id: string;
+  kind: RsiExperienceKind;
+  tags: string[];
+  trigger: string;
+  action: string;
+  evidence: string;
+  bounds: string;
+  aliases: string[];
+  errorFingerprint?: string;
+  originCwd?: string;
+  createdAt: string;
+  updatedAt: string;
+  weight: number;
+  stats: { injected: number; adopted: number; succeeded: number; failed: number };
+}
+
+/** Fields Settings › RSI can rewrite through `action: "update"`. */
+export interface RsiExperiencePatch {
+  kind?: RsiExperienceKind;
+  tags?: string[];
+  trigger?: string;
+  action?: string;
+  evidence?: string;
+  bounds?: string;
+  weight?: number;
+}
+
+export interface RsiStatusInfo {
+  active: number;
+  total: number;
+  pending: number;
+  archived: number;
+  top: RsiExperienceInfo[];
+}
+
+export interface RsiPendingItemInfo {
+  reason: string;
+  origin: string;
+  cwd: string;
+  createdAt: string;
+}
+
+export interface RsiPendingInfo {
+  count: number;
+  items: RsiPendingItemInfo[];
+}
+
+export interface RsiPendingReportInfo {
+  at: string;
+  attempted: number;
+  processed: number;
+  kept: number;
+  skipped: number;
+  experiences: number;
+  error?: string;
+}
+
+export interface RsiListResponse {
+  path: string;
+  status: RsiStatusInfo;
+  experiences: RsiExperienceInfo[];
+  pending: RsiPendingInfo;
+  report?: RsiPendingReportInfo;
+}
+
+export interface RsiConfigInfo {
+  autoExtract: "off" | "signal" | "always";
+  model?: string;
+  timeoutMs: number;
+  maxChars: number;
+  maxPerSession: number;
+  maxActive: number;
+  pendingTtlDays: number;
+  pendingMax: number;
+  mergeThreshold: number;
+}
+
+export interface RsiImproveInfo {
+  piBin: string;
+  runs: number;
+  timeoutMs: number;
+  totalTimeoutMs: number;
+  maxTasks: number;
+  maxCalls: number;
+  model?: string;
+  maxExperiences: number;
+  gate: {
+    minCases: number;
+    minAbsoluteGain: number;
+    maxRegressions: number;
+    minWinFraction: number;
+    minRuns: number;
+  };
+}
+
+export interface RsiMaintenanceInfo {
+  autoRetryPending: boolean;
+  retryPendingMax: number;
+}
+
+/** R12 — declared mutation surface + guardrail settings (client-safe shape). */
+export interface RsiGuardrailInfo {
+  enabled?: boolean;
+  surface?: { kind?: "managed-block"; allowOutsideChanges?: boolean };
+  novelty?: { enabled?: boolean; threshold?: number; window?: number };
+}
+
+export interface RsiConfigFileInfo {
+  config?: Partial<RsiConfigInfo>;
+  improve?: Partial<Omit<RsiImproveInfo, "gate">> & { gate?: Partial<RsiImproveInfo["gate"]> };
+  maintenance?: Partial<RsiMaintenanceInfo>;
+  autoLearn?: RsiAutoLearnConfig;
+  guardrail?: RsiGuardrailInfo;
+}
+
+export interface RsiConfigResponse {
+  path: string;
+  file: RsiConfigFileInfo;
+  config: RsiConfigInfo;
+  improve: RsiImproveInfo;
+  maintenance: RsiMaintenanceInfo;
+  autoLearn: RsiAutoLearnConfig;
+  guardrail: RsiGuardrailInfo;
+  /** `improve.piBin` values worth offering: configured, env, PATH, bundled CLI. */
+  piBinCandidates: string[];
+  error?: string;
+}
+
+export interface RsiConsolidateResponse {
+  pending: {
+    attempted: number;
+    processed: number;
+    kept: number;
+    skipped: number;
+    experiences: number;
+    error?: string;
+  };
+  plan: {
+    merges: number;
+    revived: string[];
+    archivedIds: string[];
+    active: number;
+  };
+}
+
+export interface RsiImproveReportInfo {
+  id: string;
+  status: string;
+  skill: string;
+  skillPath: string;
+  gate: { promote: boolean; reason: string };
+  runs: number;
+  tasks: number;
+  actualCalls: number;
+  estimatedCalls: number;
+  summary: {
+    baselinePassRate: number;
+    candidatePassRate: number;
+    wins: number;
+    regressions: number;
+    complete: boolean;
+  };
+  errors: string[];
+}
+
+export interface RsiImproveResponse {
+  ok: boolean;
+  status: string;
+  message: string;
+  improvementId?: string;
+  report?: RsiImproveReportInfo;
+  error?: string;
+}
+
+/** A background improvement, as `POST /api/rsi` starts it and `GET ?job=` reports it. */
+export interface RsiJobInfo {
+  id: string;
+  cwd: string;
+  status: "running" | "done" | "error";
+  startedAt: string;
+  finishedAt?: string;
+  elapsedMs: number;
+  result?: RsiImproveResponse;
+}
+
+export interface RsiJobResponse {
+  job: RsiJobInfo;
+}
+
+export interface RsiRollbackResponse {
+  ok: boolean;
+  id: string;
+  skillPath: string;
+  restoredHash: string;
+  rolledBackAt?: string;
+  error?: string;
+}
+
+export interface RsiRetryPendingResponse {
+  result: RsiConsolidateResponse["pending"];
+  report: RsiPendingReportInfo;
 }

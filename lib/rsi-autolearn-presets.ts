@@ -1,0 +1,61 @@
+/**
+ * Client-safe auto-learn presets and types.
+ *
+ * This module is intentionally free of any server-only import (no node:fs, no
+ * scheduled-task runner) so the settings UI can import it without pulling the
+ * whole RSI server graph into the browser bundle. The dispatch logic that needs
+ * the filesystem lives in lib/rsi-autolearn.ts and re-exports from here.
+ */
+
+export type RsiAutoLearnTrigger = "task_complete" | "session_end";
+export type RsiAutoLearnAction = "extract" | "consolidate" | "improve" | "eval_solidify";
+
+export interface RsiAutoLearnRule {
+	id: string;
+	enabled: boolean;
+	on: RsiAutoLearnTrigger;
+	action: RsiAutoLearnAction;
+	/** Minimum minutes between two runs of this rule. Falls back to config default. */
+	cooldownMin?: number;
+	/** Maximum runs of this rule per rolling day. Falls back to config default (unbounded). */
+	maxPerDay?: number;
+	/** improve only: grade and report, do not write the skill. */
+	proposalOnly?: boolean;
+	/** improve only: skip unless the eval set is non-empty (decideImprovement needs data). */
+	requireEvals?: boolean;
+	/** improve only: target skill; empty means the project's sole/first managed skill. */
+	rsiSkill?: string;
+}
+
+export interface RsiAutoLearnConfig {
+	rules: RsiAutoLearnRule[];
+	defaultCooldownMin?: number;
+	defaultMaxPerDay?: number;
+}
+
+export const DEFAULT_AUTO_LEARN_COOLDOWN_MIN = 30;
+
+/**
+ * The panel always shows these four presets; stored rules overlay them by id.
+ * Keeping the template here (and in the engine) lets the UI seed toggles without
+ * importing server code.
+ */
+export const DEFAULT_AUTO_LEARN_RULES: readonly RsiAutoLearnRule[] = [
+	{ id: "extract-on-task", enabled: false, on: "task_complete", action: "extract", cooldownMin: 15 },
+	{ id: "consolidate-on-task", enabled: false, on: "task_complete", action: "consolidate", cooldownMin: 60 },
+	{
+		id: "improve-on-session",
+		enabled: false,
+		on: "session_end",
+		action: "improve",
+		cooldownMin: 120,
+		requireEvals: true,
+	},
+	{ id: "solidify-on-session", enabled: false, on: "session_end", action: "eval_solidify", cooldownMin: 30 },
+];
+
+/** Merge stored rules over the preset template so the panel always shows all four. */
+export function mergedAutoLearnRules(config: RsiAutoLearnConfig): RsiAutoLearnRule[] {
+	const byId = new Map(config.rules.map((rule) => [rule.id, rule]));
+	return DEFAULT_AUTO_LEARN_RULES.map((preset) => byId.get(preset.id) ?? { ...preset });
+}

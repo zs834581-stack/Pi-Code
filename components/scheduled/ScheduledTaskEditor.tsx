@@ -8,10 +8,12 @@ import { useI18n } from "@/hooks/useI18n";
 import { apiErrorText, scheduledApi, type CronPreview, type TaskInput } from "@/lib/scheduled-tasks/client";
 import {
   DEFAULT_PRESET,
+  RSI_PRESETS,
   cronFromPreset,
   formatClock,
   parseClock,
   presetFromCron,
+  type RsiTaskPreset,
   type SchedulePreset,
 } from "@/lib/scheduled-tasks/schedule-presets";
 import { DEFAULT_MAX_DURATION_MINUTES, MAX_DURATION_MINUTES, type ScheduledTaskView } from "@/lib/scheduled-tasks/types";
@@ -19,6 +21,7 @@ import { TOOL_PRESET_KEYS, canWrite, formatDateTime, fromLocalInputValue, toLoca
 
 type ScheduleKind = SchedulePreset | "manual" | "once" | "custom";
 type ToolPreset = ScheduledTaskView["toolPreset"];
+type RsiIntent = NonNullable<TaskInput["rsiIntent"]>;
 
 interface ModelOption {
   id: string;
@@ -52,6 +55,12 @@ interface FormState {
   thinking: string;
   toolPreset: ToolPreset;
   maxDurationMin: number;
+  rsiIntent: RsiIntent;
+  rsiSkill: string;
+  /** Off means no maintenance window at all. */
+  windowEnabled: boolean;
+  windowStart: string;
+  windowEnd: string;
   acknowledged: boolean;
 }
 
@@ -87,6 +96,11 @@ function initialState(task: ScheduledTaskView | null, defaultCwd: string | null)
     thinking: "",
     toolPreset: "read-only",
     maxDurationMin: DEFAULT_MAX_DURATION_MINUTES,
+    rsiIntent: "none",
+    rsiSkill: "",
+    windowEnabled: false,
+    windowStart: "02:00",
+    windowEnd: "06:00",
     acknowledged: false,
   };
   if (!task) return base;
@@ -101,6 +115,11 @@ function initialState(task: ScheduledTaskView | null, defaultCwd: string | null)
     thinking: task.thinkingLevel ?? "",
     toolPreset: task.toolPreset,
     maxDurationMin: task.maxDurationMin,
+    rsiIntent: task.rsiIntent ?? "none",
+    rsiSkill: task.rsiSkill ?? "",
+    windowEnabled: task.window !== undefined,
+    windowStart: task.window?.start ?? base.windowStart,
+    windowEnd: task.window?.end ?? base.windowEnd,
   };
   const schedule = task.schedule;
   if (schedule.kind === "manual") return { ...state, kind: "manual" };
@@ -131,8 +150,18 @@ function cronOf(form: FormState): string | null {
   });
 }
 
-function buildInput(form: FormState, timezone: string, original: ScheduledTaskView | null): TaskInput {
-  let schedule: TaskInput["schedule"];
+/**
+ * Whether an expression fires more often than once a day. Used only to warn:
+ * every improve run replays the whole eval corpus, so an hourly one is a trap.
+ */
+function improvesMoreThanDaily(expr: string | null): boolean {
+  if (expr === null) return false;
+  const [minute = "", hour = ""] = expr.trim().split(/\s+/);
+  return hour === "*" || hour.includes("/") || hour.includes(",")
+    || minute === "*" || minute.includes("/");
+}
+
+function buildInput(form: FormState, timezone: string, original: ScheduledTaskView | null): TaskInput {  let schedule: TaskInput["schedule"];
   if (form.kind === "manual") schedule = { kind: "manual" };
   else if (form.kind === "once") schedule = { kind: "once", at: fromLocalInputValue(form.onceAt) ?? form.onceAt };
   else schedule = { kind: "cron", expr: cronOf(form) ?? "", timezone };
@@ -152,6 +181,9 @@ function buildInput(form: FormState, timezone: string, original: ScheduledTaskVi
     thinkingLevel: form.thinking || null,
     toolPreset: form.toolPreset,
     maxDurationMin: form.maxDurationMin,
+    rsiIntent: form.rsiIntent,
+    rsiSkill: form.rsiIntent === "improve" ? form.rsiSkill.trim() || null : null,
+    window: form.windowEnabled ? { start: form.windowStart, end: form.windowEnd, timezone } : null,
   };
   if (canWrite(form.toolPreset) && (!original || original.toolPreset !== form.toolPreset)) {
     input.acknowledgeUnattendedWrites = form.acknowledged;
@@ -213,6 +245,7 @@ export function ScheduledTaskEditor({ task, projectRoots, defaultCwd, onBrowseFo
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<CronPreview | null>(null);
+  const [presetNote, setPresetNote] = useState("");
 
   const timezone = task?.schedule.kind === "cron" ? task.schedule.timezone : browserTimezone();
   const expr = cronOf(form);
@@ -233,10 +266,12 @@ export function ScheduledTaskEditor({ task, projectRoots, defaultCwd, onBrowseFo
 
   const needsAck = canWrite(form.toolPreset) && (!task || task.toolPreset !== form.toolPreset);
   const missing = useMemo(() => {
-    if (!form.name.trim() || !form.prompt.trim() || !form.cwd.trim()) return true;
+    if (!form.name.trim() || !form.cwd.trim()) return true;
+    if (form.rsiIntent === "none" && !form.prompt.trim()) return true;
     if (form.kind === "once" && !fromLocalInputValue(form.onceAt)) return true;
     if (form.kind === "custom" && !form.cron.trim()) return true;
     if (form.kind !== "manual" && form.kind !== "once" && form.kind !== "custom" && form.kind !== "hourly" && !parseClock(form.time)) return true;
+    if (form.windowEnabled && (!parseClock(form.windowStart) || !parseClock(form.windowEnd))) return true;
     return needsAck && !form.acknowledged;
   }, [form, needsAck]);
   const scheduleInvalid = Boolean(expr && shownPreview && !shownPreview.valid);
@@ -261,6 +296,25 @@ export function ScheduledTaskEditor({ task, projectRoots, defaultCwd, onBrowseFo
     if (picked) set("cwd", picked);
   }
 
+  /**
+   * Fill the whole form from a preset. The name is only filled when empty, so a
+   * user who already named the task keeps their name.
+   */
+  function applyPreset(preset: RsiTaskPreset) {
+    setForm((current) => ({
+      ...current,
+      name: current.name.trim() ? current.name : t(preset.labelKey),
+      kind: "custom",
+      cron: preset.cron,
+      rsiIntent: preset.rsiIntent,
+      rsiSkill: "",
+      toolPreset: preset.toolPreset,
+      maxDurationMin: preset.maxDurationMin,
+      acknowledged: false,
+    }));
+    setPresetNote(t("scheduled.preset.applied", { name: t(preset.labelKey) }));
+  }
+
   const weekdays = Array.from({ length: 7 }, (_, index) => ({
     value: index,
     label: new Intl.DateTimeFormat(locale, { weekday: "long" }).format(new Date(2026, 9, 4 + index)),
@@ -279,10 +333,60 @@ export function ScheduledTaskEditor({ task, projectRoots, defaultCwd, onBrowseFo
       </div>
 
       <div className="scheduled-field">
-        <label htmlFor={`${ids}-prompt`}>{t("scheduled.field.prompt")}</label>
-        <textarea id={`${ids}-prompt`} className="scheduled-input scheduled-textarea" rows={8} value={form.prompt} onChange={(e) => set("prompt", e.target.value)} aria-describedby={`${ids}-prompt-hint`} />
-        <p id={`${ids}-prompt-hint`} className="scheduled-hint">{t("scheduled.field.promptHint")}</p>
+        <span className="scheduled-preset-label">{t("scheduled.preset.title")}</span>
+        <div className="scheduled-row">
+          {RSI_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className="scheduled-button"
+              onClick={() => applyPreset(preset)}
+            >
+              {t(preset.labelKey)}
+            </button>
+          ))}
+        </div>
+        <p className="scheduled-hint">{t("scheduled.preset.hint")}</p>
+        {presetNote !== "" && <p className="scheduled-hint" role="status">{presetNote}</p>}
       </div>
+
+      <div className="scheduled-field">
+        <label htmlFor={`${ids}-rsi`}>{t("scheduled.rsi.title")}</label>
+        <AppSelect
+          id={`${ids}-rsi`}
+          className="scheduled-input"
+          aria-label={t("scheduled.rsi.title")}
+          value={form.rsiIntent}
+          onValueChange={(value) => set("rsiIntent", value as RsiIntent)}
+          options={(["none", "consolidate", "extract", "improve"] as const).map((intent) => ({
+            value: intent,
+            label: t(`scheduled.rsi.${intent}`),
+          }))}
+          aria-describedby={`${ids}-rsi-hint`}
+        />
+        <p id={`${ids}-rsi-hint`} className="scheduled-hint">{t("scheduled.rsi.hint")}</p>
+        {form.rsiIntent === "improve" && improvesMoreThanDaily(expr) && (
+          <p className="scheduled-notice" role="note">{t("scheduled.rsi.improveFrequentWarn")}</p>
+        )}
+        {form.rsiIntent === "improve" && (
+          <input
+            className="scheduled-input scheduled-mono"
+            value={form.rsiSkill}
+            placeholder={t("scheduled.rsi.skill")}
+            aria-label={t("scheduled.rsi.skill")}
+            spellCheck={false}
+            onChange={(e) => set("rsiSkill", e.target.value)}
+          />
+        )}
+      </div>
+
+      {form.rsiIntent === "none" && (
+        <div className="scheduled-field">
+          <label htmlFor={`${ids}-prompt`}>{t("scheduled.field.prompt")}</label>
+          <textarea id={`${ids}-prompt`} className="scheduled-input scheduled-textarea" rows={8} value={form.prompt} onChange={(e) => set("prompt", e.target.value)} aria-describedby={`${ids}-prompt-hint`} />
+          <p id={`${ids}-prompt-hint`} className="scheduled-hint">{t("scheduled.field.promptHint")}</p>
+        </div>
+      )}
 
       <div className="scheduled-field">
         <label htmlFor={`${ids}-cwd`}>{t("scheduled.field.folder")}</label>
@@ -380,6 +484,45 @@ export function ScheduledTaskEditor({ task, projectRoots, defaultCwd, onBrowseFo
           <input id={`${ids}-limit`} className="scheduled-input" type="number" min={1} max={MAX_DURATION_MINUTES} value={form.maxDurationMin} onChange={(e) => set("maxDurationMin", Math.max(1, Math.min(MAX_DURATION_MINUTES, Math.round(Number(e.target.value)) || 1)))} aria-describedby={`${ids}-limit-hint`} />
           <p id={`${ids}-limit-hint`} className="scheduled-hint">{t("scheduled.field.timeLimitHint")}</p>
         </div>
+      </div>
+
+      <div className="scheduled-field">
+        <label htmlFor={`${ids}-window`}>{t("scheduled.field.window")}</label>
+        <label className="scheduled-check">
+          <input
+            id={`${ids}-window`}
+            type="checkbox"
+            checked={form.windowEnabled}
+            onChange={(e) => set("windowEnabled", e.target.checked)}
+            aria-describedby={`${ids}-window-hint`}
+          />
+          <span>{t("scheduled.window.enable")}</span>
+        </label>
+        {form.windowEnabled && (
+          <div className="scheduled-row">
+            <label className="scheduled-inline">
+              <span>{t("scheduled.field.windowStart")}</span>
+              <input
+                className="scheduled-input"
+                type="time"
+                value={form.windowStart}
+                aria-label={t("scheduled.field.windowStart")}
+                onChange={(e) => set("windowStart", e.target.value)}
+              />
+            </label>
+            <label className="scheduled-inline">
+              <span>{t("scheduled.field.windowEnd")}</span>
+              <input
+                className="scheduled-input"
+                type="time"
+                value={form.windowEnd}
+                aria-label={t("scheduled.field.windowEnd")}
+                onChange={(e) => set("windowEnd", e.target.value)}
+              />
+            </label>
+          </div>
+        )}
+        <p id={`${ids}-window-hint`} className="scheduled-hint">{t("scheduled.field.windowHint")}</p>
       </div>
 
       <fieldset className="scheduled-field scheduled-fieldset">

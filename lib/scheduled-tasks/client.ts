@@ -50,6 +50,11 @@ export interface TaskInput {
   toolPreset?: "none" | "read-only" | "default" | "full";
   maxDurationMin?: number;
   enabled?: boolean;
+  /** "none" runs the chat prompt; the others run RSI work instead. */
+  rsiIntent?: "none" | "consolidate" | "extract" | "improve";
+  rsiSkill?: string | null;
+  /** null clears the window; omitted leaves it unchanged. */
+  window?: { start: string; end: string; timezone?: string } | null;
   acknowledgeUnattendedWrites?: boolean;
 }
 

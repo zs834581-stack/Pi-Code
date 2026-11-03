@@ -2,16 +2,18 @@ import { countCronSlotsBetween, previousCronRun } from "./cron";
 import {
   CATCH_UP_WINDOW_MS,
   ON_TIME_GRACE_MS,
+  type RunSkipReason,
   type RunTrigger,
   type ScheduledTask,
 } from "./types";
+import { isWithinWindow } from "./window";
 
 export type SlotDecision =
   | { action: "none" }
   /** Start a run for `scheduledFor`; earlier slots counted in `skippedSlots` are dropped. */
   | { action: "fire"; trigger: Exclude<RunTrigger, "manual">; scheduledFor: Date; skippedSlots: number }
   /** Nothing is worth running, but the slot is too old to keep: record it and move on. */
-  | { action: "drop"; scheduledFor: Date; skippedSlots: number };
+  | { action: "drop"; reason: Extract<RunSkipReason, "app-asleep" | "outside-window">; scheduledFor: Date; skippedSlots: number };
 
 /**
  * Decide what the scheduler owes a task at `now`.
@@ -38,6 +40,13 @@ export function decideSlot(task: ScheduledTask, now: Date, since: Date): SlotDec
   }
   if (!due || due.getTime() <= since.getTime()) return { action: "none" };
 
+  // A maintenance window gates when work may start, so it is checked against
+  // `now` (the moment we would launch) rather than the slot: waking up at noon
+  // must not start the 03:00 job.
+  if (task.window !== undefined && !isWithinWindow(task.window, now)) {
+    return { action: "drop", reason: "outside-window", scheduledFor: due, skippedSlots: skipped + 1 };
+  }
+
   const age = now.getTime() - due.getTime();
   if (age <= ON_TIME_GRACE_MS) {
     return { action: "fire", trigger: "schedule", scheduledFor: due, skippedSlots: skipped };
@@ -45,5 +54,5 @@ export function decideSlot(task: ScheduledTask, now: Date, since: Date): SlotDec
   if (age <= CATCH_UP_WINDOW_MS) {
     return { action: "fire", trigger: "catch-up", scheduledFor: due, skippedSlots: skipped };
   }
-  return { action: "drop", scheduledFor: due, skippedSlots: skipped + 1 };
+  return { action: "drop", reason: "app-asleep", scheduledFor: due, skippedSlots: skipped + 1 };
 }
