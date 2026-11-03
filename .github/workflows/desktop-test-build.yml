@@ -89,6 +89,14 @@ jobs:
         if: runner.os == 'Windows' || runner.os == 'Linux'
         run: cargo test --release --manifest-path src-tauri/Cargo.toml --lib --target ${{ matrix.target }}
 
+      # tauri.conf.json ships `version: "pi-agent-desktop-package.json"` (a path
+      # to the desktop package manifest). Tauri validates that base config field
+      # before the --config override below is merged, so an unresolved path fails
+      # config validation. Resolve it to a real semver here first; the --config
+      # step then overrides it with the test-suffixed version.
+      - name: Resolve Tauri version from package manifest
+        run: node scripts/set-tauri-version.mjs
+
       # No updater key here: artifacts for the updater are switched off, and the
       # public key is not embedded, so the build cannot accept an update.
       - name: Build installer
