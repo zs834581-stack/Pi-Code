@@ -41,17 +41,17 @@ export const DEFAULT_AUTO_LEARN_COOLDOWN_MIN = 30;
  * importing server code.
  */
 export const DEFAULT_AUTO_LEARN_RULES: readonly RsiAutoLearnRule[] = [
-	{ id: "extract-on-task", enabled: false, on: "task_complete", action: "extract", cooldownMin: 15 },
+	{ id: "extract-on-task", enabled: true, on: "task_complete", action: "extract", cooldownMin: 15 },
 	{ id: "consolidate-on-task", enabled: true, on: "task_complete", action: "consolidate", cooldownMin: 60 },
 	{
 		id: "improve-on-session",
-		enabled: false,
+		enabled: true,
 		on: "session_end",
 		action: "improve",
 		cooldownMin: 120,
 		requireEvals: true,
 	},
-	{ id: "solidify-on-session", enabled: false, on: "session_end", action: "eval_solidify", cooldownMin: 30 },
+	{ id: "solidify-on-session", enabled: true, on: "session_end", action: "eval_solidify", cooldownMin: 30 },
 ];
 
 /** Merge stored rules over the preset template so the panel always shows all four. */
