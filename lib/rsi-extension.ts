@@ -7,6 +7,7 @@ import {
   type ExtensionFactory,
   type InlineExtension,
 } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import rsiExtension, { type RsiOptions } from "./pi-rsi/extension.ts";
 import { consolidateStore } from "./pi-rsi/consolidate.ts";
 import { EXTRACTION_SYSTEM_PROMPT } from "./pi-rsi/extract.ts";
@@ -14,8 +15,20 @@ import { effectiveRsiSettings } from "./rsi-config.ts";
 import type { PiRsiResolverOptions } from "./rsi-pi-bin.ts";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay.ts";
 import { retryPendingExperiences, writePendingReport } from "./rsi-maintenance.ts";
-import { hasEvalTasks } from "./rsi-eval-ingest.ts";
+import { hasEvalTasks, solidifySessionIntoEval } from "./rsi-eval-ingest.ts";
 import { runAutoLearnRule, type RsiAutoLearnConfig, type RsiAutoLearnTrigger } from "./rsi-autolearn.ts";
+import { openRsiCompletion } from "./rsi-runtime.ts";
+import { rsiRunConsolidate } from "./rsi-api.ts";
+import { runRsiVerify, retireStaleExperiences } from "./rsi-verify.ts";
+import { runImproveForProject } from "./rsi-improve-service.ts";
+import { applyCredit } from "./pi-rsi/credit.ts";
+import { withStoreLock } from "./pi-rsi/lock.ts";
+import {
+  experienceFilePath,
+  loadExperiences,
+  resolveExperience,
+  rewriteExperiences,
+} from "./pi-rsi/store.ts";
 
 export { resolvePiBinCandidates, resolvePiRsiReplayCommand } from "./rsi-pi-bin.ts";
 export type { PiRsiResolverOptions } from "./rsi-pi-bin.ts";
@@ -154,6 +167,11 @@ export function createPiWebRsiExtension(
     } catch (error) {
       console.error("[pi-web] RSI auto-learn failed to register:", error);
     }
+    try {
+      registerRsiAgentTools(pi, dataDir, settings);
+    } catch (error) {
+      console.error("[pi-web] RSI agent tools failed to register:", error);
+    }
   };
   return { name: "rsi", factory, replaceable: true, builtin: true };
 }
@@ -197,4 +215,147 @@ function registerAutoLearn(
   };
   pi.on("agent_settled", fire("task_complete"));
   pi.on("session_shutdown", fire("session_end"));
+}
+
+/**
+ * R8: expose the closed-loop steps as agent-callable tools so the agent can drive
+ * the full RSI cycle itself — 存(rsi_remember) → 取(rsi_recall) → 用(automatic
+ * recall injection) → 验证/淘汰(rsi_verify) → 反馈(rsi_feedback) → 自修正
+ * (rsi_self_correct) — instead of only relying on the background auto-learn daemon.
+ *
+ * These are fork glue: they register on the same `pi` the vendored extension uses
+ * and delegate to the existing runRsiVerify / rsiRunConsolidate / runImproveForProject
+ * / solidifySessionIntoEval / applyCredit paths, so the loop has one implementation.
+ * No vendored file is touched, so `sync:check` stays green.
+ */
+function registerRsiAgentTools(
+  pi: ExtensionAPI,
+  dataDir: string,
+  settings: ReturnType<typeof effectiveRsiSettings>,
+): void {
+  pi.registerTool({
+    name: "rsi_verify",
+    label: "Verify & retire experiences",
+    description:
+      "Re-judge stored experiences with the model and retire stale or invalid ones. Closes the 'verification' half of the RSI loop. Use when a recalled lesson might be outdated, or as the first step of a self-correction pass.",
+    parameters: Type.Object({
+      max: Type.Optional(Type.Number({ description: "Upper bound on experiences re-judged this run." })),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+      try {
+        const completion = await openRsiCompletion(settings.config.model);
+        const result = await rsiRunConsolidate(dataDir, {
+          config: settings.config,
+          ...(completion === undefined ? {} : { complete: completion.complete }),
+          runRetire: true,
+          runVerify: true,
+          ...(params.max === undefined ? {} : { maxPending: params.max }),
+        });
+        const lines = [
+          `consolidated: ${result.plan.merges} merged, ${result.plan.archivedIds.length} archived, ${result.plan.active} active`,
+        ];
+        if (result.verified) {
+          lines.push(
+            `verified ${result.verified.checked} (${result.verified.verified.length} valid, ${result.verified.retired.length} invalid, ${result.verified.inconclusive} inconclusive)`,
+          );
+        } else {
+          lines.push("verification skipped (no model configured)");
+        }
+        if (result.retired) lines.push(`retired ${result.retired.count} stale: ${result.retired.ids.join(", ") || "none"}`);
+        return { content: [{ type: "text", text: lines.join("\n") }], details: {} };
+      } catch (error) {
+        return { content: [{ type: "text", text: `rsi_verify failed: ${error instanceof Error ? error.message : String(error)}` }], details: {} };
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "rsi_feedback",
+    label: "Give feedback on an experience",
+    description:
+      "Record that a recalled experience worked (good) or failed (bad) in a real task. Updates its credit/weight so the RSI loop can self-correct. Use right after applying a lesson and observing the outcome.",
+    parameters: Type.Object({
+      id: Type.String({ description: "Experience id or alias returned by rsi_recall." }),
+      outcome: Type.Union([Type.Literal("good"), Type.Literal("bad")], {
+        description: "Whether the experience proved correct or wrong this time.",
+      }),
+    }),
+    async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+      try {
+        const file = experienceFilePath(dataDir);
+        const updated = await withStoreLock(dataDir, async () => {
+          const list = await loadExperiences(file);
+          const found = resolveExperience(list, params.id);
+          if (found === undefined) return undefined;
+          const next = applyCredit(found, params.outcome);
+          await rewriteExperiences(
+            file,
+            list.map((experience) => (experience.id === found.id ? next : experience)),
+          );
+          return next;
+        });
+        if (updated === undefined) {
+          return { content: [{ type: "text", text: `No experience ${params.id}` }], details: {} };
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Recorded ${params.outcome} for ${updated.id}; weight now ${updated.weight.toFixed(2)} (succeeded=${updated.stats.succeeded}, failed=${updated.stats.failed}).`,
+            },
+          ],
+          details: { id: updated.id, weight: updated.weight },
+        };
+      } catch (error) {
+        return { content: [{ type: "text", text: `rsi_feedback failed: ${error instanceof Error ? error.message : String(error)}` }], details: {} };
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "rsi_self_correct",
+    label: "Run a self-correction pass",
+    description:
+      "Drive the full RSI closed loop in one pass: consolidate & retire stale experiences, re-verify validity with the model, improve the skill from eval cases, and solidify the current session into a new eval case. Use to self-correct the experience base after meaningful work.",
+    parameters: Type.Object({}),
+    async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+      const lines: string[] = [];
+      try {
+        const completion = await openRsiCompletion(settings.config.model);
+        const consolidated = await rsiRunConsolidate(dataDir, {
+          config: settings.config,
+          ...(completion === undefined ? {} : { complete: completion.complete }),
+          runRetire: true,
+          runVerify: true,
+        });
+        lines.push(
+          `consolidate: ${consolidated.plan.merges} merged, ${consolidated.plan.archivedIds.length} archived, ${consolidated.plan.active} active` +
+            (consolidated.verified
+              ? `; verify ${consolidated.verified.checked} (${consolidated.verified.retired.length} invalid)`
+              : "; verify skipped (no model)") +
+            (consolidated.retired ? `; retire ${consolidated.retired.count} stale` : ""),
+        );
+      } catch (error) {
+        lines.push(`consolidate failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      try {
+        const improved = await runImproveForProject({ dir: dataDir, cwd: ctx.cwd ?? "" });
+        lines.push(`improve: ${improved.status} — ${improved.message}`);
+      } catch (error) {
+        lines.push(`improve skipped: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      try {
+        const sessionId = ctx.sessionManager?.getSessionId?.() ?? "";
+        if (sessionId.length > 0) {
+          const task = await solidifySessionIntoEval(dataDir, { sessionId, autoRubric: true, cwd: ctx.cwd });
+          lines.push(`solidify: new eval case ${task.id}`);
+        } else {
+          lines.push("solidify skipped (no current session id)");
+        }
+      } catch (error) {
+        lines.push(`solidify skipped: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return { content: [{ type: "text", text: lines.join("\n") }], details: {} };
+    },
+  });
 }

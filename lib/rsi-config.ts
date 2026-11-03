@@ -13,6 +13,7 @@ import {
 	type RsiAutoLearnConfig,
 	type RsiAutoLearnRule,
 	sanitizeAutoLearn,
+	mergedAutoLearnRules,
 } from "./rsi-autolearn.ts";
 import {
 	resolveGuardrailConfig,
@@ -242,7 +243,7 @@ export function effectiveRsiSettings(
 		config: { ...loadConfig(env), ...(file.config ?? {}) },
 		improve: mergeImproveConfig(loadImproveConfig(env), file.improve ?? {}),
 		maintenance: { ...DEFAULT_RSI_MAINTENANCE, ...(file.maintenance ?? {}) },
-		autoLearn: file.autoLearn ?? { rules: [] },
+		autoLearn: file.autoLearn ?? { rules: mergedAutoLearnRules({ rules: [] }) },
 		guardrail: file.guardrail ?? {},
 	};
 }
