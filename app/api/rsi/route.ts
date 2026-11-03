@@ -141,6 +141,8 @@ export async function POST(req: Request) {
           config: settings.config,
           ...(body.dryRun === true ? { dryRun: true } : {}),
           ...(completion === undefined ? {} : { complete: completion.complete }),
+          runRetire: true,
+          runVerify: true,
         });
         return NextResponse.json(result);
       }

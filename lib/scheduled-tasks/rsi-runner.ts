@@ -28,11 +28,15 @@ async function consolidate(dir: string): Promise<RsiRunResult> {
 	const result = await rsiRunConsolidate(dir, {
 		config: settings.config,
 		...(completion === undefined ? {} : { complete: completion.complete }),
+		runRetire: true,
+		runVerify: true,
 	});
 	const { plan, pending } = result;
 	return {
 		ok: true,
-		summary: `consolidated: ${plan.merges} merged, ${plan.archivedIds.length} archived, ${pending.kept} pending kept`,
+		summary: `consolidated: ${plan.merges} merged, ${plan.archivedIds.length} archived, ${pending.kept} pending kept${
+			result.retired ? `, ${result.retired.count} retired (stale)` : ""
+		}${result.verified ? `, ${result.verified.checked} verified (${result.verified.retired.length} invalid)` : ""}`,
 		detail: {
 			merges: plan.merges,
 			archived: plan.archivedIds.length,
@@ -40,6 +44,8 @@ async function consolidate(dir: string): Promise<RsiRunResult> {
 			active: plan.active,
 			pendingKept: pending.kept,
 			modelAvailable: completion !== undefined,
+			...(result.retired ? { retired: result.retired } : {}),
+			...(result.verified ? { verified: result.verified } : {}),
 		},
 	};
 }

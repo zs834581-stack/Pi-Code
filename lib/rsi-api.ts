@@ -14,11 +14,13 @@ import {
   saveArchive,
 } from "./pi-rsi/store.ts";
 import type { Experience, ExperienceKind } from "./pi-rsi/types.ts";
+import { effectiveRsiSettings } from "./rsi-config.ts";
 import {
   retryPendingExperiences,
   type PendingReplayComplete,
   type PendingRetryResult,
 } from "./rsi-maintenance.ts";
+import { retireStaleExperiences, runRsiVerify } from "./rsi-verify.ts";
 
 export interface RsiStatus {
   active: number;
@@ -196,6 +198,10 @@ export interface RsiConsolidateOptions {
   /** Bound on pending items replayed in one run. */
   maxPending?: number;
   now?: () => Date;
+  /** Run the TTL / staleness retirement pass (自动淘汰过期经验). Off by default. */
+  runRetire?: boolean;
+  /** Run the model re-judgement pass (模型驱动验证). Off by default; needs `complete`. */
+  runVerify?: boolean;
 }
 
 export interface RsiConsolidateSummary {
@@ -208,6 +214,10 @@ export interface RsiConsolidateSummary {
 export interface RsiConsolidateResult {
   pending: PendingRetryResult;
   plan: RsiConsolidateSummary;
+  /** Set when `runRetire` ran: experiences archived for being stale/outdated. */
+  retired?: { count: number; ids: string[] };
+  /** Set when `runVerify` ran: model re-judgement outcome. */
+  verified?: { checked: number; verified: string[]; retired: string[]; inconclusive: number };
 }
 
 function summarizePlan(plan: { merges: unknown[]; revived: string[]; archivedIds: string[]; active: unknown[] }): RsiConsolidateSummary {
@@ -255,5 +265,28 @@ export async function rsiRunConsolidate(
     threshold: options.config.mergeThreshold,
     now,
   });
-  return { pending, plan: summarizePlan(plan) };
+  const result: RsiConsolidateResult = { pending, plan: summarizePlan(plan) };
+
+  // Closed-loop maintenance: retire stale experience, then re-judge with the model.
+  // Both are opt-in so the replay/merge tests stay deterministic; the autolearn
+  // flywheel and the manual /rsi-consolidate button enable them.
+  if (options.runRetire === true) {
+    const settings = effectiveRsiSettings(dir);
+    result.retired = await retireStaleExperiences(dir, {
+      ttlDays: settings.maintenance.experienceTtlDays,
+      staleWeight: 0.5,
+      now,
+    });
+  }
+  if (options.runVerify === true && options.complete !== undefined) {
+    const settings = effectiveRsiSettings(dir);
+    if (settings.maintenance.verifyEnabled && settings.maintenance.verifyBatchMax > 0) {
+      result.verified = await runRsiVerify(dir, {
+        complete: options.complete,
+        max: settings.maintenance.verifyBatchMax,
+        now,
+      });
+    }
+  }
+  return result;
 }

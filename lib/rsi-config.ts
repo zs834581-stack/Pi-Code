@@ -28,6 +28,12 @@ export interface RsiMaintenanceConfig {
 	autoRetryPending: boolean;
 	/** Upper bound on queued extractions retried in one run. */
 	retryPendingMax: number;
+	/** Experiences older than this (days) with no proven success are retired to the archive. */
+	experienceTtlDays: number;
+	/** Upper bound on experiences a model re-judges per verify pass (0 disables model verify). */
+	verifyBatchMax: number;
+	/** Master switch for the model-driven re-judgement pass. */
+	verifyEnabled: boolean;
 }
 
 export interface RsiFileConfig {
@@ -51,6 +57,9 @@ export interface EffectiveRsiSettings {
 export const DEFAULT_RSI_MAINTENANCE: RsiMaintenanceConfig = {
   autoRetryPending: false,
   retryPendingMax: 3,
+  experienceTtlDays: 180,
+  verifyBatchMax: 20,
+  verifyEnabled: true,
 };
 
 interface NumberSpec {
@@ -160,6 +169,11 @@ export function sanitizeRsiFileConfig(value: unknown): RsiFileConfig {
 		if (typeof raw.autoRetryPending === "boolean") maintenance.autoRetryPending = raw.autoRetryPending;
 		const retryPendingMax = numberField(raw.retryPendingMax, { min: 1, max: 20, int: true });
 		if (retryPendingMax !== undefined) maintenance.retryPendingMax = retryPendingMax;
+		const experienceTtlDays = numberField(raw.experienceTtlDays, { min: 1, max: 3650, int: true });
+		if (experienceTtlDays !== undefined) maintenance.experienceTtlDays = experienceTtlDays;
+		const verifyBatchMax = numberField(raw.verifyBatchMax, { min: 0, max: 100, int: true });
+		if (verifyBatchMax !== undefined) maintenance.verifyBatchMax = verifyBatchMax;
+		if (typeof raw.verifyEnabled === "boolean") maintenance.verifyEnabled = raw.verifyEnabled;
 		result.maintenance = maintenance;
 	}
 

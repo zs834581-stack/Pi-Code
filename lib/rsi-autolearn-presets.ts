@@ -42,7 +42,7 @@ export const DEFAULT_AUTO_LEARN_COOLDOWN_MIN = 30;
  */
 export const DEFAULT_AUTO_LEARN_RULES: readonly RsiAutoLearnRule[] = [
 	{ id: "extract-on-task", enabled: false, on: "task_complete", action: "extract", cooldownMin: 15 },
-	{ id: "consolidate-on-task", enabled: false, on: "task_complete", action: "consolidate", cooldownMin: 60 },
+	{ id: "consolidate-on-task", enabled: true, on: "task_complete", action: "consolidate", cooldownMin: 60 },
 	{
 		id: "improve-on-session",
 		enabled: false,
