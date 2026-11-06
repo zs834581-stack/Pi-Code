@@ -48,6 +48,9 @@ export function RsiAutoLearnSection({ config, onSaved }: { config: RsiConfigResp
 		setError("");
 		setNotice("");
 		const payload = {
+			// PUT replaces the whole file: keep guardrail/harness/etc. that this
+			// panel does not own instead of silently erasing them on save.
+			...config.file,
 			config: config.config,
 			improve: config.improve,
 			maintenance: config.maintenance,

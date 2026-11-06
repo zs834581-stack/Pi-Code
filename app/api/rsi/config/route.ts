@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { effectiveRsiSettings, readRsiFileConfigResult, rsiConfigPath, writeRsiFileConfig } from "@/lib/rsi-config";
+import { resolveHarnessSettings } from "@/lib/rsi-harness-surface";
 import { resolvePiBinCandidates, resolvePiRsiDataDir } from "@/lib/rsi-extension";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +20,7 @@ function view(dir: string) {
     maintenance: effective.maintenance,
     autoLearn: effective.autoLearn,
     guardrail: effective.guardrail,
+    harness: resolveHarnessSettings(effective.harness),
     piBinCandidates: resolvePiBinCandidates({ env: process.env, dataDir: dir }),
     ...(read.error === undefined ? {} : { error: read.error }),
   };

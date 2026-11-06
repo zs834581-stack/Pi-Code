@@ -289,10 +289,34 @@ export async function runHarnessImprovement(
 	const now = options.deps?.now ?? (() => new Date());
 	const id = newImprovementId(now());
 
+	// Every attempted round leaves an evidence entry, including preflight
+	// failures. Otherwise a fresh install looks identical to a broken trigger:
+	// no ledger, no audit, and neither the settings UI nor the agent can tell
+	// "the loop never fired" from "the loop fired and refused to write".
+	const ledger = await readLedger(options.rsiDir);
+	const round = nextRound(ledger);
+	const finish = async (result: Omit<HarnessImproveResult, "improvementId">, entry: Omit<LedgerEntry, "id" | "createdAt" | "round">): Promise<HarnessImproveResult> => {
+		try {
+			await appendLedgerEntry(options.rsiDir, {
+				id,
+				createdAt: now().toISOString(),
+				round,
+				...entry,
+			});
+		} catch {
+			// ledger is bookkeeping; it must not turn a rejection into an error
+		}
+		return { ...result, improvementId: id };
+	};
+	const earlyFailure = (message: string): Promise<HarnessImproveResult> => finish(
+		{ ok: false, status: "error", message, promoted: false },
+		{ components: [], hypothesis: "", score: 0, deltaS: 0, deltaC: 0, accepted: false, reason: message },
+	);
+
 	// R13 — the held-out evaluator must be intact before any self-modification.
 	const sealedIntegrity = await readSealedIntegrity(options.rsiDir);
 	if (!sealedIntegrity.ok) {
-		return { ok: false, status: "error", message: "sealed eval integrity check failed", improvementId: id, promoted: false };
+		return earlyFailure("sealed eval integrity check failed");
 	}
 
 	const { specs, skipped } = await resolveHarnessSurface({
@@ -302,7 +326,7 @@ export async function runHarnessImprovement(
 		envSkill: options.envSkill ?? process.env.PI_RSI_SKILL,
 	});
 	if (specs.length === 0) {
-		return { ok: false, status: "error", message: `no writable harness components (skipped: ${skipped.join(", ")})`, improvementId: id, promoted: false };
+		return earlyFailure(`no writable harness components (skipped: ${skipped.join(", ")})`);
 	}
 
 	const deps = options.deps ?? await createDefaultHarnessDeps({
@@ -312,8 +336,6 @@ export async function runHarnessImprovement(
 		piBin: options.piBin,
 		noModel: options.proposalOnly === true,
 	});
-	const ledger = await readLedger(options.rsiDir);
-	const round = nextRound(ledger);
 	const order = specs.map((spec) => spec.id);
 	const baseline: Record<string, string> = {};
 	for (const spec of specs) baseline[spec.id] = await readComponentBody(spec);
@@ -355,20 +377,6 @@ export async function runHarnessImprovement(
 	const edits = checkEditBudget({ baseline, candidate, round, settings });
 	const earlyReasons = [leakage.reason, edits.reason].filter((value): value is string => value !== undefined);
 	const earlyReject = earlyReasons.length > 0;
-
-	const finish = async (result: Omit<HarnessImproveResult, "improvementId">, entry: Omit<LedgerEntry, "id" | "createdAt" | "round">): Promise<HarnessImproveResult> => {
-		try {
-			await appendLedgerEntry(options.rsiDir, {
-				id,
-				createdAt: now().toISOString(),
-				round,
-				...entry,
-			});
-		} catch {
-			// ledger is bookkeeping; it must not turn a rejection into an error
-		}
-		return { ...result, improvementId: id };
-	};
 
 	if (earlyReject) {
 		return finish(

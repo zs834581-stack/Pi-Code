@@ -11,7 +11,7 @@
  * so the loop cannot grant itself authority.
  */
 
-import { appendFile, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { restoreComponents } from "./rsi-harness-surface.ts";
 import type { HarnessComponentSpec, HarnessSettings } from "./rsi-harness-surface.ts";
@@ -82,6 +82,44 @@ async function recordAudit(dir: string, entry: AuditEntry): Promise<void> {
 	await appendFile(join(dir, AUTHORITY_FILE), `${JSON.stringify(entry)}\n`, "utf8");
 }
 
+/**
+ * Consume one approval token for `review` mode.
+ *
+ * An improvement id is generated per run, so approving a *past* id could never
+ * let the next run through — review mode would deadlock the loop forever.
+ * Approval is therefore a pre-authorization: any unused `.approved` file grants
+ * exactly one future write and is atomically renamed to `.consumed`.
+ * An exact `<improvementId>.approved` file is still honoured for compatibility.
+ */
+export async function consumeApproval(dir: string, improvementId: string): Promise<boolean> {
+	const folder = join(dir, APPROVALS_DIR);
+	const exact = join(folder, `${improvementId}.approved`);
+	try {
+		if ((await stat(exact)).isFile()) {
+			await rename(exact, `${exact}.consumed`);
+			return true;
+		}
+	} catch {
+		// no exact approval (or already consumed)
+	}
+	let names: string[];
+	try {
+		names = await readdir(folder);
+	} catch {
+		return false;
+	}
+	for (const name of names.filter((entry) => entry.endsWith(".approved")).sort()) {
+		const path = join(folder, name);
+		try {
+			await rename(path, `${path}.consumed`);
+			return true;
+		} catch {
+			// another run consumed it first
+		}
+	}
+	return false;
+}
+
 export async function authorize(
 	dir: string,
 	request: AuthorityRequest,
@@ -117,14 +155,8 @@ export async function authorize(
 	}
 
 	if (settings.authority.mode === "review") {
-		const approval = join(dir, APPROVALS_DIR, `${request.improvementId}.approved`);
-		let approved = false;
-		try {
-			approved = (await stat(approval)).isFile();
-		} catch {
-			approved = false;
-		}
-		if (!approved) return deny(`review required: missing ${join(APPROVALS_DIR, `${request.improvementId}.approved`)}`);
+		const approved = await consumeApproval(dir, request.improvementId);
+		if (!approved) return deny(`review required: no approval token in ${APPROVALS_DIR}/ (approve the next write from settings)`);
 	}
 
 	const reason = `granted: ${request.gateReason}${request.force === true ? " (force affected gate counts only)" : ""}`;

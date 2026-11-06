@@ -91,6 +91,36 @@ test("PUT persists autoLearn rules that GET then reports", async () => {
   assert.equal(reread.autoLearn.rules.length, 2);
 });
 
+test("GET reports effective harness settings and PUT persists the harness section", async () => {
+  const defaults = await (await GET()).json();
+  assert.equal(defaults.harness.enabled, true);
+  assert.equal(defaults.harness.authority.mode, "allow");
+  assert.equal(defaults.harness.components.length, 3);
+
+  const response = await PUT(put({
+    config: { autoExtract: "signal" },
+    harness: {
+      enabled: true,
+      authority: { mode: "review" },
+      noise: { enabled: true, delta: 0.1, controlRuns: 3 },
+      leakage: { enabled: false },
+    },
+  }));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.harness.authority.mode, "review");
+  assert.equal(body.harness.noise.delta, 0.1);
+  assert.equal(body.harness.noise.controlRuns, 3);
+  assert.equal(body.harness.leakage.enabled, false);
+  assert.equal(body.harness.cost.enabled, true, "unspecified sections keep their defaults");
+
+  const written = JSON.parse(await readFile(rsiConfigPath(dir), "utf8"));
+  assert.equal(written.harness.authority.mode, "review");
+  assert.equal(written.harness.noise.delta, 0.1);
+  const reread = await (await GET()).json();
+  assert.equal(reread.harness.authority.mode, "review");
+});
+
 test("PUT rejects malformed bodies and refuses to overwrite a corrupt file", async () => {
   assert.equal((await PUT(put("{"))).status, 400);
 

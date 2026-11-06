@@ -2,6 +2,7 @@ import type { McpExposure, ResourceDiagnostic } from "@earendil-works/pi-coding-
 import type { McpImportNote } from "./mcp-import-core";
 import type { SubagentProfile } from "./subagents";
 import type { RsiAutoLearnConfig } from "./rsi-autolearn-presets";
+import type { HarnessSettings, RsiHarnessConfig } from "./rsi-harness-surface";
 
 export interface TerminalSettingsResponse {
   shell: string;
@@ -1006,6 +1007,8 @@ export interface RsiConfigFileInfo {
   maintenance?: Partial<RsiMaintenanceInfo>;
   autoLearn?: RsiAutoLearnConfig;
   guardrail?: RsiGuardrailInfo;
+  /** RRSI — raw (possibly partial) harness section from the file. */
+  harness?: RsiHarnessConfig;
 }
 
 export interface RsiConfigResponse {
@@ -1016,6 +1019,8 @@ export interface RsiConfigResponse {
   maintenance: RsiMaintenanceInfo;
   autoLearn: RsiAutoLearnConfig;
   guardrail: RsiGuardrailInfo;
+  /** RRSI — effective harness settings (defaults merged), safe to edit in the UI. */
+  harness: HarnessSettings;
   /** `improve.piBin` values worth offering: configured, env, PATH, bundled CLI. */
   piBinCandidates: string[];
   error?: string;

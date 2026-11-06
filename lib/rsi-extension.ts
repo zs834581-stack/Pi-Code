@@ -22,6 +22,7 @@ import { openRsiCompletion } from "./rsi-runtime.ts";
 import { rsiRunConsolidate } from "./rsi-api.ts";
 import { runRsiVerify, retireStaleExperiences } from "./rsi-verify.ts";
 import { runImproveForProject } from "./rsi-improve-service.ts";
+import { formatRsiStatus, readRsiStatus } from "./rsi-status.ts";
 import { applyCredit } from "./pi-rsi/credit.ts";
 import { withStoreLock } from "./pi-rsi/lock.ts";
 import {
@@ -372,6 +373,28 @@ function registerRsiAgentTools(
         lines.push(`solidify skipped: ${error instanceof Error ? error.message : String(error)}`);
       }
       return { content: [{ type: "text", text: lines.join("\n") }], details: {} };
+    },
+  });
+
+  // Read-only introspection. The closed loop lives in the backend, so without
+  // this tool an agent inspecting only its own tool list wrongly concludes the
+  // system has no verification / evidence / authority at all.
+  pi.registerTool({
+    name: "rsi_evidence_status",
+    label: "Inspect RSI/RRSI status",
+    description:
+      "Read-only. Report which RSI/RRSI capabilities are actually enabled, which Harness components are writable, whether the multi-component improvement pipeline has run, the evidence artifacts (ledger/audit/best score/approvals), the last round's verdict and auto-learn rule activity. Use this instead of guessing the system's capabilities from the tools you can see.",
+    parameters: Type.Object({}),
+    async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+      try {
+        const status = await readRsiStatus({
+          dir: dataDir,
+          ...(ctx.cwd !== undefined && ctx.cwd.length > 0 ? { cwd: ctx.cwd } : {}),
+        });
+        return { content: [{ type: "text", text: formatRsiStatus(status) }], details: {} };
+      } catch (error) {
+        return { content: [{ type: "text", text: `rsi_evidence_status failed: ${error instanceof Error ? error.message : String(error)}` }], details: {} };
+      }
     },
   });
 }

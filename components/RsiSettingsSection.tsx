@@ -24,6 +24,7 @@ import { RsiObservationSection } from "./RsiObservationSection";
 import { RsiSkillSkeletonSection } from "./RsiSkillSkeletonSection";
 import { RsiTransferSection } from "./RsiTransferSection";
 import { RsiAutoLearnSection } from "./RsiAutoLearnSection";
+import { RsiHarnessSection } from "./RsiHarnessSection";
 
 type ModelOption = { id: string; name: string; provider: string };
 
@@ -354,6 +355,9 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
     setNotice("");
     try {
       const payload = {
+        // PUT replaces the whole file. Start from the file snapshot so sections
+        // this form does not own (autoLearn, harness, ...) survive a save here.
+        ...config.file,
         config: {
           ...config.config,
           autoExtract: draft.autoExtract,
@@ -673,6 +677,10 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
 
       {config !== null && (
         <RsiAutoLearnSection config={config} onSaved={load} />
+      )}
+
+      {config !== null && (
+        <RsiHarnessSection config={config} onSaved={load} cwd={cwd} />
       )}
 
       <section className="settings-general-section">
