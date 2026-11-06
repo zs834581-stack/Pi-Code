@@ -3,6 +3,8 @@ import { effectiveRsiSettings } from "./rsi-config";
 import { readSealedIntegrity } from "./rsi-eval-ingest";
 import { readParentBaseline, recordLineage } from "./rsi-genealogy";
 import { createGuardrail, resolveGuardrailConfig } from "./rsi-guardrail";
+import { runHarnessImprovement, type HarnessImproveReport } from "./rsi-harness-improve";
+import { resolveHarnessSettings } from "./rsi-harness-surface";
 import { openRsiCompletion } from "./rsi-runtime";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay";
 import { createJudge } from "./pi-rsi/improve/judge";
@@ -37,6 +39,8 @@ export interface ImproveRunResult {
 	message: string;
 	improvementId?: string;
 	report?: ImprovementReport;
+	/** RRSI multi-component pipeline report (present instead of `report`). */
+	harnessReport?: HarnessImproveReport;
 }
 
 function judgeFor(
@@ -78,6 +82,36 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 	}
 
 	const settings = effectiveRsiSettings(options.dir);
+
+	// RRSI — the declared multi-component Harness surface is the default path.
+	// A run that explicitly branches from a parent improvement keeps the original
+	// single-skill pipeline, which is the only path that understands parent text.
+	const harness = resolveHarnessSettings(settings.harness);
+	if (harness.enabled && (options.parentImprovementId === undefined || options.parentImprovementId.length === 0)) {
+		const result = await runHarnessImprovement({
+			cwd: options.cwd,
+			rsiDir: options.dir,
+			config: {
+				...settings.improve,
+				...(options.runs === undefined ? {} : { runs: options.runs }),
+			},
+			harness: settings.harness,
+			model: settings.improve.model,
+			piBin: settings.file.improve?.piBin,
+			envSkill: options.skill,
+			proposalOnly: options.proposalOnly,
+			dryRun: options.dryRun,
+			force: options.force,
+		});
+		return {
+			ok: result.ok,
+			status: result.status,
+			message: result.message,
+			improvementId: result.improvementId,
+			...(result.report === undefined ? {} : { harnessReport: result.report }),
+		};
+	}
+
 	const proposalOnly = options.proposalOnly === true;
 	const completion = proposalOnly
 		? undefined

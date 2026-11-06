@@ -19,7 +19,10 @@ after(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const NOW = new Date("2026-10-28T12:00:00.000Z");
+// Fixtures must be relative to the real clock: the route aggregates with
+// `new Date()`, so hard-coded dates drift out of the week/month decay buckets.
+const NOW = new Date();
+const daysAgo = (days) => new Date(NOW.getTime() - days * 86_400_000).toISOString();
 
 function makeExperience(overrides = {}) {
   const base = store.createExperience(
@@ -38,11 +41,11 @@ test("GET on an empty store reports zeroes", async () => {
 
 test("GET returns exactly what the pure aggregator computes", async () => {
   const used = {
-    ...makeExperience({ trigger: "used", updatedAt: "2026-10-27T12:00:00.000Z" }),
+    ...makeExperience({ trigger: "used", updatedAt: daysAgo(1) }),
     stats: { injected: 10, adopted: 4, succeeded: 3, failed: 1 },
   };
   const zombie = {
-    ...makeExperience({ trigger: "zombie", updatedAt: "2026-08-01T12:00:00.000Z" }),
+    ...makeExperience({ trigger: "zombie", updatedAt: daysAgo(60) }),
     stats: { injected: 5, adopted: 0, succeeded: 0, failed: 0 },
   };
   await store.rewriteExperiences(store.experienceFilePath(dir), [used, zombie]);

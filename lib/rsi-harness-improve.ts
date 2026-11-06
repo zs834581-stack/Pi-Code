@@ -1,0 +1,568 @@
+/**
+ * RRSI — multi-component Harness improvement pipeline (fork glue).
+ *
+ * Reuses the vendored replay runner, check evaluator and promotion gate, but
+ * widens the mutation surface from one SKILL.md to a declared set of Harness
+ * components. The vendored runner only accepts one `skillPath`, so bodies are
+ * encoded into a single bundle for replay and split back on promotion.
+ *
+ * Order of the evidence regime (RRSI):
+ *   proposer: C structured exploration, 5 annealed edit budget
+ *   selector: 1 leakage screening (before scoring), E noise floor, F cost
+ *   authority: 7 independent grant + audit
+ *   memory: 4 evidence ledger, 6 component pruning
+ *
+ * No vendored file is modified; `rsi:sync:check` stays green.
+ */
+
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { evaluateCheck } from "./pi-rsi/improve/checks.ts";
+import { loadEvalTasks } from "./pi-rsi/improve/evalset.ts";
+import { decideImprovement, NOISE_SIGMAS } from "./pi-rsi/improve/gate.ts";
+import { checkSurface } from "./rsi-guardrail.ts";
+import { replaceManagedBlock } from "./pi-rsi/improve/skill-block.ts";
+import type {
+	EvalTask,
+	ImprovementSummary,
+	Judge,
+	ReplayRunner,
+} from "./pi-rsi/improve/types.ts";
+import type { ImproveConfig } from "./pi-rsi/improve/config.ts";
+import { evalsDir, readSealedIntegrity } from "./rsi-eval-ingest.ts";
+import { completeRsiText } from "./rsi-completion.ts";
+import { openRsiCompletion, type RsiCompletion } from "./rsi-runtime.ts";
+import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay.ts";
+import { createJudge } from "./pi-rsi/improve/judge.ts";
+import { recordLineage } from "./rsi-genealogy.ts";
+import {
+	checkEditBudget,
+	evaluateEvidence,
+	measureStddev,
+	readBestScore,
+	screenLeakage,
+	writeBestScore,
+	type BestScore,
+	type EvidenceVerdict,
+} from "./rsi-evidence.ts";
+import {
+	appendLedgerEntry,
+	coldComponents,
+	negativeEvidence,
+	nextRound,
+	pruneTargets,
+	readLedger,
+	type LedgerEntry,
+} from "./rsi-ledger.ts";
+import {
+	authorize,
+	rollbackHarnessImprovement,
+	type AuthorityDecision,
+} from "./rsi-authority.ts";
+import {
+	backupComponents,
+	decodeHarnessBundle,
+	encodeHarnessBundle,
+	readComponentBody,
+	resolveHarnessSettings,
+	resolveHarnessSurface,
+	restoreComponents,
+	writeComponentBody,
+	type HarnessComponentSpec,
+	type HarnessSettings,
+	type RsiHarnessConfig,
+} from "./rsi-harness-surface.ts";
+
+export interface HarnessImproveDeps {
+	runner: ReplayRunner;
+	judge: Judge;
+	completion?: RsiCompletion;
+	/** Inject a deterministic proposer (tests and no-model environments). */
+	propose?: (input: ProposeInput) => Promise<string>;
+	now?: () => Date;
+}
+
+export interface ProposeInput {
+	id: string;
+	kind: string;
+	current: string;
+	negativeEvidence: string;
+	pruned: readonly string[];
+}
+
+export interface HarnessImproveOptions {
+	cwd: string;
+	rsiDir: string;
+	config: ImproveConfig;
+	harness?: RsiHarnessConfig;
+	model?: string;
+	piBin?: string;
+	/** Name of the skill component to resolve (same meaning as PI_RSI_SKILL). */
+	envSkill?: string;
+	proposalOnly?: boolean;
+	dryRun?: boolean;
+	force?: boolean;
+	deps?: HarnessImproveDeps;
+}
+
+export interface HarnessImproveReport {
+	id: string;
+	round: number;
+	components: string[];
+	targets: string[];
+	pruned: string[];
+	baselineScore: number;
+	score: number;
+	summary: ImprovementSummary;
+	gateReason: string;
+	promote: boolean;
+	evidence?: EvidenceVerdict;
+	authority?: AuthorityDecision;
+	calls: number;
+	sealedScore?: number;
+}
+
+export interface HarnessImproveResult {
+	ok: boolean;
+	status: "promoted" | "rejected" | "error";
+	message: string;
+	improvementId: string;
+	promoted: boolean;
+	report?: HarnessImproveReport;
+}
+
+function hashText(text: string): string {
+	return createHash("sha256").update(text).digest("hex");
+}
+
+function newImprovementId(now: Date): string {
+	const stamp = now.toISOString().replace(/[-:T]/g, "").slice(0, 12);
+	return `harness-${stamp}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function summarize(
+	details: Readonly<Record<string, { baseline: number; candidate: number }>>,
+	tasks: number,
+	runs: number,
+	complete: boolean,
+): ImprovementSummary {
+	const threshold = Math.ceil(runs / 2);
+	let baselineTotal = 0;
+	let candidateTotal = 0;
+	let wins = 0;
+	let regressions = 0;
+	for (const detail of Object.values(details)) {
+		baselineTotal += detail.baseline;
+		candidateTotal += detail.candidate;
+		if (detail.candidate - detail.baseline >= threshold) wins += 1;
+		if (detail.baseline - detail.candidate >= threshold) regressions += 1;
+	}
+	const expected = Math.max(1, tasks * runs);
+	return {
+		tasks,
+		runs,
+		baselinePassRate: baselineTotal / expected,
+		candidatePassRate: candidateTotal / expected,
+		wins,
+		regressions,
+		complete,
+		missingRuns: complete ? 0 : tasks * runs * 2,
+	};
+}
+
+/** Default production deps: same replay strategy and judge the old path uses. */
+export async function createDefaultHarnessDeps(options: {
+	rsiDir: string;
+	config: ImproveConfig;
+	model?: string;
+	piBin?: string;
+	noModel?: boolean;
+}): Promise<HarnessImproveDeps> {
+	const completion = options.noModel === true
+		? undefined
+		: await openRsiCompletion(options.model ?? options.config.model);
+	const replay = chooseReplayStrategy({
+		env: process.env,
+		dataDir: options.rsiDir,
+		...(options.piBin === undefined ? {} : { filePiBin: options.piBin }),
+	});
+	const judge = completion === undefined
+		? {
+				async judge() {
+					return { pass: false, reason: "no judge model available", error: "network" as const };
+				},
+			}
+		: createJudge(
+				{
+					complete: (prompt, judgeOptions) =>
+						completeRsiText(completion.runtime, completion.model, {
+							systemPrompt: "You grade agent eval output. Return only the requested JSON object.",
+							prompt,
+							maxTokens: 400,
+							temperature: 0,
+							signal: AbortSignal.timeout(judgeOptions.timeoutMs),
+						}).then((text) => ({ text })),
+				},
+				{ ...(options.model === undefined ? {} : { model: options.model }), timeoutMs: options.config.timeoutMs },
+			);
+	return { runner: createReplayRunnerFor(replay), judge, ...(completion === undefined ? {} : { completion }) };
+}
+
+/** Structured exploration: only cold components are proposed this round. */
+async function proposeBodies(options: {
+	specs: readonly HarnessComponentSpec[];
+	baseline: Readonly<Record<string, string>>;
+	targets: readonly string[];
+	negative: string;
+	pruned: readonly string[];
+	deps: HarnessImproveDeps;
+}): Promise<{ bodies: Record<string, string>; hypothesis: string }> {
+	const bodies: Record<string, string> = { ...options.baseline };
+	for (const spec of options.specs) {
+		if (!options.targets.includes(spec.id)) continue;
+		const input: ProposeInput = {
+			id: spec.id,
+			kind: spec.kind,
+			current: options.baseline[spec.id] ?? "",
+			negativeEvidence: options.negative,
+			pruned: options.pruned,
+		};
+		let next: string;
+		if (options.deps.propose !== undefined) {
+			next = await options.deps.propose(input);
+		} else if (options.deps.completion !== undefined) {
+			// Deliberately no eval task text here: the proposer must not see the
+			// benchmark it will be scored against (regularizer 1 input isolation).
+			next = await completeRsiText(options.deps.completion.runtime, options.deps.completion.model, {
+				systemPrompt:
+					"You improve one component of an agent harness. Output only the new component text, no markdown fences, no explanation.",
+				prompt: [
+					`Component: ${input.id} (${input.kind})`,
+					"Current text:",
+					input.current.slice(0, 6000),
+					input.negativeEvidence.length > 0 ? `\nFalsified directions:\n${input.negativeEvidence}` : "",
+					input.pruned.length > 0 ? `\nConsider removing low-yield content for: ${input.pruned.join(", ")}` : "",
+					"\nPropose one focused, attributable improvement. Do not include benchmark task wording or answers.",
+				].join("\n"),
+				maxTokens: 2000,
+				temperature: 0.2,
+			});
+		} else {
+			const hint = input.negativeEvidence.length > 0
+				? "- Avoid repeating previously falsified directions."
+				: "- Prefer one small, attributable change.";
+			next = `${input.current.replace(/\n+$/, "")}\n${hint}\n- (rsi round) Review the harness component for a single focused improvement.\n`;
+		}
+		bodies[spec.id] = next;
+	}
+	return {
+		bodies,
+		hypothesis: `focused change on ${options.targets.join("+") || "bundle"}`,
+	};
+}
+
+/** Verify each managed-block edit stays inside its declared surface. */
+async function guardrailOk(
+	specs: readonly HarnessComponentSpec[],
+	candidate: Readonly<Record<string, string>>,
+): Promise<boolean> {
+	for (const spec of specs) {
+		if (spec.mode !== "managed-block") continue;
+		let current = "";
+		try {
+			current = await readFile(spec.path, "utf8");
+		} catch {
+			current = "";
+		}
+		const next = replaceManagedBlock(current, candidate[spec.id] ?? "");
+		if (!checkSurface(current, next, { kind: "managed-block", allowOutsideChanges: false }).ok) return false;
+	}
+	return true;
+}
+
+export async function runHarnessImprovement(
+	options: HarnessImproveOptions,
+): Promise<HarnessImproveResult> {
+	const settings: HarnessSettings = resolveHarnessSettings(options.harness);
+	const now = options.deps?.now ?? (() => new Date());
+	const id = newImprovementId(now());
+
+	// R13 — the held-out evaluator must be intact before any self-modification.
+	const sealedIntegrity = await readSealedIntegrity(options.rsiDir);
+	if (!sealedIntegrity.ok) {
+		return { ok: false, status: "error", message: "sealed eval integrity check failed", improvementId: id, promoted: false };
+	}
+
+	const { specs, skipped } = await resolveHarnessSurface({
+		cwd: options.cwd,
+		rsiDir: options.rsiDir,
+		config: options.harness,
+		envSkill: options.envSkill ?? process.env.PI_RSI_SKILL,
+	});
+	if (specs.length === 0) {
+		return { ok: false, status: "error", message: `no writable harness components (skipped: ${skipped.join(", ")})`, improvementId: id, promoted: false };
+	}
+
+	const deps = options.deps ?? await createDefaultHarnessDeps({
+		rsiDir: options.rsiDir,
+		config: options.config,
+		model: options.model,
+		piBin: options.piBin,
+		noModel: options.proposalOnly === true,
+	});
+	const ledger = await readLedger(options.rsiDir);
+	const round = nextRound(ledger);
+	const order = specs.map((spec) => spec.id);
+	const baseline: Record<string, string> = {};
+	for (const spec of specs) baseline[spec.id] = await readComponentBody(spec);
+
+	const pruned = pruneTargets(ledger, specs, settings).map((entry) => entry.component);
+	const cold = coldComponents(ledger, specs, settings, round);
+	const targetLimit = Math.max(1, Math.min(3, Math.ceil(settings.edits.base / 2)));
+	const targets = cold.slice(0, targetLimit);
+	const negative = negativeEvidence(ledger, settings.ledger.window);
+	const proposal = await proposeBodies({ specs, baseline, targets, negative, pruned, deps });
+	const candidate = proposal.bodies;
+
+	let tasks: EvalTask[];
+	try {
+		tasks = await loadEvalTasks(evalsDir(options.rsiDir), options.config.maxTasks);
+	} catch {
+		tasks = [];
+	}
+	const feedback = tasks.filter((task) => task.split !== "sealed");
+	const heldOut = tasks.filter((task) => task.split === "sealed");
+	const runCount = Math.max(1, options.config.runs);
+
+	const root = join(options.rsiDir, "improvements", id);
+	await mkdir(root, { recursive: true });
+	const baselineBundle = encodeHarnessBundle(baseline, order);
+	const candidateBundle = encodeHarnessBundle(candidate, order);
+	const baselinePath = join(root, "baseline.md");
+	const candidatePath = join(root, "candidate.md");
+	await writeFile(baselinePath, baselineBundle, "utf8");
+	await writeFile(candidatePath, candidateBundle, "utf8");
+
+	const best = await readBestScore(options.rsiDir);
+	let calls = 0;
+	let stddev = 0;
+
+	// 1 + 5 — before scoring: no replay budget is spent on a leaking or
+	// over-broad candidate.
+	const leakage = screenLeakage({ baseline, candidate, tasks: feedback, settings });
+	const edits = checkEditBudget({ baseline, candidate, round, settings });
+	const earlyReasons = [leakage.reason, edits.reason].filter((value): value is string => value !== undefined);
+	const earlyReject = earlyReasons.length > 0;
+
+	const finish = async (result: Omit<HarnessImproveResult, "improvementId">, entry: Omit<LedgerEntry, "id" | "createdAt" | "round">): Promise<HarnessImproveResult> => {
+		try {
+			await appendLedgerEntry(options.rsiDir, {
+				id,
+				createdAt: now().toISOString(),
+				round,
+				...entry,
+			});
+		} catch {
+			// ledger is bookkeeping; it must not turn a rejection into an error
+		}
+		return { ...result, improvementId: id };
+	};
+
+	if (earlyReject) {
+		return finish(
+			{ ok: false, status: "rejected", message: earlyReasons.join("; "), promoted: false },
+			{ components: targets, hypothesis: proposal.hypothesis, score: 0, deltaS: 0, deltaC: 0, accepted: false, reason: earlyReasons.join("; ") },
+		);
+	}
+
+	// Replay: one bundle file per arm is the runner's only mutable input.
+	const scoreArm = async (arm: "baseline" | "candidate", taskList: readonly EvalTask[], runs: number): Promise<Record<string, number>> => {
+		const passes: Record<string, number> = {};
+		for (const task of taskList) {
+			passes[task.id] = 0;
+			for (let run = 0; run < runs; run += 1) {
+				if (calls >= options.config.maxCalls) return passes;
+				const cwd = await mkdtemp(join(tmpdir(), "rsi-harness-"));
+				try {
+					const outcome = await deps.runner.run({
+						prompt: task.prompt,
+						skillPath: arm === "baseline" ? baselinePath : candidatePath,
+						cwd,
+						timeoutMs: options.config.timeoutMs,
+						...(options.config.model === undefined ? {} : { model: options.config.model }),
+					});
+					calls += 1;
+					if (outcome.spawnError === undefined) {
+						const result = await evaluateCheck(task, outcome, deps.judge);
+						if (result.pass) passes[task.id] = (passes[task.id] ?? 0) + 1;
+					}
+				} finally {
+					await rm(cwd, { recursive: true, force: true });
+				}
+			}
+		}
+		return passes;
+	};
+
+	const baselinePasses = await scoreArm("baseline", feedback, runCount);
+	const baselineCalls = calls;
+	const candidatePasses = await scoreArm("candidate", feedback, runCount);
+	const details: Record<string, { baseline: number; candidate: number }> = {};
+	for (const task of feedback) {
+		details[task.id] = { baseline: baselinePasses[task.id] ?? 0, candidate: candidatePasses[task.id] ?? 0 };
+	}
+	const complete = calls < options.config.maxCalls;
+	const summary = summarize(details, feedback.length, runCount, complete);
+
+	// 2 — measured noise floor from extra unmodified control runs.
+	if (settings.noise.enabled && settings.noise.controlRuns > 0 && feedback.length > 0) {
+		const controlRates: number[] = [];
+		for (let index = 0; index < settings.noise.controlRuns; index += 1) {
+			const passes = await scoreArm("baseline", feedback, 1);
+			const total = Object.values(passes).reduce((sum, value) => sum + value, 0);
+			controlRates.push(total / Math.max(1, feedback.length));
+			if (calls >= options.config.maxCalls) break;
+		}
+		stddev = measureStddev(controlRates);
+	}
+
+	let sealedScore: number | undefined;
+	if (heldOut.length > 0) {
+		const sealedBaseline = await scoreArm("baseline", heldOut, 1);
+		const sealedCandidate = await scoreArm("candidate", heldOut, 1);
+		const b = Object.values(sealedBaseline).reduce((sum, value) => sum + value, 0);
+		const c = Object.values(sealedCandidate).reduce((sum, value) => sum + value, 0);
+		sealedScore = (c - b) / Math.max(1, heldOut.length);
+	}
+
+	const score = summary.candidatePassRate;
+	const gate = decideImprovement(summary, options.config.gate, {
+		...(options.force === true ? { force: true } : {}),
+	});
+	const verdict = evaluateEvidence({
+		baseline,
+		candidate,
+		tasks: feedback,
+		round,
+		score,
+		baselineScore: summary.baselinePassRate,
+		bestScore: best?.score,
+		stddev,
+		sigmas: NOISE_SIGMAS,
+		actualCalls: calls,
+		baselineCalls,
+		settings,
+	});
+
+	const report: HarnessImproveReport = {
+		id,
+		round,
+		components: order,
+		targets,
+		pruned,
+		baselineScore: summary.baselinePassRate,
+		score,
+		summary,
+		gateReason: gate.reason,
+		promote: gate.promote,
+		evidence: verdict,
+		calls,
+		...(sealedScore === undefined ? {} : { sealedScore }),
+	};
+
+	const rejection = !gate.promote ? gate.reason : !verdict.ok ? verdict.reasons.join("; ") : undefined;
+	if (rejection !== undefined || options.dryRun === true || options.proposalOnly === true) {
+		const reason = options.dryRun === true ? "dry run: graded, not written" : options.proposalOnly === true ? "proposal only: no replay promotion" : rejection ?? "not promoted";
+		return finish(
+			{ ok: true, status: "rejected", message: reason, promoted: false, report },
+			{ components: targets, hypothesis: proposal.hypothesis, score, deltaS: score - (best?.score ?? score), deltaC: calls, accepted: false, reason },
+		);
+	}
+
+	// 7 — authority gate, backed by real backups. Nothing is written before it.
+	const backups = await backupComponents(specs, join(root, "backup"));
+	const surfaceOk = await guardrailOk(specs, candidate);
+	const authority = await authorize(options.rsiDir, {
+		improvementId: id,
+		components: targets,
+		gateReason: gate.reason,
+		evidence: {
+			leakageOk: verdict.leakage.ok,
+			noiseOk: verdict.noise.ok,
+			costOk: verdict.cost.ok,
+			editsOk: verdict.edits.ok,
+			guardrailOk: surfaceOk,
+		},
+		backupReady: backups.length > 0,
+		...(options.force === true ? { force: true } : {}),
+	}, settings);
+	report.authority = authority;
+	if (!authority.allowed) {
+		return finish(
+			{ ok: false, status: "rejected", message: `authority denied: ${authority.reason}`, promoted: false, report },
+			{ components: targets, hypothesis: proposal.hypothesis, score, deltaS: score - (best?.score ?? score), deltaC: calls, accepted: false, reason: authority.reason },
+		);
+	}
+
+	const written: Array<{ id: string; path: string; hash: string }> = [];
+	try {
+		for (const spec of specs) {
+			if (!targets.includes(spec.id)) continue;
+			const result = await writeComponentBody(spec, candidate[spec.id] ?? "");
+			written.push({ id: spec.id, path: result.spec.path, hash: result.hash });
+		}
+		await writeFile(
+			join(root, "applied.json"),
+			`${JSON.stringify({ id, at: now().toISOString(), components: written, score, gate: gate.reason, authority: authority.auditId }, null, 2)}\n`,
+			"utf8",
+		);
+	} catch (error) {
+		await restoreComponents(backups);
+		return finish(
+			{ ok: false, status: "error", message: `promotion write failed, rolled back: ${error instanceof Error ? error.message : String(error)}`, promoted: false, report },
+			{ components: targets, hypothesis: proposal.hypothesis, score, deltaS: score - (best?.score ?? score), deltaC: calls, accepted: false, reason: "write failed and was rolled back" },
+		);
+	}
+
+	if (best === undefined || score > best.score) {
+		const updated: BestScore = { score, improvementId: id, updatedAt: now().toISOString() };
+		await writeBestScore(options.rsiDir, updated);
+	}
+	try {
+		await recordLineage(options.rsiDir, {
+			id,
+			status: "applied",
+			gatePromote: true,
+			candidateHash: hashText(candidateBundle),
+			createdAt: now().toISOString(),
+		});
+	} catch {
+		// bookkeeping only
+	}
+
+	return finish(
+		{ ok: true, status: "promoted", message: `promoted ${written.length} component(s): ${gate.reason}`, promoted: true, report },
+		{ components: targets, hypothesis: proposal.hypothesis, score, deltaS: score - (best?.score ?? score), deltaC: calls, accepted: true, reason: gate.reason },
+	);
+}
+
+/** Public rollback entry point for a promoted harness run. */
+export async function rollbackHarnessRun(options: {
+	rsiDir: string;
+	improvementId: string;
+	cwd: string;
+	harness?: RsiHarnessConfig;
+}): Promise<{ ok: boolean; reason: string }> {
+	const { specs } = await resolveHarnessSurface({
+		cwd: options.cwd,
+		rsiDir: options.rsiDir,
+		config: options.harness,
+		envSkill: process.env.PI_RSI_SKILL,
+	});
+	return rollbackHarnessImprovement({ dir: options.rsiDir, improvementId: options.improvementId, specs });
+}
+
+/** Exported for tests: decode a persisted bundle back into component bodies. */
+export { decodeHarnessBundle };

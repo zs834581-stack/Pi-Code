@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   getAgentDir,
@@ -81,10 +82,22 @@ function registerPendingReplay(
   settings: ReturnType<typeof effectiveRsiSettings>,
 ): void {
   const maintenance = settings.maintenance;
-  if (!maintenance.autoRetryPending) return;
   let replayed = false;
-  pi.on("before_agent_start", async (_event, ctx) => {
-    if (replayed) return;
+  pi.on("before_agent_start", async (event, ctx) => {
+    // RRSI — load the editable `recall-prompt` Harness component every turn.
+    // Kept inside the existing hook so the extension registers exactly one
+    // before_agent_start handler (callers that index handlers by name rely on it).
+    try {
+      const sections = event?.systemPromptOptions?.sections;
+      if (sections !== undefined) {
+        const text = (await readFile(join(dataDir, "recall-prompt.md"), "utf8")).trim();
+        if (text.length > 0) sections[HARNESS_PROMPT_SECTION] = text.slice(0, 4000);
+        else delete sections[HARNESS_PROMPT_SECTION];
+      }
+    } catch {
+      // No prompt file (or an event without sections): never break the session.
+    }
+    if (replayed || !maintenance.autoRetryPending) return;
     replayed = true;
     try {
       const model = pickContextModel(ctx, settings.config.model);
@@ -126,6 +139,9 @@ function registerPendingReplay(
     }
   });
 }
+
+/** RRSI — the editable `recall-prompt` component is a separate prompt section. */
+const HARNESS_PROMPT_SECTION = "rsi-harness";
 
 export function createPiWebRsiExtension(
   options: PiWebRsiExtensionOptions = {},

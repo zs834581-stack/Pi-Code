@@ -21,6 +21,13 @@ import {
 	type RsiNoveltyConfig,
 	type RsiSurfaceConfig,
 } from "./rsi-guardrail.ts";
+import {
+	DEFAULT_HARNESS_SETTINGS,
+	type HarnessComponentConfig,
+	type HarnessKind,
+	type HarnessMode,
+	type RsiHarnessConfig,
+} from "./rsi-harness-surface.ts";
 
 export const RSI_CONFIG_FILE = "rsi-config.json";
 
@@ -44,6 +51,8 @@ export interface RsiFileConfig {
 	autoLearn?: RsiAutoLearnConfig;
 	/** R12 — declared mutation surface + CheckSurface + Novelty guardrail. */
 	guardrail?: RsiGuardrailConfig;
+	/** RRSI — multi-component Harness surface + evidence regime. */
+	harness?: RsiHarnessConfig;
 }
 
 export interface EffectiveRsiSettings {
@@ -53,6 +62,7 @@ export interface EffectiveRsiSettings {
 	maintenance: RsiMaintenanceConfig;
 	autoLearn: RsiAutoLearnConfig;
 	guardrail: RsiGuardrailConfig;
+	harness: RsiHarnessConfig;
 }
 
 export const DEFAULT_RSI_MAINTENANCE: RsiMaintenanceConfig = {
@@ -97,6 +107,87 @@ const GATE_NUMBERS: Record<string, NumberSpec> = {
 };
 
 const AUTO_EXTRACT_MODES = new Set(["off", "signal", "always"]);
+
+const HARNESS_KINDS = new Set(["skill", "project-rules", "recall-prompt", "context", "subagent", "tool-policy"]);
+const HARNESS_MODES = new Set(["managed-block", "whole-file", "json-keys"]);
+const HARNESS_AUTHORITY_MODES = new Set(["allow", "deny", "review"]);
+
+const HARNESS_SPECS: Record<string, Record<string, NumberSpec>> = {
+	exploration: { coldWindow: { min: 1, max: 50, int: true } },
+	leakage: { minMatchChars: { min: 4, max: 64, int: true } },
+	noise: { controlRuns: { min: 0, max: 20, int: true }, delta: { min: 0, max: 0.5, int: false } },
+	cost: { beta0: { min: 0, max: 1000, int: true }, beta1: { min: 0, max: 1000, int: true } },
+	edits: {
+		base: { min: 1, max: 100, int: true },
+		min: { min: 1, max: 100, int: true },
+		annealRounds: { min: 1, max: 200, int: true },
+	},
+	ledger: { window: { min: 1, max: 200, int: true } },
+	prune: {
+		window: { min: 1, max: 200, int: true },
+		minRounds: { min: 1, max: 100, int: true },
+		minYield: { min: 0, max: 1, int: false },
+	},
+};
+
+function harnessSection<T extends object>(raw: unknown, specs: Record<string, NumberSpec>): T {
+	const result: Record<string, unknown> = {};
+	if (!isRecord(raw)) return result as unknown as T;
+	for (const [key, spec] of Object.entries(specs)) {
+		const value = numberField(raw[key], spec);
+		if (value !== undefined) result[key] = value;
+	}
+	if (typeof raw.enabled === "boolean") result.enabled = raw.enabled;
+	return result as unknown as T;
+}
+
+/** Whitelist + clamp the RRSI config; an unchecked value could relax the gate itself. */
+export function sanitizeHarness(value: unknown): RsiHarnessConfig {
+	if (!isRecord(value)) return {};
+	const out: RsiHarnessConfig = {};
+	if (typeof value.enabled === "boolean") out.enabled = value.enabled;
+	if (Array.isArray(value.components)) {
+		const components: HarnessComponentConfig[] = [];
+		for (const raw of value.components.slice(0, 20)) {
+			if (!isRecord(raw)) continue;
+			const component: HarnessComponentConfig = {};
+			const id = stringField(raw.id, 64);
+			if (id !== undefined) component.id = id;
+			if (typeof raw.kind === "string" && HARNESS_KINDS.has(raw.kind)) {
+				component.kind = raw.kind as HarnessKind;
+			}
+			const path = stringField(raw.path, 500);
+			if (path !== undefined) component.path = path;
+			if (typeof raw.mode === "string" && HARNESS_MODES.has(raw.mode)) {
+				component.mode = raw.mode as HarnessMode;
+			}
+			if (typeof raw.enabled === "boolean") component.enabled = raw.enabled;
+			if (Array.isArray(raw.allowKeys)) {
+				component.allowKeys = raw.allowKeys
+					.filter((key): key is string => typeof key === "string" && /^[a-zA-Z0-9_.-]+$/.test(key))
+					.slice(0, 50);
+			}
+			components.push(component);
+		}
+		out.components = components;
+	}
+	out.exploration = harnessSection<NonNullable<RsiHarnessConfig["exploration"]>>(value.exploration, HARNESS_SPECS.exploration!);
+	out.leakage = harnessSection<NonNullable<RsiHarnessConfig["leakage"]>>(value.leakage, HARNESS_SPECS.leakage!);
+	out.noise = harnessSection<NonNullable<RsiHarnessConfig["noise"]>>(value.noise, HARNESS_SPECS.noise!);
+	out.cost = harnessSection<NonNullable<RsiHarnessConfig["cost"]>>(value.cost, HARNESS_SPECS.cost!);
+	out.edits = harnessSection<NonNullable<RsiHarnessConfig["edits"]>>(value.edits, HARNESS_SPECS.edits!);
+	out.ledger = harnessSection<NonNullable<RsiHarnessConfig["ledger"]>>(value.ledger, HARNESS_SPECS.ledger!);
+	out.prune = harnessSection<NonNullable<RsiHarnessConfig["prune"]>>(value.prune, HARNESS_SPECS.prune!);
+	if (isRecord(value.authority)) {
+		const mode = value.authority.mode;
+		out.authority = {
+			mode: typeof mode === "string" && HARNESS_AUTHORITY_MODES.has(mode)
+				? (mode as "allow" | "deny" | "review")
+				: undefined,
+		};
+	}
+	return out;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -205,6 +296,10 @@ export function sanitizeRsiFileConfig(value: unknown): RsiFileConfig {
 		result.guardrail = guardrail;
 	}
 
+	if (isRecord(value.harness)) {
+		result.harness = sanitizeHarness(value.harness);
+	}
+
 	return result;
 }
 
@@ -245,6 +340,7 @@ export function effectiveRsiSettings(
 		maintenance: { ...DEFAULT_RSI_MAINTENANCE, ...(file.maintenance ?? {}) },
 		autoLearn: file.autoLearn ?? { rules: mergedAutoLearnRules({ rules: [] }) },
 		guardrail: file.guardrail ?? {},
+		harness: file.harness ?? {},
 	};
 }
 
@@ -270,4 +366,5 @@ export const RSI_CONFIG_DEFAULTS = {
   improve: DEFAULT_IMPROVE_CONFIG,
   maintenance: DEFAULT_RSI_MAINTENANCE,
   guardrail: resolveGuardrailConfig(undefined),
+  harness: DEFAULT_HARNESS_SETTINGS,
 };
