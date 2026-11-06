@@ -217,6 +217,14 @@ export function RsiHarnessSection({
             />
           </Group>
 
+          <Group title={t("rsi.harnessLedger")}>
+            <NumberInput
+              label={t("rsi.harnessLedgerWindow")}
+              value={draft.ledger.window}
+              onChange={(value) => patch("ledger", { window: value })}
+            />
+          </Group>
+
           <Group title={t("rsi.harnessEdits")}>
             <LabeledSwitch
               checked={draft.edits.enabled}
@@ -237,14 +245,6 @@ export function RsiHarnessSection({
               label={t("rsi.harnessEditsAnnealRounds")}
               value={draft.edits.annealRounds}
               onChange={(value) => patch("edits", { annealRounds: value })}
-            />
-          </Group>
-
-          <Group title={t("rsi.harnessLedger")}>
-            <NumberInput
-              label={t("rsi.harnessLedgerWindow")}
-              value={draft.ledger.window}
-              onChange={(value) => patch("ledger", { window: value })}
             />
           </Group>
 

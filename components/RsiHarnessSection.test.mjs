@@ -39,6 +39,32 @@ test("all seven regularizers plus cold exploration are editable", () => {
   assert.match(harness, /draft\.components\.map/);
 });
 
+test("regularizer groups render in 1-7 order, with the independent authority gate last", () => {
+  const keys = [...harness.matchAll(/<Group title=\{t\("rsi\.(harness[A-Za-z]+)"\)\}>/g)].map((m) => m[1]);
+  assert.deepEqual(keys, [
+    "harnessLeakage", "harnessNoise", "harnessCost", "harnessLedger",
+    "harnessEdits", "harnessPrune", "harnessExploration",
+    "harnessAuthority", "harnessComponents",
+  ]);
+});
+
+test("the seven regularizers are numbered 1-7 in every locale", async () => {
+  const keys = [
+    "harnessLeakage", "harnessNoise", "harnessCost", "harnessLedger",
+    "harnessEdits", "harnessPrune", "harnessExploration",
+  ];
+  for (const locale of ["zh-CN", "en", "zh-TW"]) {
+    const source = await read(`../lib/i18n/messages/${locale}.ts`);
+    const numbers = keys.map((key) => {
+      const label = new RegExp(`"rsi\\.${key}": "([^"]+)"`).exec(source)?.[1] ?? "";
+      return /^(\d+)\s/.exec(label)?.[1] ?? "";
+    });
+    assert.deepEqual(numbers, ["1", "2", "3", "4", "5", "6", "7"], `${locale} regularizer numbering`);
+    const authority = /"rsi\.harnessAuthority": "([^"]+)"/.exec(source)?.[1] ?? "";
+    assert.doesNotMatch(authority, /^\d+\s/, "authority gate is not one of the seven regularizers");
+  }
+});
+
 test("the panel stays on shared settings controls", () => {
   assert.doesNotMatch(harness, /<ConfigSwitch\b/, "switches go through LabeledSwitch");
   assert.doesNotMatch(harness, /style=\{\{/);
