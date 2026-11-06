@@ -87,6 +87,7 @@ export const zhCNLocale: LocalePlugin = {
     "rsi.autoLearnRule": "自动学习规则",
     "rsi.harnessTitle": "证据制度与 Harness 编辑面",
     "rsi.harnessHint": "七项 RRSI 正则器运行在后台改进管线中（不是 agent 工具）。评分前拦截泄漏、噪声回退与超预算提案；授权门禁独立决定是否允许永久写入。下方状态区显示管线是否真的跑过。",
+    "rsi.harnessAdvanced": "高级设置 · 正则器参数",
     "rsi.harnessEnabled": "启用",
     "rsi.harnessSave": "保存证据制度设置",
     "rsi.harnessSaving": "保存中…",

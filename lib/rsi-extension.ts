@@ -85,18 +85,19 @@ function registerPendingReplay(
   const maintenance = settings.maintenance;
   let replayed = false;
   pi.on("before_agent_start", async (event, ctx) => {
-    // RRSI — load the editable `recall-prompt` Harness component every turn.
-    // Kept inside the existing hook so the extension registers exactly one
+    // RRSI — keep the capability guidance and the editable `recall-prompt`
+    // Harness component in the same hook so the extension registers exactly one
     // before_agent_start handler (callers that index handlers by name rely on it).
-    try {
-      const sections = event?.systemPromptOptions?.sections;
-      if (sections !== undefined) {
+    const sections = event?.systemPromptOptions?.sections;
+    if (sections !== undefined) {
+      sections[RSI_STATUS_PROMPT_SECTION] = RSI_STATUS_GUIDANCE;
+      try {
         const text = (await readFile(join(dataDir, "recall-prompt.md"), "utf8")).trim();
         if (text.length > 0) sections[HARNESS_PROMPT_SECTION] = text.slice(0, 4000);
         else delete sections[HARNESS_PROMPT_SECTION];
+      } catch {
+        // No prompt file yet: never break the session.
       }
-    } catch {
-      // No prompt file (or an event without sections): never break the session.
     }
     if (replayed || !maintenance.autoRetryPending) return;
     replayed = true;
@@ -143,6 +144,19 @@ function registerPendingReplay(
 
 /** RRSI — the editable `recall-prompt` component is a separate prompt section. */
 const HARNESS_PROMPT_SECTION = "rsi-harness";
+
+/**
+ * Always-on capability guidance. The evidence regime lives in the backend, so an
+ * agent that judges capabilities from its own tool list wrongly concludes the
+ * loop is missing. Deliberately NOT gated on recall-prompt.md, which does not
+ * exist until the first improvement round writes it.
+ */
+const RSI_STATUS_PROMPT_SECTION = "rsi-status-guidance";
+const RSI_STATUS_GUIDANCE = [
+	"RSI/RRSI capabilities run in the backend, not in your tool list.",
+	"When asked whether RSI or RRSI is available, call rsi_evidence_status FIRST and answer from its report.",
+	"Do not infer capability from the tools you can see. 'NOT run yet' means no improvement round has executed yet, not that the capability is absent.",
+].join(" ");
 
 export function createPiWebRsiExtension(
   options: PiWebRsiExtensionOptions = {},

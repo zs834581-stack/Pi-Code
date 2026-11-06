@@ -166,7 +166,8 @@ export function RsiHarnessSection({
       />
 
       {draft.enabled && (
-        <>
+        <details className="settings-rsi-advanced">
+          <summary>{t("rsi.harnessAdvanced")}</summary>
           <Group title={t("rsi.harnessLeakage")}>
             <LabeledSwitch
               checked={draft.leakage.enabled}
@@ -314,7 +315,7 @@ export function RsiHarnessSection({
               ))}
             </ul>
           </Group>
-        </>
+        </details>
       )}
 
       <div className="settings-rsi-block settings-rsi-harness-status">

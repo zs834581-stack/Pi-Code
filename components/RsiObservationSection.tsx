@@ -215,7 +215,7 @@ export function RsiObservationSection() {
 					{report.best.length > 0 && (
 						<div className="settings-rsi-block">
 							<h4>{t("rsi.observeBestTitle")}</h4>
-							<table className="settings-rsi-table">
+							<table className="settings-rsi-table settings-rsi-table-metrics">
 								<thead>
 									<tr>
 										<th>{t("rsi.observeColExperience")}</th>
@@ -243,7 +243,7 @@ export function RsiObservationSection() {
 					{report.worst.length > 0 && report.worst[0].conversion < 1 && (
 						<div className="settings-rsi-block">
 							<h4>{t("rsi.observeWorstTitle")}</h4>
-							<table className="settings-rsi-table">
+							<table className="settings-rsi-table settings-rsi-table-metrics">
 								<thead>
 									<tr>
 										<th>{t("rsi.observeColExperience")}</th>

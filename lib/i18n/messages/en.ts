@@ -87,6 +87,7 @@ export const enLocale: LocalePlugin = {
     "rsi.autoLearnRule": "Auto-learn rule",
     "rsi.harnessTitle": "Evidence regime & Harness surface",
     "rsi.harnessHint": "The seven RRSI regularizers run in the backend improvement pipeline, not as agent tools. Leakage, noise regressions and over-budget proposals are rejected before scoring; an independent authority gate decides whether a permanent write is permitted. The status block shows whether the pipeline has actually run.",
+    "rsi.harnessAdvanced": "Advanced · regularizer parameters",
     "rsi.harnessEnabled": "Enabled",
     "rsi.harnessSave": "Save evidence settings",
     "rsi.harnessSaving": "Saving…",

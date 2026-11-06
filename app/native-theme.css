@@ -10957,6 +10957,16 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   text-align: left;
 }
 .settings-rsi-table th { background: var(--bg-panel); color: var(--text-dim); font-weight: 600; }
+/* A long trigger column otherwise squeezes the metric headers into one
+   character per line; keep them on one line with fixed numeric columns. */
+.settings-rsi-table-metrics { table-layout: fixed; }
+.settings-rsi-table-metrics th { white-space: nowrap; }
+.settings-rsi-table-metrics th:nth-child(n+2),
+.settings-rsi-table-metrics td:nth-child(n+2) { width: 72px; text-align: right; }
+.settings-rsi-table-metrics td:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The seven regularizer groups are collapsed by default. */
+.settings-rsi-advanced { margin: 10px 0; }
+.settings-rsi-advanced > summary { cursor: pointer; padding: 6px 0; font-size: 12px; font-weight: 600; color: var(--text-dim); }
 .settings-rsi-table .is-pass { color: #1f7a47; font-weight: 600; }
 .settings-rsi-table .is-reject { color: var(--danger); font-weight: 600; }
 .settings-rsi-diff {

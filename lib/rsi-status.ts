@@ -25,7 +25,7 @@ import { effectiveRsiSettings } from "./rsi-config.ts";
 
 const VERIFICATION_FILE = "verification.jsonl";
 const EXPERIENCE_FILE = "experience.jsonl";
-const SOLIDIFIED_FILE = "solidified.jsonl";
+const EVALS_DIR = "evals";
 const IMPROVEMENTS_DIR = "improvements";
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -44,6 +44,19 @@ async function dirCount(path: string): Promise<number> {
 	} catch {
 		return 0;
 	}
+}
+
+/** Count every `*.jsonl` under evals/ — the same set loadEvalTasks() replays. */
+async function evalTaskCount(rsiDir: string): Promise<number> {
+	const folder = join(rsiDir, EVALS_DIR);
+	let names: string[];
+	try {
+		names = (await readdir(folder)).filter((name) => name.endsWith(".jsonl"));
+	} catch {
+		return 0;
+	}
+	const counts = await Promise.all(names.map((name) => lineCount(join(folder, name))));
+	return counts.reduce((sum, value) => sum + value, 0);
 }
 
 export interface RsiCapability {
@@ -151,22 +164,20 @@ export async function readRsiStatus(options: {
 		}
 	})();
 
-	// The replay pipeline reads evals/tasks.jsonl; solidify appends to
-	// solidified.jsonl. Count both so the panel does not under-report the eval set.
+	// Replay scans every *.jsonl under evals/, including the solidified cases
+	// appended there. Count that same set so status cannot report evals=0 while
+	// the improvement pipeline actually has cases to score.
 	const [
 		verificationEntries,
 		experiences,
-		trainTasks,
-		solidifiedTasks,
+		evalTasks,
 		improvementRuns,
 	] = await Promise.all([
 		lineCount(join(dir, VERIFICATION_FILE)),
 		lineCount(join(dir, EXPERIENCE_FILE)),
-		lineCount(join(dir, "evals", "tasks.jsonl")),
-		lineCount(join(dir, SOLIDIFIED_FILE)),
+		evalTaskCount(dir),
 		dirCount(join(dir, IMPROVEMENTS_DIR)),
 	]);
-	const evalTasks = trainTasks + solidifiedTasks;
 
 	const last = ledger.at(-1) as LedgerEntry | undefined;
 	const surface = await (async () => {
@@ -228,14 +239,14 @@ export async function readRsiStatus(options: {
 export function formatRsiStatus(status: RsiStatus): string {
 	const lines = [
 		`RSI/RRSI status — multi-component pipeline ${status.harness.enabled ? "enabled" : "disabled"}; authority mode ${status.harness.authority.mode}.`,
-		`Evidence regime (built into the backend, not agent tools):`,
+		`Evidence regime (built into the backend, not agent tools — do not infer capability from the tool list):`,
 		...status.capabilities.map((cap) => `  [${cap.enabled ? "on " : "off"}] ${cap.id}: ${cap.detail}`),
 		`Agent tools: ${status.agentTools.join(", ")}`,
 		`Writable components: ${status.surface.components.length === 0 ? "(none)" : status.surface.components.map((c) => `${c.id}:${c.mode}`).join(", ")}` +
 			(status.surface.skipped.length > 0 ? ` (skipped: ${status.surface.skipped.join(", ")})` : ""),
 		`Evidence artifacts: ledger=${status.evidence.ledgerEntries} audit=${status.evidence.auditEntries} improvements=${status.evidence.improvementRuns} approvals=${status.evidence.approvals} experiences=${status.evidence.experiences} evals=${status.evidence.evalTasks} verifications=${status.evidence.verificationEntries}` +
 			(status.evidence.bestScore === undefined ? "" : ` best=${status.evidence.bestScore.score.toFixed(3)}`),
-		`Harness pipeline has ${status.harnessRanEver ? "run at least once" : "NOT run yet (no ledger/audit entries)"}.`,
+		`Harness pipeline has ${status.harnessRanEver ? "run at least once" : "NOT run yet (no ledger/audit entries) — the evidence regime above is enabled; artifacts appear after the first improve round"}.`,
 		...(status.lastRun === undefined ? [] : [
 			`Last round #${status.lastRun.round} (${status.lastRun.createdAt}): ${status.lastRun.accepted ? "promoted" : "rejected"} — ${status.lastRun.reason}`,
 		]),
