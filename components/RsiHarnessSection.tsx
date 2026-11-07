@@ -78,6 +78,7 @@ export function RsiHarnessSection({
   const [statusError, setStatusError] = useState("");
   const [busy, setBusy] = useState(false);
   const [approving, setApproving] = useState("");
+  const [queueBusy, setQueueBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -151,6 +152,29 @@ export function RsiHarnessSection({
       setError(approveError instanceof Error ? approveError.message : String(approveError));
     } finally {
       setApproving("");
+    }
+  };
+
+  // Durable retry queue: failures are persisted across restarts. Show it only
+  // when there is something to explain, and keep the two operator actions
+  // compact so the panel does not grow another settings form.
+  const queueAction = async (action: "retry_now" | "clear") => {
+    setQueueBusy(true);
+    setError("");
+    try {
+      const response = await fetch("/api/rsi/retry-queue", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      if (!response.ok) throw new Error(await readError(response));
+      const body = await response.json() as { count?: number };
+      setNotice(t("rsi.retryQueueNotice", { count: body.count ?? 0 }));
+      await loadStatus();
+    } catch (queueError) {
+      setError(queueError instanceof Error ? queueError.message : String(queueError));
+    } finally {
+      setQueueBusy(false);
     }
   };
 
@@ -347,6 +371,29 @@ export function RsiHarnessSection({
               verifications={status.evidence.verificationEntries}
               {status.evidence.bestScore !== undefined ? ` best=${status.evidence.bestScore.score.toFixed(3)}` : ""}
             </p>
+            {status.retryQueue.total > 0 && (
+              <div className="settings-rsi-block">
+                <p className="settings-rsi-muted">
+                  {t("rsi.retryQueueStatus", {
+                    pending: status.retryQueue.pending,
+                    due: status.retryQueue.due,
+                    running: status.retryQueue.running,
+                    dead: status.retryQueue.dead,
+                    next: status.retryQueue.nextRunAt === undefined
+                      ? "—"
+                      : status.retryQueue.nextRunAt.slice(11, 16),
+                  })}
+                </p>
+                <div className="settings-rsi-actions">
+                  <ConfigButton size="small" disabled={queueBusy} onClick={() => void queueAction("retry_now")}>
+                    {t("rsi.retryQueueRetryNow")}
+                  </ConfigButton>
+                  <ConfigButton size="small" disabled={queueBusy} onClick={() => void queueAction("clear")}>
+                    {t("rsi.retryQueueClear")}
+                  </ConfigButton>
+                </div>
+              </div>
+            )}
             <p className="settings-rsi-muted">
               {t("rsi.harnessStatusWritable")}: {status.surface.components.length === 0
                 ? "(none)"

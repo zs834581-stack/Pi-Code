@@ -29,7 +29,10 @@ test("GET exposes capacities, agent tools and the not-yet-run state", async () =
   assert.equal(body.harnessRanEver, false);
   assert.equal(body.evidence.ledgerEntries, 0);
   assert.equal(body.evidence.approvals, 0);
+  assert.equal(body.evidence.decidableEvals, 0);
+  assert.equal(body.evidence.opaqueEvals, 0);
   assert.deepEqual(body.pendingApprovals, []);
+  assert.deepEqual(body.retryQueue, { total: 0, pending: 0, due: 0, running: 0, dead: 0 });
   assert.deepEqual(body.capabilities.map((cap) => cap.id), [
     "1-leakage", "2-noise", "3-cost", "4-ledger", "5-edits", "6-prune",
     "7-exploration", "gate-authority",

@@ -17,7 +17,8 @@ import type { PiRsiResolverOptions } from "./rsi-pi-bin.ts";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay.ts";
 import { retryPendingExperiences, writePendingReport } from "./rsi-maintenance.ts";
 import { hasEvalTasks, solidifySessionIntoEval } from "./rsi-eval-ingest.ts";
-import { runAutoLearnRule, type RsiAutoLearnConfig, type RsiAutoLearnTrigger } from "./rsi-autolearn.ts";
+import { recordAutoLearnOutcome, type RsiAutoLearnConfig, type RsiAutoLearnTrigger } from "./rsi-autolearn.ts";
+import { drainAutoLearnRetries, runAutoLearnRuleWithRetry } from "./rsi-autolearn-retry.ts";
 import { openRsiCompletion } from "./rsi-runtime.ts";
 import { rsiRunConsolidate } from "./rsi-api.ts";
 import { runRsiVerify, retireStaleExperiences } from "./rsi-verify.ts";
@@ -99,6 +100,12 @@ function registerPendingReplay(
         // No prompt file yet: never break the session.
       }
     }
+    // Durable retry queue: recover rounds that failed, or were interrupted by
+    // a restart, before the first prompt. Fire-and-forget like the replay above;
+    // the queue's lease/backoff bounds do the throttling. This is intentionally
+    // independent of `maintenance.autoRetryPending` (that switch only governs
+    // the older extraction-pending replay).
+    void drainAutoLearnRetries(dataDir, settings.autoLearn, ctx.cwd ?? "").catch(() => {});
     if (replayed || !maintenance.autoRetryPending) return;
     replayed = true;
     try {
@@ -160,7 +167,8 @@ const RSI_STATUS_GUIDANCE = [
 	"NEVER answer 'not implemented', 'capability missing', or 'only a prototype' from the tool list or by repeating an earlier answer in this conversation.",
 	"Call rsi_evidence_status FIRST and answer from its report.",
 	"'NOT run yet' means no improvement round has executed yet, not that the capability is absent.",
-	"中文：八项 RRSI 证据制度已在后端默认启用，不属于 agent 工具；回答「RSI/RRSI 是否具备」前必须先调用 rsi_evidence_status，禁止仅凭工具清单或历史答案断言「未具备」。",
+	"Unattended rounds are bounded by cooldowns plus a durable retry queue: a transient failure is persisted to disk, replayed with backoff after a restart, and reported by rsi_evidence_status; an exhausted entry stays visible instead of being silently dropped.",
+	"中文：八项 RRSI 证据制度已在后端默认启用，不属于 agent 工具；回答「RSI/RRSI 是否具备」前必须先调用 rsi_evidence_status，禁止仅凭工具清单或历史答案断言「未具备」。自动学习另有持久化重试队列：瞬时失败落盘、退避重放、重启可恢复，耗尽后仍可见。",
 ].join(" ");
 
 export function createPiWebRsiExtension(
@@ -220,7 +228,9 @@ export function createPiWebRsiExtension(
  *
  * Heavy actions (consolidate/improve/eval-solidify) run fire-and-forget and must
  * never break the session; guardrails in runAutoLearnRule (cooldown, max-per-day,
- * require-evals) keep unattended runs bounded. The eval set is read once per event.
+ * require-evals) keep unattended runs bounded, and runAutoLearnRuleWithRetry
+ * persists transient failures to the durable retry queue (drained here and at
+ * session start). The eval set is read once per event.
  */
 function registerAutoLearn(
   pi: ExtensionAPI,
@@ -232,6 +242,10 @@ function registerAutoLearn(
     const cwd = ctx.cwd ?? "";
     const sessionId = ctx.sessionManager?.getSessionId() ?? "";
     void (async () => {
+      // A long session may fail and recover without ever restarting, so each
+      // auto-learn event also nudges the durable queue. Concurrent drains are
+      // serialized inside the queue; a due job is claimed under a lease.
+      void drainAutoLearnRetries(dataDir, autoLearn, cwd).catch(() => {});
       let hasEvals = false;
       try {
         hasEvals = await hasEvalTasks(dataDir);
@@ -241,9 +255,19 @@ function registerAutoLearn(
       const now = new Date();
       for (const rule of autoLearn.rules) {
         if (rule.on !== trigger) continue;
-        void runAutoLearnRule(rule, autoLearn, { dir: dataDir, cwd, sessionId, hasEvals, now }).catch(
-          () => {
-            // Auto-learn must never surface as a session error.
+        void runAutoLearnRuleWithRetry(rule, autoLearn, { dir: dataDir, cwd, sessionId, hasEvals, now }).catch(
+          (error: unknown) => {
+            // A failure outside the action (state I/O, guardrail) is still a
+            // failed unattended round. Persist it instead of silently dropping
+            // it, so the status report can explain a missing ledger entry.
+            try {
+              recordAutoLearnOutcome(dataDir, rule.id, {
+                status: "error",
+                summary: error instanceof Error ? error.message : String(error),
+              });
+            } catch {
+              // Auto-learn must never surface as a session error.
+            }
           },
         );
       }

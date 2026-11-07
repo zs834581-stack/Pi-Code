@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { readRsiFileConfig, rsiConfigPath } from "./rsi-config.ts";
+import { configuredReplayBin } from "./rsi-replay-bin.ts";
 
 const PI_CLI_RELATIVE_PATH = join(
   "@earendil-works",
@@ -37,12 +38,22 @@ export function resolvePiRsiReplayCommand(
   const file = options.dataDir === undefined ? {} : readRsiFileConfig(options.dataDir);
   const configured = file.improve?.piBin?.trim();
   if (configured !== undefined && configured.length > 0) {
-    // A bare command name is resolved through PATH by the replay runner; an
-    // absolute path must exist, otherwise a stale setting would silently fall
-    // back to a different pi and make improve results unreproducible.
-    if (!isAbsolute(configured) || exists(configured)) return { piBin: configured, argsPrefix: [] };
+    // A bare command name must actually be resolvable on PATH. The vendored
+    // default improve config ships `piBin: "pi"`, which a packaged desktop
+    // install does not have: returning it makes every replay spawn-fail in
+    // ~0ms, all checks score 0, and the RRSI gate sees 0 vs 0 forever.
+    // Explicit paths keep the old behaviour — a stale one must fail loudly
+    // instead of silently switching runtimes.
+    if (isAbsolute(configured) && !exists(configured)) {
+      warn(
+        `[pi-web] RSI improve.piBin is set but not found: ${configured} (${rsiConfigPath(options.dataDir ?? "<rsi dir>")})`,
+      );
+      return undefined;
+    }
+    const resolved = configuredReplayBin(configured, env, exists);
+    if (resolved !== undefined) return { piBin: resolved, argsPrefix: [] };
     warn(
-      `[pi-web] RSI improve.piBin is set but not found: ${configured} (${rsiConfigPath(options.dataDir ?? "<rsi dir>")})`,
+      `[pi-web] RSI improve.piBin '${configured}' is not on PATH; falling back to in-process replay (${rsiConfigPath(options.dataDir ?? "<rsi dir>")})`,
     );
     return undefined;
   }

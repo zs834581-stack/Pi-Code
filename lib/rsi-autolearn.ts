@@ -20,7 +20,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runRsiTask } from "./scheduled-tasks/rsi-runner";
-import { runImproveForProject, type ImproveRunResult } from "./rsi-improve-service";
+import { runImproveForProject } from "./rsi-improve-service";
 import type { ScheduledTask } from "./scheduled-tasks/types";
 import type { ConcreteToolPreset } from "./tool-presets";
 import { solidifySessionIntoEval, type EvalTask } from "./rsi-eval-ingest";
@@ -90,8 +90,18 @@ export function sanitizeAutoLearn(value: unknown): RsiAutoLearnConfig {
 	return result;
 }
 
-interface AutoLearnState {
-	[ruleId: string]: { lastRunAt?: string; day?: string; count?: number };
+export interface AutoLearnRuleState {
+	lastRunAt?: string;
+	day?: string;
+	count?: number;
+	/** Outcome of the last completed unattended run; makes silent failures visible. */
+	lastStatus?: string;
+	lastSummary?: string;
+	lastFinishedAt?: string;
+}
+
+export interface AutoLearnState {
+	[ruleId: string]: AutoLearnRuleState;
 }
 
 function dayKey(date: Date): string {
@@ -193,6 +203,97 @@ const defaultDeps: AutoLearnDeps = {
 	saveState: saveAutoLearnState,
 };
 
+export interface AutoLearnOutcome {
+	status: string;
+	summary: string;
+}
+
+/** Collapse the heterogeneous action results into one short, UI-safe line. */
+export function summarizeAutoLearnOutcome(detail: unknown): AutoLearnOutcome {
+	if (isRecord(detail)) {
+		if (typeof detail.error === "string") {
+			return { status: "error", summary: detail.error.slice(0, 300) };
+		}
+		if (typeof detail.status === "string" && typeof detail.message === "string") {
+			return { status: detail.status.slice(0, 60), summary: detail.message.slice(0, 300) };
+		}
+		if (typeof detail.summary === "string") {
+			return { status: detail.ok === true ? "ok" : "error", summary: detail.summary.slice(0, 300) };
+		}
+		if (typeof detail.evalId === "string") {
+			return { status: "ok", summary: `eval ${detail.evalId}`.slice(0, 300) };
+		}
+	}
+	return { status: "ok", summary: String(detail).slice(0, 300) };
+}
+
+/**
+ * Is this outcome a transient failure worth queueing? A gate `rejected` verdict
+ * or an authority denial is legitimate negative evidence, not an error —
+ * retrying it would only burn replay budget. Errors, thrown actions and an
+ * unreadable eval set are retryable.
+ */
+export function isAutoLearnFailure(detail: unknown): boolean {
+	if (!isRecord(detail)) return false;
+	if (typeof detail.error === "string") return true;
+	if (detail.status === "error") return true;
+	if (isRecord(detail.harnessReport) && typeof detail.harnessReport.evalLoadError === "string") return true;
+	if (detail.ok === false && detail.status !== "rejected" && detail.status !== "denied") return true;
+	return false;
+}
+
+/**
+ * Execute one rule's action and nothing else: no guardrails, no state writes.
+ * The durable retry queue replays this exact function, so a retried round can
+ * never fork the pipeline or bypass the evidence regime that the original run
+ * went through. Errors propagate to the caller.
+ */
+export async function executeAutoLearnAction(
+	rule: RsiAutoLearnRule,
+	ctx: RuleContext,
+	deps: AutoLearnDeps = defaultDeps,
+): Promise<unknown> {
+	if (rule.action === "eval_solidify") {
+		const task: EvalTask = await deps.solidify(ctx.dir, {
+			sessionId: ctx.sessionId,
+			autoRubric: true,
+			cwd: ctx.cwd,
+		});
+		return { evalId: task.id };
+	}
+	if (rule.action === "improve") {
+		return deps.runImprove({
+			dir: ctx.dir,
+			cwd: ctx.cwd,
+			...(rule.rsiSkill ? { skill: rule.rsiSkill } : {}),
+			proposalOnly: rule.proposalOnly === true,
+		});
+	}
+	return deps.runRsiTask(buildAutoLearnTask(rule, ctx, ctx.now.toISOString()), ctx.dir);
+}
+
+/**
+ * Persist the outcome of a completed rule run. Re-reads state first: sibling
+ * rules fire concurrently from the same lifecycle hook, so writing the pre-run
+ * snapshot would clobber their counts.
+ */
+export function recordAutoLearnOutcome(
+	dir: string,
+	ruleId: string,
+	outcome: AutoLearnOutcome,
+	now: Date = new Date(),
+	deps: Pick<AutoLearnDeps, "loadState" | "saveState"> = defaultDeps,
+): void {
+	const state = deps.loadState(dir);
+	state[ruleId] = {
+		...(state[ruleId] ?? {}),
+		lastStatus: outcome.status,
+		lastSummary: outcome.summary,
+		lastFinishedAt: now.toISOString(),
+	};
+	deps.saveState(dir, state);
+}
+
 function recordRun(state: AutoLearnState, ruleId: string, now: Date): void {
 	const day = dayKey(now);
 	const prev = state[ruleId];
@@ -219,27 +320,19 @@ export async function runAutoLearnRule(
 	if (!shouldRunRule(rule, config, state, ctx)) return { ran: false, reason: "guardrail" };
 	recordRun(state, rule.id, ctx.now);
 	deps.saveState(ctx.dir, state);
+	let detail: unknown;
 	try {
-		if (rule.action === "eval_solidify") {
-			const task: EvalTask = await deps.solidify(ctx.dir, {
-				sessionId: ctx.sessionId,
-				autoRubric: true,
-				cwd: ctx.cwd,
-			});
-			return { ran: true, detail: { evalId: task.id } };
-		}
-		if (rule.action === "improve") {
-			const outcome: ImproveRunResult = await deps.runImprove({
-				dir: ctx.dir,
-				cwd: ctx.cwd,
-				...(rule.rsiSkill ? { skill: rule.rsiSkill } : {}),
-				proposalOnly: rule.proposalOnly === true,
-			});
-			return { ran: true, detail: outcome };
-		}
-		const result = await deps.runRsiTask(buildAutoLearnTask(rule, ctx, ctx.now.toISOString()), ctx.dir);
-		return { ran: true, detail: result };
+		detail = await executeAutoLearnAction(rule, ctx, deps);
 	} catch (error) {
-		return { ran: true, detail: { error: error instanceof Error ? error.message : String(error) } };
+		detail = { error: error instanceof Error ? error.message : String(error) };
 	}
+	// Persistence is part of the rule, not the caller: every unattended round —
+	// including a rejection or an error — must be visible to the status report.
+	const result: AutoLearnActionResult = { ran: true, detail };
+	try {
+		recordAutoLearnOutcome(ctx.dir, rule.id, summarizeAutoLearnOutcome(detail), new Date(), deps);
+	} catch {
+		// Auto-learn must never surface as a session error.
+	}
+	return result;
 }

@@ -566,6 +566,39 @@ export async function runHarnessImprovement(
 	);
 }
 
+/**
+ * Record a preflight refusal raised *before* runHarnessImprovement is entered.
+ *
+ * The service layer checks the frozen sealed evaluator before dispatching; when
+ * that check fails it returns without touching this pipeline, so the old code
+ * left no ledger entry at all. Meanwhile the auto-learn daemon had already
+ * counted the round in auto-learn-state.json — an unattended failure that was
+ * invisible to both the settings UI and rsi_evidence_status. Route those
+ * refusals through the same append-only ledger as every other attempted round.
+ */
+export async function recordHarnessPreflightFailure(
+	rsiDir: string,
+	reason: string,
+	now: () => Date = () => new Date(),
+): Promise<string> {
+	const at = now();
+	const ledger = await readLedger(rsiDir);
+	const id = newImprovementId(at);
+	await appendLedgerEntry(rsiDir, {
+		id,
+		createdAt: at.toISOString(),
+		round: nextRound(ledger),
+		components: [],
+		hypothesis: "",
+		score: 0,
+		deltaS: 0,
+		deltaC: 0,
+		accepted: false,
+		reason: `preflight: ${reason}`.slice(0, 500),
+	});
+	return id;
+}
+
 /** Public rollback entry point for a promoted harness run. */
 export async function rollbackHarnessRun(options: {
 	rsiDir: string;

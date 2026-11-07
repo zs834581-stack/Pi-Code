@@ -1,12 +1,14 @@
 import { completeRsiText } from "./rsi-completion";
 import { effectiveRsiSettings } from "./rsi-config";
 import { readSealedIntegrity } from "./rsi-eval-ingest";
+import { seedDecidableEvals } from "./rsi-eval-seeds";
 import { readParentBaseline, recordLineage } from "./rsi-genealogy";
 import { createGuardrail, resolveGuardrailConfig } from "./rsi-guardrail";
-import { runHarnessImprovement, type HarnessImproveReport } from "./rsi-harness-improve";
+import { recordHarnessPreflightFailure, runHarnessImprovement, type HarnessImproveReport } from "./rsi-harness-improve";
 import { resolveHarnessSettings } from "./rsi-harness-surface";
 import { openRsiCompletion } from "./rsi-runtime";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay";
+import { configuredReplayBin } from "./rsi-replay-bin";
 import { createJudge } from "./pi-rsi/improve/judge";
 import { runImprovement } from "./pi-rsi/improve/run";
 import type { ImprovementReport } from "./pi-rsi/improve/types";
@@ -74,14 +76,39 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 			sealed.violations.length > 0
 				? sealed.violations.map((violation) => `${violation.type}: ${violation.id}`).join(", ")
 				: `${sealed.unfrozen.length} unfrozen sealed case(s)`;
+		const message = `sealed eval integrity check failed; refusing to improve (${problem})`;
+		// Every attempted round must leave evidence, including a refusal raised
+		// before the harness pipeline is entered. Without this the auto-learn
+		// daemon counts the round but the UI reports "never ran".
+		let improvementId: string | undefined;
+		try {
+			improvementId = await recordHarnessPreflightFailure(options.dir, message);
+		} catch {
+			// Bookkeeping must not mask the real refusal.
+		}
 		return {
 			ok: false,
 			status: "error",
-			message: `sealed eval integrity check failed; refusing to improve (${problem})`,
+			message,
+			...(improvementId === undefined ? {} : { improvementId }),
 		};
 	}
 
+	// Cold start: a feedback set made entirely of long model_rubric cases is
+	// effectively unscorable — baseline and candidate both ~0, so no gain and no
+	// regression can ever be measured. Seed neutral decidable format regressions
+	// once, then let the evidence regime judge real proposals as usual.
+	try {
+		await seedDecidableEvals(options.dir);
+	} catch {
+		// Best-effort: a locked or read-only eval set must not block improve.
+	}
+
 	const settings = effectiveRsiSettings(options.dir);
+	// A configured bare `pi` that is not on PATH would otherwise select the CLI
+	// runner and make every replay fail with spawnError. Resolve it once for both
+	// pipelines so the replay and the status report never disagree.
+	const replayBin = configuredReplayBin(settings.file.improve?.piBin);
 
 	// RRSI — the declared multi-component Harness surface is the default path.
 	// A run that explicitly branches from a parent improvement keeps the original
@@ -97,7 +124,7 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 			},
 			harness: settings.harness,
 			model: settings.improve.model,
-			piBin: settings.file.improve?.piBin,
+			piBin: replayBin,
 			envSkill: options.skill,
 			proposalOnly: options.proposalOnly,
 			dryRun: options.dryRun,
@@ -119,7 +146,7 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 	const replay = chooseReplayStrategy({
 		env: process.env,
 		dataDir: options.dir,
-		filePiBin: settings.file.improve?.piBin,
+		filePiBin: replayBin,
 	});
 	const runner = createReplayRunnerFor(replay);
 	const judge = completion === undefined

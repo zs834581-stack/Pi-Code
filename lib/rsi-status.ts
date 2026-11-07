@@ -16,6 +16,10 @@ import { readLedger, type LedgerEntry } from "./rsi-ledger.ts";
 import { readBestScore, type BestScore } from "./rsi-evidence.ts";
 import { readAudit, APPROVALS_DIR, type AuditEntry } from "./rsi-authority.ts";
 import { loadAutoLearnState } from "./rsi-autolearn.ts";
+import { listEvalTasksSafe } from "./rsi-eval-ingest.ts";
+import { evalSetQuality } from "./rsi-eval-seeds.ts";
+import { configuredReplayBin } from "./rsi-replay-bin.ts";
+import { loadRetryQueue, retryQueueSummary, type RetryQueueSummary } from "./rsi-retry-queue.ts";
 import {
 	resolveHarnessSettings,
 	resolveHarnessSurface,
@@ -82,7 +86,17 @@ export interface RsiStatus {
 		verificationEntries: number;
 		experiences: number;
 		evalTasks: number;
+		/** Cases with a deterministic check; zero means no measurable gain/regression. */
+		decidableEvals: number;
+		/** model_rubric cases built from a long verbatim reference answer. */
+		opaqueEvals: number;
 		bestScore?: BestScore;
+	};
+	/** Replay runner selection, so a 0-vs-0 score is diagnosable. */
+	replay: {
+		configuredBin?: string;
+		/** A configured bare command was ignored because it is not on PATH. */
+		fallback: boolean;
 	};
 	/** True once the multi-component pipeline has written any ledger entry. */
 	harnessRanEver: boolean;
@@ -94,13 +108,23 @@ export interface RsiStatus {
 		reason: string;
 		components: string[];
 	};
-	autoLearn: Array<{ id: string; enabled: boolean; lastRunAt?: string; count?: number }>;
+	autoLearn: Array<{
+		id: string;
+		enabled: boolean;
+		lastRunAt?: string;
+		count?: number;
+		lastStatus?: string;
+		lastSummary?: string;
+		lastFinishedAt?: string;
+	}>;
 	surface: {
 		components: Array<{ id: string; kind: string; path: string; mode: string }>;
 		skipped: string[];
 	};
 	/** Improvement ids waiting for an approval file in `authority.mode: "review"`. */
 	pendingApprovals: string[];
+	/** Durable auto-learn retry queue — failures survive a restart. */
+	retryQueue: RetryQueueSummary;
 }
 
 export function harnessCapabilities(settings: HarnessSettings): RsiCapability[] {
@@ -172,11 +196,13 @@ export async function readRsiStatus(options: {
 		experiences,
 		evalTasks,
 		improvementRuns,
+		evalQuality,
 	] = await Promise.all([
 		lineCount(join(dir, VERIFICATION_FILE)),
 		lineCount(join(dir, EXPERIENCE_FILE)),
 		evalTaskCount(dir),
 		dirCount(join(dir, IMPROVEMENTS_DIR)),
+		listEvalTasksSafe(dir).then(evalSetQuality),
 	]);
 
 	const last = ledger.at(-1) as LedgerEntry | undefined;
@@ -197,15 +223,31 @@ export async function readRsiStatus(options: {
 		}
 	})();
 
-	const rules = (settings.autoLearn.rules ?? []).map((rule) => ({
-		id: rule.id,
-		enabled: rule.enabled,
-		...(autoLearnState[rule.id]?.lastRunAt !== undefined ? { lastRunAt: autoLearnState[rule.id].lastRunAt } : {}),
-		...(autoLearnState[rule.id]?.count !== undefined ? { count: autoLearnState[rule.id].count } : {}),
-	}));
+	const rules = (settings.autoLearn.rules ?? []).map((rule) => {
+		const entry = autoLearnState[rule.id];
+		return {
+			id: rule.id,
+			enabled: rule.enabled,
+			...(entry?.lastRunAt !== undefined ? { lastRunAt: entry.lastRunAt } : {}),
+			...(entry?.count !== undefined ? { count: entry.count } : {}),
+			...(entry?.lastStatus !== undefined ? { lastStatus: entry.lastStatus } : {}),
+			...(entry?.lastSummary !== undefined ? { lastSummary: entry.lastSummary } : {}),
+			...(entry?.lastFinishedAt !== undefined ? { lastFinishedAt: entry.lastFinishedAt } : {}),
+		};
+	});
+
+	const configuredBin = settings.file.improve?.piBin;
+	const resolvedBin = configuredReplayBin(configuredBin);
+	const replay = {
+		...(configuredBin === undefined ? {} : { configuredBin }),
+		fallback: configuredBin !== undefined
+			&& configuredBin.trim().length > 0
+			&& resolvedBin === undefined,
+	};
 
 	return {
 		harness,
+		replay,
 		capabilities: harnessCapabilities(harness),
 		agentTools: ["rsi_remember", "rsi_recall", "rsi_verify", "rsi_feedback", "rsi_self_correct", "rsi_evidence_status"],
 		evidence: {
@@ -216,6 +258,8 @@ export async function readRsiStatus(options: {
 			verificationEntries,
 			experiences,
 			evalTasks,
+			decidableEvals: evalQuality.decidable,
+			opaqueEvals: evalQuality.opaque,
 			...(best === undefined ? {} : { bestScore: best }),
 		},
 		harnessRanEver: ledger.length > 0,
@@ -232,6 +276,7 @@ export async function readRsiStatus(options: {
 		autoLearn: rules,
 		surface,
 		pendingApprovals: pendingApprovalIds(audit, approvalFiles),
+		retryQueue: retryQueueSummary(loadRetryQueue(dir), new Date()),
 	};
 }
 
@@ -244,13 +289,30 @@ export function formatRsiStatus(status: RsiStatus): string {
 		`Agent tools: ${status.agentTools.join(", ")}`,
 		`Writable components: ${status.surface.components.length === 0 ? "(none)" : status.surface.components.map((c) => `${c.id}:${c.mode}`).join(", ")}` +
 			(status.surface.skipped.length > 0 ? ` (skipped: ${status.surface.skipped.join(", ")})` : ""),
+		`Replay runner: ${status.replay.fallback
+			? `in-process fallback (configured '${status.replay.configuredBin}' is not on PATH)`
+			: status.replay.configuredBin === undefined
+				? "in-process (no CLI configured)"
+				: `cli (${status.replay.configuredBin})`}`,
 		`Evidence artifacts: ledger=${status.evidence.ledgerEntries} audit=${status.evidence.auditEntries} improvements=${status.evidence.improvementRuns} approvals=${status.evidence.approvals} experiences=${status.evidence.experiences} evals=${status.evidence.evalTasks} verifications=${status.evidence.verificationEntries}` +
 			(status.evidence.bestScore === undefined ? "" : ` best=${status.evidence.bestScore.score.toFixed(3)}`),
+		`Eval set quality: ${status.evidence.decidableEvals}/${status.evidence.evalTasks} decidable, ${status.evidence.opaqueEvals} opaque model-rubric cases` +
+			(status.evidence.decidableEvals === 0
+				? " — an all-opaque set cannot measure gain or regression; add assert/regex cases"
+				: ""),
 		`Harness pipeline has ${status.harnessRanEver ? "run at least once" : "NOT run yet (no ledger/audit entries) — the evidence regime above is enabled; artifacts appear after the first improve round"}.`,
 		...(status.lastRun === undefined ? [] : [
 			`Last round #${status.lastRun.round} (${status.lastRun.createdAt}): ${status.lastRun.accepted ? "promoted" : "rejected"} — ${status.lastRun.reason}`,
 		]),
-		`Auto-learn: ${status.autoLearn.map((rule) => `${rule.id}=${rule.enabled ? "on" : "off"}${rule.count === undefined ? "" : `(${rule.count})`}`).join(", ") || "(none)"}`,
+		`Auto-learn: ${status.autoLearn.map((rule) => {
+			const outcome = rule.lastStatus === undefined
+				? ""
+				: ` last=${rule.lastStatus}${rule.lastSummary === undefined ? "" : `: ${rule.lastSummary.slice(0, 120)}`}`;
+			return `${rule.id}=${rule.enabled ? "on" : "off"}${rule.count === undefined ? "" : `(${rule.count})`}${outcome}`;
+		}).join(", ") || "(none)"}`,
+		`Durable retry queue: ${status.retryQueue.pending} pending (${status.retryQueue.due} due), ${status.retryQueue.running} running, ${status.retryQueue.dead} exhausted` +
+			(status.retryQueue.nextRunAt === undefined ? "" : `; next retry ${status.retryQueue.nextRunAt}`) +
+			". Failed auto-learn rounds are persisted and replayed with backoff; 'NOT run yet' never means the queue is broken.",
 		`Review pre-authorization tokens: ${status.evidence.approvals} (one token grants one future write).`,
 		...(status.pendingApprovals.length > 0 ? [`Historical review denials awaiting a token: ${status.pendingApprovals.length}`] : []),
 	];
