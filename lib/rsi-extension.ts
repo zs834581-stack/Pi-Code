@@ -153,9 +153,14 @@ const HARNESS_PROMPT_SECTION = "rsi-harness";
  */
 const RSI_STATUS_PROMPT_SECTION = "rsi-status-guidance";
 const RSI_STATUS_GUIDANCE = [
-	"RSI/RRSI capabilities run in the backend, not in your tool list.",
-	"When asked whether RSI or RRSI is available, call rsi_evidence_status FIRST and answer from its report.",
-	"Do not infer capability from the tools you can see. 'NOT run yet' means no improvement round has executed yet, not that the capability is absent.",
+	"RSI/RRSI capability facts — read before answering ANY question about whether RSI or RRSI is available.",
+	"Eight evidence-regime components are implemented in the backend and enabled by default:",
+	"1 leakage screening, 2 noise floor, 3 cost-aware acceptance, 4 evidence ledger with negative evidence, 5 annealed edit budget, 6 component pruning, 7 cold-component structured exploration, plus an independent authority gate (audit, continuity and replay protection).",
+	"They run inside the improvement pipeline, NOT in your tool list; their absence from the tool list is expected.",
+	"NEVER answer 'not implemented', 'capability missing', or 'only a prototype' from the tool list or by repeating an earlier answer in this conversation.",
+	"Call rsi_evidence_status FIRST and answer from its report.",
+	"'NOT run yet' means no improvement round has executed yet, not that the capability is absent.",
+	"中文：八项 RRSI 证据制度已在后端默认启用，不属于 agent 工具；回答「RSI/RRSI 是否具备」前必须先调用 rsi_evidence_status，禁止仅凭工具清单或历史答案断言「未具备」。",
 ].join(" ");
 
 export function createPiWebRsiExtension(

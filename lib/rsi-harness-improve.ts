@@ -117,6 +117,8 @@ export interface HarnessImproveReport {
 	score: number;
 	summary: ImprovementSummary;
 	gateReason: string;
+	/** Present when the eval set could not be loaded; explains a zero-task round. */
+	evalLoadError?: string;
 	promote: boolean;
 	evidence?: EvidenceVerdict;
 	authority?: AuthorityDecision;
@@ -349,10 +351,15 @@ export async function runHarnessImprovement(
 	const candidate = proposal.bodies;
 
 	let tasks: EvalTask[];
+	let evalLoadError: string | undefined;
 	try {
 		tasks = await loadEvalTasks(evalsDir(options.rsiDir), options.config.maxTasks);
-	} catch {
+	} catch (error) {
+		// A malformed/oversized eval set used to be swallowed into an empty array,
+		// which surfaced as the misleading gate verdict "no eval tasks". Keep the
+		// round (and its ledger entry) but make the real cause diagnosable.
 		tasks = [];
+		evalLoadError = error instanceof Error ? error.message : String(error);
 	}
 	const feedback = tasks.filter((task) => task.split !== "sealed");
 	const heldOut = tasks.filter((task) => task.split === "sealed");
@@ -473,14 +480,17 @@ export async function runHarnessImprovement(
 		baselineScore: summary.baselinePassRate,
 		score,
 		summary,
-		gateReason: gate.reason,
+		gateReason: evalLoadError === undefined ? gate.reason : `eval set load failed: ${evalLoadError}`,
+		...(evalLoadError === undefined ? {} : { evalLoadError }),
 		promote: gate.promote,
 		evidence: verdict,
 		calls,
 		...(sealedScore === undefined ? {} : { sealedScore }),
 	};
 
-	const rejection = !gate.promote ? gate.reason : !verdict.ok ? verdict.reasons.join("; ") : undefined;
+	const rejection = evalLoadError !== undefined
+		? `eval set load failed: ${evalLoadError}`
+		: !gate.promote ? gate.reason : !verdict.ok ? verdict.reasons.join("; ") : undefined;
 	if (rejection !== undefined || options.dryRun === true || options.proposalOnly === true) {
 		const reason = options.dryRun === true ? "dry run: graded, not written" : options.proposalOnly === true ? "proposal only: no replay promotion" : rejection ?? "not promoted";
 		return finish(

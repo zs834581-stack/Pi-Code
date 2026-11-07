@@ -69,7 +69,7 @@ export interface RsiCapability {
 export interface RsiStatus {
 	/** Effective (defaults merged) harness settings, not just the raw file. */
 	harness: HarnessSettings;
-	/** The seven RRSI regularizers, in plan order 1..7. */
+	/** Seven RRSI regularizers in order 1..7, plus the independent authority gate. */
 	capabilities: RsiCapability[];
 	/** Tools the in-app agent can call to drive the loop itself. */
 	agentTools: string[];
@@ -111,8 +111,8 @@ export function harnessCapabilities(settings: HarnessSettings): RsiCapability[] 
 		{ id: "4-ledger", enabled: true, detail: `append-only evidence ledger with negative evidence (window ${settings.ledger.window})` },
 		{ id: "5-edits", enabled: settings.edits.enabled, detail: `annealed edit budget ${settings.edits.base} -> ${settings.edits.min} over ${settings.edits.annealRounds} rounds` },
 		{ id: "6-prune", enabled: settings.prune.enabled, detail: `component pruning after ${settings.prune.minRounds} low-yield rounds (window ${settings.prune.window})` },
-		{ id: "7-authority", enabled: true, detail: `independent authority gate (mode: ${settings.authority.mode}), audit + continuity + replay protection` },
-		{ id: "C-exploration", enabled: true, detail: `cold-component structured exploration (window ${settings.exploration.coldWindow})` },
+		{ id: "7-exploration", enabled: true, detail: `cold-component structured exploration (window ${settings.exploration.coldWindow})` },
+		{ id: "gate-authority", enabled: true, detail: `independent authority gate (mode: ${settings.authority.mode}), audit + continuity + replay protection` },
 	];
 }
 
