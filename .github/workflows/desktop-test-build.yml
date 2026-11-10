@@ -1,8 +1,14 @@
 name: Desktop test build
 
-# Builds installers for hand-testing and uploads them as workflow artifacts.
-# Nothing is published: no release, no tag, no updater manifest, so the
-# in-app updater never sees these builds.
+# Builds installers for hand-testing. By default they are attached to a single
+# rolling *prerelease* ("test-build") as Release assets, because Release assets
+# do not count towards Actions artifact storage (a billing-account-wide 500 MB
+# allowance on GitHub Free, shared with Packages and every repository owned by
+# the account). distribution=artifact keeps the old upload-artifact path.
+#
+# The rolling release is a prerelease, so /releases/latest never returns it: the
+# in-app updater and the version card are unaffected. No tag, no updater
+# manifest and no signed latest.json are published by this workflow.
 on:
   workflow_dispatch:
     inputs:
@@ -15,9 +21,16 @@ on:
         type: boolean
         default: true
       upload_installers:
-        description: "Upload installers as workflow artifacts (off builds without uploading)"
+        description: "Publish the built installers (off builds without publishing anything)"
         type: boolean
         default: true
+      distribution:
+        description: "Where to publish. Release assets avoid the Actions artifact storage quota."
+        type: choice
+        options:
+          - release
+          - artifact
+        default: release
       platforms:
         description: "Which installers to build. A single platform uses far less artifact storage."
         type: choice
@@ -101,6 +114,8 @@ jobs:
   select-platforms:
     needs: prune
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       include: ${{ steps.select.outputs.include }}
     steps:
@@ -141,8 +156,49 @@ jobs:
           console.log(`include=${JSON.stringify(include)}`);
           NODE
 
+      # Create the rolling prerelease once, before any matrix leg uploads, so
+      # parallel legs never race to create the same release. This job always
+      # runs (only this step is conditional), so `build` can depend on it even
+      # when distribution=artifact skips the release entirely.
+      - name: Ensure the rolling prerelease exists
+        if: inputs.upload_installers && inputs.distribution == 'release'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const tag = "test-build";
+            let release;
+            try {
+              const result = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+              release = result.data;
+              core.info(`Rolling prerelease ${tag} exists (${release.html_url}).`);
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              const result = await github.rest.repos.createRelease({
+                owner, repo,
+                tag_name: tag,
+                name: "Rolling test build",
+                target_commitish: context.sha,
+                prerelease: true,
+                body: [
+                  "Rolling hand-test installers produced by the Desktop test build workflow.",
+                  "Assets are replaced on every run. This is a prerelease: the in-app updater",
+                  "and the version card ignore it (/releases/latest returns only stable releases).",
+                ].join(" "),
+              });
+              release = result.data;
+              core.info(`Created rolling prerelease ${tag} (${release.html_url}).`);
+            }
+            if (!release.prerelease) {
+              throw new Error(
+                `Release ${tag} is stable; refusing to publish test installers there.`,
+              );
+            }
+
   build:
     needs: [prune, select-platforms]
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -222,7 +278,7 @@ jobs:
             --config "{\"version\":\"${{ steps.version.outputs.value }}\",\"bundle\":{\"createUpdaterArtifacts\":false}}"
 
       - name: Upload installer
-        if: inputs.upload_installers
+        if: inputs.upload_installers && inputs.distribution == 'artifact'
         uses: actions/upload-artifact@v7
         with:
           name: pi-agent-${{ steps.version.outputs.value }}-${{ matrix.target }}
@@ -235,11 +291,39 @@ jobs:
           # Stale installers are what exhausted the account artifact quota.
           retention-days: 3
 
-      - name: Explain artifact quota failures
+      # Release assets are not billed as Actions artifact storage, so this path
+      # succeeds even when the account-wide artifact quota is exhausted.
+      - name: Publish installer to the rolling prerelease
+        if: inputs.upload_installers && inputs.distribution == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: test-build
+          TARGET: ${{ matrix.target }}
+        run: |
+          shopt -s nullglob
+          files=(
+            "src-tauri/target/$TARGET/release/bundle/dmg/"*.dmg
+            "src-tauri/target/$TARGET/release/bundle/deb/"*.deb
+            "src-tauri/target/$TARGET/release/bundle/nsis/"*.exe
+          )
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No installer was produced for $TARGET"
+            exit 1
+          fi
+          printf 'Publishing: %s\n' "${files[@]}"
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          echo "Download the installer from:"
+          gh release view "$RELEASE_TAG" --json url --jq .url
+
+      - name: Explain publishing failures
         if: failure() && inputs.upload_installers
         shell: bash
         run: |
-          echo "::error::Artifact storage is a billing-account-wide quota (500 MB on GitHub Free), shared with GitHub Packages and every repository the account owns."
-          echo "Check the 'Delete previous artifacts' job log for how many bytes were freed."
+          echo "::error::Publishing the installer failed. See the step above for the exact cause."
+          echo "If distribution=artifact: Actions artifact storage is a billing-account-wide quota (500 MB on GitHub Free), shared with GitHub Packages and every repository the account owns."
+          echo "Check the 'Delete previous artifacts' job log for how many bytes were freed; a green prune with 'from 0 of N' means the token lacks actions: write."
           echo "Then delete artifacts in other repositories / Packages, or add a payment method under Settings > Billing."
-          echo "To finish a build right now: re-run with platforms=windows (one small artifact), or upload_installers=false (no upload at all)."
+          echo "If distribution=release: confirm Settings > Actions > General > Workflow permissions allows contents: write, and that the 'test-build' release is a prerelease."
+          echo "To finish a build right now: re-run with distribution=release (default), platforms=windows, or upload_installers=false (no publishing at all)."

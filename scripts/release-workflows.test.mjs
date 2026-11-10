@@ -358,14 +358,61 @@ test("the desktop test build frees artifact storage before uploading installers"
 
   const upload = parsed.jobs.build.steps.find((step) => step.name === "Upload installer");
   assert.ok(upload, "the installer upload step still exists");
-  assert.equal(upload.if, "inputs.upload_installers");
+  assert.equal(upload.if, "inputs.upload_installers && inputs.distribution == 'artifact'");
   assert.ok(
     upload.with["retention-days"] <= 3,
     `installer artifacts must be short-lived, got ${upload.with["retention-days"]} days`,
   );
   assert.doesNotMatch(workflow, /retention-days: 14/);
   assert.ok(
-    parsed.jobs.build.steps.some((step) => step.name === "Explain artifact quota failures"),
-    "quota failures must explain the account-wide allowance and the recovery steps",
+    parsed.jobs.build.steps.some((step) => step.name === "Explain publishing failures"),
+    "publishing failures must explain the account-wide allowance and the recovery steps",
   );
+});
+
+test("test builds publish installers as prerelease Release assets by default", async () => {
+  // Even a single Windows installer failed to upload once the account-wide
+  // artifact quota was exhausted. Release assets do not count towards Actions
+  // artifact storage, so the default path must never touch upload-artifact.
+  const workflow = await readText(
+    join(root, ".github", "workflows", "desktop-test-build.yml"),
+    "utf8",
+  );
+  const yamlModule = await import("js-yaml");
+  const yaml = yamlModule.load ? yamlModule : yamlModule.default;
+  const parsed = yaml.load(workflow);
+  const inputs = parsed.on.workflow_dispatch.inputs;
+
+  assert.equal(inputs.distribution.default, "release");
+  assert.deepEqual(inputs.distribution.options, ["release", "artifact"]);
+
+  // The release is created once, before the matrix, so parallel legs never
+  // race; the selector job always runs so build can always depend on it.
+  const selector = parsed.jobs["select-platforms"];
+  assert.equal(selector.permissions.contents, "write");
+  const createStep = selector.steps.find(
+    (step) => step.name === "Ensure the rolling prerelease exists",
+  );
+  assert.ok(createStep, "a job must create the rolling prerelease before any upload");
+  assert.match(createStep.if, /distribution == 'release'/);
+  assert.match(workflow, /getReleaseByTag\(/);
+  assert.match(workflow, /createRelease\(/);
+  assert.match(workflow, /prerelease: true/);
+  assert.match(workflow, /const tag = "test-build"/);
+
+  // A prerelease keeps /releases/latest stable, so the in-app updater and the
+  // version card are unaffected. No updater artifacts are built.
+  assert.doesNotMatch(workflow, /make_latest:\s*true/);
+  assert.match(workflow, /createUpdaterArtifacts\\":false/);
+
+  assert.equal(parsed.jobs.build.permissions.contents, "write");
+  const publish = parsed.jobs.build.steps.find(
+    (step) => step.name === "Publish installer to the rolling prerelease",
+  );
+  assert.ok(publish, "the Release asset publishing step must exist");
+  assert.match(publish.if, /distribution == 'release'/);
+  assert.equal(publish.env.RELEASE_TAG, "test-build");
+  assert.ok(publish.env.GH_TOKEN, "the publish step needs the workflow token");
+  assert.match(publish.run, /gh release upload/);
+  assert.match(publish.run, /--clobber/);
 });
