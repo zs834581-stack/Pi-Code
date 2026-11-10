@@ -311,3 +311,33 @@ test("the Tauri crates stay on the npm packages' major/minor", async () => {
     "align them in src-tauri/Cargo.lock (cargo update -p <crate> --precise <version>)",
   );
 });
+
+test("the desktop test build frees artifact storage before uploading installers", async () => {
+  // Three installers per run, retained for 14 days, exhausted the account's
+  // Actions artifact quota; upload-artifact then failed with "Artifact storage
+  // quota has been hit". One prune job must run before the matrix, otherwise a
+  // later leg can delete an installer an earlier leg just uploaded.
+  const workflow = await readText(
+    join(root, ".github", "workflows", "desktop-test-build.yml"),
+    "utf8",
+  );
+  const yamlModule = await import("js-yaml");
+  const yaml = yamlModule.load ? yamlModule : yamlModule.default;
+  const parsed = yaml.load(workflow);
+
+  assert.ok(parsed.jobs.prune, "a prune job must run before the build matrix");
+  assert.equal(parsed.jobs.build.needs, "prune");
+  assert.equal(parsed.jobs.prune.permissions.actions, "write");
+  assert.match(workflow, /github\.paginate\(/);
+  assert.match(workflow, /deleteArtifact\(/);
+  assert.match(workflow, /startsWith\("pi-agent-"\)/);
+
+  const upload = parsed.jobs.build.steps.find((step) => step.name === "Upload installer");
+  assert.ok(upload, "the installer upload step still exists");
+  assert.equal(upload.if, "inputs.upload_installers");
+  assert.ok(
+    upload.with["retention-days"] <= 3,
+    `installer artifacts must be short-lived, got ${upload.with["retention-days"]} days`,
+  );
+  assert.doesNotMatch(workflow, /retention-days: 14/);
+});

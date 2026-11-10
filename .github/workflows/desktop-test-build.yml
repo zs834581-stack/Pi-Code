@@ -14,12 +14,57 @@ on:
         description: "Build with native popup menus on (off sets NEXT_PUBLIC_NATIVE_POPUP_MENUS=0)"
         type: boolean
         default: true
+      upload_installers:
+        description: "Upload installers as workflow artifacts (off builds without uploading)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
+  # GitHub Actions artifact storage is account-wide and small on free plans.
+  # Three installers per run (dmg + deb + exe), retained for 14 days, filled
+  # the quota and made upload-artifact fail with "Artifact storage quota has
+  # been hit". Free the space once before any build job starts uploading. This
+  # is a separate job rather than a step in each matrix leg, so a later leg
+  # cannot delete an installer an earlier leg just uploaded in the same run.
+  prune:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete previous test-build artifacts
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const artifacts = await github.paginate(
+              github.rest.actions.listArtifactsForRepo,
+              { owner, repo, per_page: 100 },
+            );
+            // Only this workflow's installer artifacts. CI failure diagnostics
+            // and other workflows' artifacts are left alone.
+            const stale = artifacts.filter(
+              (item) => !item.expired && item.name.startsWith("pi-agent-"),
+            );
+            let freed = 0;
+            for (const item of stale) {
+              freed += item.size_in_bytes;
+              core.info(`Deleting ${item.name} (${item.size_in_bytes} bytes)`);
+              await github.rest.actions.deleteArtifact({
+                owner, repo, artifact_id: item.id,
+              });
+            }
+            for (const item of artifacts.filter(
+              (artifact) => !artifact.expired && !artifact.name.startsWith("pi-agent-"),
+            )) {
+              core.info(`Kept (other workflow): ${item.name} (${item.size_in_bytes} bytes)`);
+            }
+            core.info(`Freed ${freed} bytes from ${stale.length} old installer artifacts.`);
+
   build:
+    needs: prune
     strategy:
       fail-fast: false
       matrix:
@@ -108,6 +153,7 @@ jobs:
             --config "{\"version\":\"${{ steps.version.outputs.value }}\",\"bundle\":{\"createUpdaterArtifacts\":false}}"
 
       - name: Upload installer
+        if: inputs.upload_installers
         uses: actions/upload-artifact@v7
         with:
           name: pi-agent-${{ steps.version.outputs.value }}-${{ matrix.target }}
@@ -116,4 +162,6 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
             src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
           if-no-files-found: error
-          retention-days: 14
+          # Short retention: these are hand-test builds, not release assets.
+          # Stale installers are what exhausted the account artifact quota.
+          retention-days: 3
