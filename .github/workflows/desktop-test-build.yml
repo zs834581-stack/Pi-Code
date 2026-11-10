@@ -18,36 +18,60 @@ on:
         description: "Upload installers as workflow artifacts (off builds without uploading)"
         type: boolean
         default: true
+      platforms:
+        description: "Which installers to build. A single platform uses far less artifact storage."
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+        default: all
+      prune_scope:
+        description: "Delete all repository artifacts before building, or only old installers"
+        type: choice
+        options:
+          - all
+          - installers-only
+        default: all
 
 permissions:
   contents: read
 
 jobs:
-  # GitHub Actions artifact storage is account-wide and small on free plans.
-  # Three installers per run (dmg + deb + exe), retained for 14 days, filled
-  # the quota and made upload-artifact fail with "Artifact storage quota has
-  # been hit". Free the space once before any build job starts uploading. This
-  # is a separate job rather than a step in each matrix leg, so a later leg
+  # GitHub Actions artifact storage is a billing-account-wide allowance (500 MB
+  # on GitHub Free, shared with GitHub Packages and every repository the account
+  # owns). Three installers per run (dmg + deb + exe), retained for 14 days,
+  # filled the quota and made upload-artifact fail with "Artifact storage quota
+  # has been hit". Free the space once before any build job starts uploading.
+  # This is a separate job rather than a step in each matrix leg, so a later leg
   # cannot delete an installer an earlier leg just uploaded in the same run.
+  #
+  # CI's e2e-failure diagnostics also count towards the same quota, so the
+  # default scope deletes every live artifact in this repository, not just the
+  # pi-agent-* installers. Use prune_scope=installers-only to keep diagnostics.
   prune:
     runs-on: ubuntu-latest
     permissions:
       actions: write
     steps:
-      - name: Delete previous test-build artifacts
+      - name: Delete previous artifacts
         uses: actions/github-script@v7
+        env:
+          PRUNE_SCOPE: ${{ inputs.prune_scope }}
         with:
           script: |
             const { owner, repo } = context.repo;
+            const scope = process.env.PRUNE_SCOPE || "all";
             const artifacts = await github.paginate(
               github.rest.actions.listArtifactsForRepo,
               { owner, repo, per_page: 100 },
             );
-            // Only this workflow's installer artifacts. CI failure diagnostics
-            // and other workflows' artifacts are left alone.
-            const stale = artifacts.filter(
-              (item) => !item.expired && item.name.startsWith("pi-agent-"),
-            );
+            const live = artifacts.filter((item) => !item.expired);
+            const stale = scope === "all"
+              ? live
+              : live.filter((item) => item.name.startsWith("pi-agent-"));
+            const kept = live.filter((item) => !stale.includes(item));
             let freed = 0;
             for (const item of stale) {
               freed += item.size_in_bytes;
@@ -56,28 +80,73 @@ jobs:
                 owner, repo, artifact_id: item.id,
               });
             }
-            for (const item of artifacts.filter(
-              (artifact) => !artifact.expired && !artifact.name.startsWith("pi-agent-"),
-            )) {
-              core.info(`Kept (other workflow): ${item.name} (${item.size_in_bytes} bytes)`);
+            for (const item of kept) {
+              core.info(`Kept: ${item.name} (${item.size_in_bytes} bytes)`);
             }
-            core.info(`Freed ${freed} bytes from ${stale.length} old installer artifacts.`);
+            core.info(
+              `Freed ${freed} bytes (${(freed / 1048576).toFixed(1)} MiB) ` +
+              `from ${stale.length} of ${live.length} live artifacts (scope: ${scope}).`,
+            );
+            core.notice(
+              "Artifact storage is a billing-account-wide allowance, shared with GitHub " +
+              "Packages and every repository you own. If uploads still fail, delete " +
+              "artifacts in other repositories (and Packages), or add a payment method " +
+              "under Settings > Billing to lift the hard block.",
+            );
+
+  # A job-level `if` cannot read the matrix context, so build the include list
+  # in a tiny job and feed it to the matrix with fromJSON. Choosing one platform
+  # then truly skips the other runners instead of building them and discarding
+  # the result.
+  select-platforms:
+    needs: prune
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.select.outputs.include }}
+    steps:
+      - name: Select matrix legs
+        id: select
+        shell: bash
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          node - <<'NODE' >> "$GITHUB_OUTPUT"
+          const all = [
+            {
+              platform: "macos",
+              runner: "macos-26",
+              target: "aarch64-apple-darwin",
+              args: "--target aarch64-apple-darwin --bundles dmg",
+            },
+            {
+              platform: "linux",
+              runner: "ubuntu-24.04",
+              target: "x86_64-unknown-linux-gnu",
+              args: "--target x86_64-unknown-linux-gnu --bundles deb",
+            },
+            {
+              platform: "windows",
+              runner: "windows-latest",
+              target: "x86_64-pc-windows-msvc",
+              args: "--target x86_64-pc-windows-msvc --bundles nsis",
+            },
+          ];
+          const choice = process.env.PLATFORMS || "all";
+          const include = choice === "all"
+            ? all
+            : all.filter((leg) => leg.platform === choice);
+          if (include.length === 0) {
+            throw new Error(`Unknown platform selection: ${choice}`);
+          }
+          console.log(`include=${JSON.stringify(include)}`);
+          NODE
 
   build:
-    needs: prune
+    needs: [prune, select-platforms]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-26
-            target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin --bundles dmg
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            args: --target x86_64-unknown-linux-gnu --bundles deb
-          - runner: windows-latest
-            target: x86_64-pc-windows-msvc
-            args: --target x86_64-pc-windows-msvc --bundles nsis
+        include: ${{ fromJSON(needs.select-platforms.outputs.include) }}
     runs-on: ${{ matrix.runner }}
     env:
       NEXT_PUBLIC_NATIVE_POPUP_MENUS: ${{ inputs.native_popup_menus && '1' || '0' }}
@@ -165,3 +234,12 @@ jobs:
           # Short retention: these are hand-test builds, not release assets.
           # Stale installers are what exhausted the account artifact quota.
           retention-days: 3
+
+      - name: Explain artifact quota failures
+        if: failure() && inputs.upload_installers
+        shell: bash
+        run: |
+          echo "::error::Artifact storage is a billing-account-wide quota (500 MB on GitHub Free), shared with GitHub Packages and every repository the account owns."
+          echo "Check the 'Delete previous artifacts' job log for how many bytes were freed."
+          echo "Then delete artifacts in other repositories / Packages, or add a payment method under Settings > Billing."
+          echo "To finish a build right now: re-run with platforms=windows (one small artifact), or upload_installers=false (no upload at all)."

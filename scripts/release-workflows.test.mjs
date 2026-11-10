@@ -313,10 +313,11 @@ test("the Tauri crates stay on the npm packages' major/minor", async () => {
 });
 
 test("the desktop test build frees artifact storage before uploading installers", async () => {
-  // Three installers per run, retained for 14 days, exhausted the account's
-  // Actions artifact quota; upload-artifact then failed with "Artifact storage
-  // quota has been hit". One prune job must run before the matrix, otherwise a
-  // later leg can delete an installer an earlier leg just uploaded.
+  // Artifact storage is a billing-account-wide allowance (500 MB on GitHub
+  // Free, shared with Packages and other repositories). Three installers per
+  // run, retained for 14 days, exhausted it; upload-artifact then failed with
+  // "Artifact storage quota has been hit". One prune job must run before any
+  // matrix leg uploads, otherwise a later leg can delete an earlier leg's file.
   const workflow = await readText(
     join(root, ".github", "workflows", "desktop-test-build.yml"),
     "utf8",
@@ -326,11 +327,34 @@ test("the desktop test build frees artifact storage before uploading installers"
   const parsed = yaml.load(workflow);
 
   assert.ok(parsed.jobs.prune, "a prune job must run before the build matrix");
-  assert.equal(parsed.jobs.build.needs, "prune");
+  assert.ok(
+    parsed.jobs.build.needs.includes("prune"),
+    "the build matrix must wait for pruning",
+  );
   assert.equal(parsed.jobs.prune.permissions.actions, "write");
   assert.match(workflow, /github\.paginate\(/);
   assert.match(workflow, /deleteArtifact\(/);
   assert.match(workflow, /startsWith\("pi-agent-"\)/);
+  // The default scope must clear every live artifact in this repository,
+  // including CI's e2e-failure diagnostics, not just the installers.
+  assert.equal(parsed.on.workflow_dispatch.inputs.prune_scope.default, "all");
+  assert.match(workflow, /scope === "all"\s*\?\s*live/);
+
+  // A job-level `if` cannot read the matrix context, so the platform list is
+  // computed in a separate job and fed in with fromJSON. This lets a single
+  // platform build skip the other runners entirely when storage is tight.
+  assert.ok(parsed.jobs["select-platforms"], "a platform selector job must exist");
+  assert.equal(parsed.on.workflow_dispatch.inputs.platforms.default, "all");
+  assert.deepEqual(parsed.on.workflow_dispatch.inputs.platforms.options, [
+    "all",
+    "windows",
+    "macos",
+    "linux",
+  ]);
+  assert.match(
+    String(parsed.jobs.build.strategy.matrix.include),
+    /fromJSON\(needs\.select-platforms\.outputs\.include\)/,
+  );
 
   const upload = parsed.jobs.build.steps.find((step) => step.name === "Upload installer");
   assert.ok(upload, "the installer upload step still exists");
@@ -340,4 +364,8 @@ test("the desktop test build frees artifact storage before uploading installers"
     `installer artifacts must be short-lived, got ${upload.with["retention-days"]} days`,
   );
   assert.doesNotMatch(workflow, /retention-days: 14/);
+  assert.ok(
+    parsed.jobs.build.steps.some((step) => step.name === "Explain artifact quota failures"),
+    "quota failures must explain the account-wide allowance and the recovery steps",
+  );
 });
