@@ -6,7 +6,9 @@
 2. `earendil-works/pi`
 3. `agegr/pi-web`
 
-The settings screen checks only the latest stable `abcwyc/pi-agent-desktop` GitHub Release, at most once a week. If the installed desktop app version is older, its single **Upgrade** button downloads that signed release, installs the complete app, and restarts it. It never replaces JavaScript or dependencies inside an already installed signed app.
+The settings screen checks only the latest stable `zs834581-stack/pi-agent-desktop-rsi` GitHub Release, at most once a week. The `src-tauri/tauri.conf.json` updater endpoint uses the same repository, so an upgrade can never install the upstream build without RSI. If the installed desktop app version is older, its single **Upgrade** button downloads that signed release, installs the complete app, and restarts it. It never replaces JavaScript or dependencies inside an already installed signed app.
+
+When this fork has no published Release yet, the settings card shows the installed version and links to the `.../tree/v<version>` source branch instead of a "no releases" label. The `abcwyc/pi-agent-desktop` entry above remains a component version record only.
 
 ## Automatic component sync
 

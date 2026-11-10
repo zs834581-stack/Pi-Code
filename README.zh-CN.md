@@ -95,7 +95,7 @@ Pi Agent 默认读取 Pi 的本地数据目录：
 
 ## 版本检查与升级
 
-Pi Agent 最多每七天检查一次以下仓库的最新稳定 Release：
+Pi Agent 最多每七天检查一次 `zs834581-stack/pi-agent-desktop-rsi`（本 RSI fork 自己的发布通道）的最新稳定 Release：
 
 - `abcwyc/pi-agent-desktop`
 - `earendil-works/pi`

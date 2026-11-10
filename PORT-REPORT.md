@@ -32,7 +32,7 @@
 
 ## 已知限制
 1. **`package-lock.json` 已重建**：基于 npmjs.org 解析，CI 的 `npm ci` 可正常安装 RSI 依赖。
-2. **更新通道仍指向上游** `abcwyc/pi-agent-desktop`（`lib/branding.ts` + `src-tauri/tauri.conf.json`）——在此构建上点「更新」会装回不含 RSI 的上游版本。如需避免，可将通道改到你的 `zs834581-stack/pi-agent-desktop-rsi` 远端。
+2. **更新通道已切到本 fork（已修复）**：`lib/branding.ts`、`lib/app-updates.ts` 与 `src-tauri/tauri.conf.json` 统一指向 `zs834581-stack/pi-agent-desktop-rsi`，点「更新」不会再装回不含 RSI 的上游版本。设置页「版本与更新」新增源码分支入口 `.../tree/v0.8.2`；该仓库暂无 Release 时回退显示当前版本，不再显示「暂无发布」。
 3. 本机 `node_modules` 已对齐 v0.8.2，与 `package.json`/`package-lock.json` 一致。
 
 ## 提交状态

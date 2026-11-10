@@ -96,7 +96,7 @@ Do not install a second copy of pi-rsi in the same project; duplicate command re
 
 ## Update Checks And Upgrades
 
-Pi Agent checks the latest stable release of `abcwyc/pi-agent-desktop` at most once every seven days:
+Pi Agent checks the latest stable release of `zs834581-stack/pi-agent-desktop-rsi` (this RSI fork's own release channel) at most once every seven days:
 
 - `abcwyc/pi-agent-desktop`
 - `earendil-works/pi`

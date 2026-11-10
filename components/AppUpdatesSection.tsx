@@ -5,6 +5,8 @@ import type { AppComponentReleaseInfo, AppUpdatesResponse } from "@/lib/app-upda
 import {
   APP_DISTRIBUTION_NAME,
   APP_RELEASES_URL,
+  APP_SOURCE_BRANCH,
+  APP_SOURCE_BRANCH_URL,
   APP_VERSION,
   APP_VERSION_DISPLAY,
 } from "@/lib/branding";
@@ -24,6 +26,10 @@ interface Props {
  * Lives at the top of the General settings tab: the update check is the one
  * piece of the old standalone app-info panel a user actually comes back for,
  * and General is where the rest of the app-wide preferences already sit.
+ *
+ * This RSI fork owns its release channel. When the repository has no published
+ * GitHub Release yet, keep the card useful: show the installed version and
+ * link to the source branch instead of a dead "no releases" label.
  */
 export function AppUpdatesSection({ onBusyChange }: Props) {
   const { t } = useI18n();
@@ -84,15 +90,15 @@ export function AppUpdatesSection({ onBusyChange }: Props) {
         ? t("appSettings.installing")
         : t("appSettings.update");
 
+  const hasLatest = !loading && !loadError && Boolean(appRelease?.latestVersion)
+    && appRelease?.releaseStatus !== "unknown" && appRelease?.releaseStatus !== "unpublished";
+  // No published Release (or an unreachable GitHub API): fall back to the
+  // installed version and point the link at this fork's source branch.
   const latestReleaseText = loading
     ? "…"
-    : loadError
-      ? t("appSettings.checkFailed")
-      : !appRelease || appRelease.releaseStatus === "unknown"
-        ? t("appSettings.releaseUnavailable")
-        : appRelease.releaseStatus === "unpublished" || !appRelease.latestVersion
-          ? t("appSettings.noReleases")
-          : `v${appRelease.latestVersion}`;
+    : hasLatest
+      ? `v${appRelease?.latestVersion}`
+      : `v${APP_VERSION_DISPLAY}`;
 
   const statusText = loading
     ? t("appSettings.checkingReleases")
@@ -105,9 +111,10 @@ export function AppUpdatesSection({ onBusyChange }: Props) {
   const currentVersion = appRelease?.currentVersion ?? APP_VERSION;
   const currentVersionText = `v${currentVersion === APP_VERSION ? APP_VERSION_DISPLAY : currentVersion}`;
   const releaseUrl = appRelease?.releaseUrl ?? null;
-  const releaseHref = releaseUrl ?? APP_RELEASES_URL;
-  const hasLatest = !loading && !loadError && Boolean(appRelease?.latestVersion)
-    && appRelease?.releaseStatus !== "unknown" && appRelease?.releaseStatus !== "unpublished";
+  const releaseHref = hasLatest ? (releaseUrl ?? APP_RELEASES_URL) : APP_SOURCE_BRANCH_URL;
+  const releaseLinkTitle = hasLatest
+    ? t("appSettings.openRelease")
+    : t("appSettings.openSourceRepository");
 
   const handleUpgrade = async () => {
     if (!canUpgrade) return;
@@ -136,20 +143,35 @@ export function AppUpdatesSection({ onBusyChange }: Props) {
           <div className="settings-update-row">
             <dt>{t("appSettings.latestRelease")}</dt>
             <dd className={updateAvailable ? "is-latest" : undefined}>
-              {!hasLatest ? (
+              {loading ? (
                 latestReleaseText
               ) : (
                 <a
                   href={releaseHref}
                   target="_blank"
                   rel="noreferrer"
-                  title={t("appSettings.openRelease")}
+                  title={releaseLinkTitle}
                   onClick={(event) => handleExternalLinkClick(event, releaseHref)}
                 >
                   {latestReleaseText} <span aria-hidden="true">↗</span>
                 </a>
               )}
               {updateAvailable && <span className="settings-update-badge">{t("appSettings.upgradeAvailable")}</span>}
+            </dd>
+          </div>
+          <div className="settings-update-row">
+            <dt>{t("appSettings.sourceRepository")}</dt>
+            <dd>
+              <a
+                href={APP_SOURCE_BRANCH_URL}
+                target="_blank"
+                rel="noreferrer"
+                title={APP_SOURCE_BRANCH_URL}
+                aria-label={t("appSettings.openSourceRepository")}
+                onClick={(event) => handleExternalLinkClick(event, APP_SOURCE_BRANCH_URL)}
+              >
+                {APP_SOURCE_BRANCH} <span aria-hidden="true">↗</span>
+              </a>
             </dd>
           </div>
         </dl>
