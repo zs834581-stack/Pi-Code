@@ -163,6 +163,8 @@ export const enLocale: LocalePlugin = {
     "rsi.save": "Save",
     "rsi.saving": "Saving…",
     "rsi.experiences": "Experiences",
+    "rsi.showMore": "Show {count} more",
+    "rsi.showLess": "Show less",
     "rsi.search": "Search experiences",
     "rsi.filterKind": "Kind",
     "rsi.filterAll": "All kinds",

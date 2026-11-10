@@ -2,8 +2,12 @@ import { DefaultResourceLoader, getAgentDir } from "@earendil-works/pi-coding-ag
 import type { SkillInfo, SkillsResponse } from "@/lib/api-types";
 import { annotateSkillsWithInstallInfo } from "@/lib/skill-lock";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "@/lib/project-trust";
+import { seedBundledResources } from "@/lib/bundled-resources";
 
 export async function loadSkillsWithInstallInfo(cwd: string): Promise<SkillsResponse> {
+  // Cheap no-op after the first call; guarantees a fresh install sees the
+  // bundled skills even when instrumentation did not run (e.g. a test worker).
+  seedBundledResources();
   const agentDir = getAgentDir();
   const loader = new DefaultResourceLoader({ cwd, agentDir });
   await loader.reload(projectTrustReloadOptions(cwd, agentDir));

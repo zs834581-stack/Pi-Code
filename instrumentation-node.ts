@@ -2,9 +2,15 @@ import { configureHttpDispatcher } from "@/lib/http-dispatcher";
 import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
 import { startScheduler } from "@/lib/scheduled-tasks";
 import { restartRelayFromConfig } from "@/lib/relay/runtime";
+import { seedBundledResources } from "@/lib/bundled-resources";
 
 export function registerNodeInstrumentation(): void {
   configureHttpDispatcher();
+
+  // Stage built-in skills/plugins before any SDK resource loader reads the
+  // agent dir. A missing or unreadable bundle only produces a warning.
+  const bundled = seedBundledResources();
+  if (bundled.error !== undefined) console.error("[bundled] staging failed:", bundled.error);
 
   // Scheduled tasks must fire without anyone having opened a page, and the
   // packaged app keeps this server alive while its window is hidden in the tray.

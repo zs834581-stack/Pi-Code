@@ -163,6 +163,8 @@ export const zhCNLocale: LocalePlugin = {
     "rsi.save": "保存",
     "rsi.saving": "保存中…",
     "rsi.experiences": "经验列表",
+    "rsi.showMore": "展开剩余 {count} 条",
+    "rsi.showLess": "收起",
     "rsi.search": "搜索经验",
     "rsi.filterKind": "类型",
     "rsi.filterAll": "全部类型",

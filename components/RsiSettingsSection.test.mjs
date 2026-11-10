@@ -51,6 +51,19 @@ test("picks the extraction model from /api/models and browses for the pi executa
   assert.match(source, /isTauriDesktop\(\) &&/);
 });
 
+test("collapses eval and experience lists to three rows with an expand toggle", () => {
+  assert.match(source, /const DEFAULT_VISIBLE = 3;/);
+  assert.match(source, /const visibleEvals = evalsExpanded \? evals : evals\.slice\(0, DEFAULT_VISIBLE\)/);
+  assert.match(source, /const visibleExperiences = experiencesExpanded \? experiences : experiences\.slice\(0, DEFAULT_VISIBLE\)/);
+  assert.match(source, /\{visibleEvals\.map/);
+  assert.match(source, /\{visibleExperiences\.map/);
+  assert.match(source, /evals\.length > DEFAULT_VISIBLE/);
+  assert.match(source, /experiences\.length > DEFAULT_VISIBLE/);
+  assert.match(source, /t\("rsi\.showMore", \{ count: String\(evals\.length - DEFAULT_VISIBLE\) \}\)/);
+  assert.match(source, /t\("rsi\.showMore", \{ count: String\(experiences\.length - DEFAULT_VISIBLE\) \}\)/);
+  assert.match(source, /t\("rsi\.showLess"\)/);
+});
+
 test("keeps the panel on shared settings controls and CSS classes", () => {
   assert.match(source, /from "\.\/SettingsUi"/);
   assert.match(source, /className="settings-rsi settings-general"/);

@@ -13,6 +13,9 @@ const eslintConfig = [
       "src-tauri/target/**",
       // Vendored pi-rsi source: linted by Biome instead, so upstream syncs keep working.
       "lib/pi-rsi/**",
+      // Built-in skills/plugin packages are vendored upstream content, kept
+      // byte-for-byte; their examples and tests are not this app's source.
+      "bundled/**",
       // demo/ is a separate Next.js project with its own lint config.
       "demo/**",
       // Generated, minified library bundles (scripts/build-preview-runtime.mjs).

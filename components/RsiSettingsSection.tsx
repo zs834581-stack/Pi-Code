@@ -69,6 +69,8 @@ type BusyState = "" | "refresh" | "save" | "consolidate" | "retry" | "improve" |
 
 const KINDS: readonly RsiExperienceKind[] = ["procedure", "failure", "fact"];
 const MAX_RENDERED = 100;
+/** Long lists stay collapsed until the user asks for more. */
+const DEFAULT_VISIBLE = 3;
 const JOB_POLL_MS = 2000;
 
 function draftFromConfig(config: RsiConfigResponse): Draft {
@@ -133,6 +135,8 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
 
   // Regression eval cases (the improvement flywheel's data entry point).
   const [evals, setEvals] = useState<Array<{ id: string; prompt: string; checkType: string; cwd?: string; split?: string }>>([]);
+  const [evalsExpanded, setEvalsExpanded] = useState(false);
+  const [experiencesExpanded, setExperiencesExpanded] = useState(false);
   const [evalsBusy, setEvalsBusy] = useState(false);
   const [evalsError, setEvalsError] = useState("");
   const [evalsNotice, setEvalsNotice] = useState("");
@@ -510,6 +514,9 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
     });
   }, [kind, list, search]);
 
+  const visibleEvals = evalsExpanded ? evals : evals.slice(0, DEFAULT_VISIBLE);
+  const visibleExperiences = experiencesExpanded ? experiences : experiences.slice(0, DEFAULT_VISIBLE);
+
   const modelOptions = useMemo(() => {
     const wanted = draft?.model.trim() ?? "";
     const known = models.some((model) => (
@@ -724,7 +731,7 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
           <p className="settings-rsi-muted">{t("rsi.evalsEmpty")}</p>
         ) : (
           <ul className="settings-rsi-eval-list">
-            {evals.map((evalCase) => (
+            {visibleEvals.map((evalCase) => (
               <li key={evalCase.id} className="settings-rsi-eval-row">
                 <code className="settings-rsi-id">{evalCase.id}</code>
                 <span className="settings-rsi-eval-type">{evalCase.checkType}</span>
@@ -747,6 +754,13 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
               </li>
             ))}
           </ul>
+        )}
+        {evals.length > DEFAULT_VISIBLE && (
+          <div className="settings-rsi-actions">
+            <ConfigButton variant="ghost" size="small" onClick={() => setEvalsExpanded((value) => !value)}>
+              {evalsExpanded ? t("rsi.showLess") : t("rsi.showMore", { count: String(evals.length - DEFAULT_VISIBLE) })}
+            </ConfigButton>
+          </div>
         )}
 
         <h4 className="settings-rsi-subheading">{t("rsi.evalsSolidifyTitle")}</h4>
@@ -1037,7 +1051,7 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
           <p className="settings-rsi-muted">{t("rsi.empty")}</p>
         ) : (
           <ul className="settings-rsi-list">
-            {experiences.map((experience) => (
+            {visibleExperiences.map((experience) => (
               <RsiExperienceRow
                 key={experience.id}
                 experience={experience}
@@ -1072,6 +1086,13 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
               />
             ))}
           </ul>
+        )}
+        {experiences.length > DEFAULT_VISIBLE && (
+          <div className="settings-rsi-actions">
+            <ConfigButton variant="ghost" size="small" onClick={() => setExperiencesExpanded((value) => !value)}>
+              {experiencesExpanded ? t("rsi.showLess") : t("rsi.showMore", { count: String(experiences.length - DEFAULT_VISIBLE) })}
+            </ConfigButton>
+          </div>
         )}
       </section>
     </div>
