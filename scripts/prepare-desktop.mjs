@@ -303,6 +303,17 @@ async function assembleServer() {
   } catch {
     // `public/` is optional in Next.js projects.
   }
+
+  // Built-in skills/plugin packages are plain files, not imported modules, so
+  // Next's file tracer will not stage them. Copy them next to server.js, which
+  // the launcher uses as its cwd (resolveBundledRoot reads ./bundled).
+  const bundledDir = join(rootDir, "bundled");
+  try {
+    await access(bundledDir, constants.R_OK);
+    await cp(bundledDir, join(serverResourcesDir, "bundled"), { recursive: true });
+  } catch {
+    // A source build without bundled resources still works.
+  }
 }
 
 /** Paths that would exceed Windows' MAX_PATH once staged on a runner. */

@@ -1,0 +1,256 @@
+import { completeRsiText } from "./rsi-completion";
+import { effectiveRsiSettings } from "./rsi-config";
+import { readSealedIntegrity } from "./rsi-eval-ingest";
+import { seedDecidableEvals } from "./rsi-eval-seeds";
+import { readParentBaseline, recordLineage } from "./rsi-genealogy";
+import { tryClaimImprovementCwd } from "./rsi-jobs";
+import { createGuardrail, resolveGuardrailConfig } from "./rsi-guardrail";
+import { recordHarnessPreflightFailure, runHarnessImprovement, type HarnessImproveReport } from "./rsi-harness-improve";
+import { resolveHarnessSettings } from "./rsi-harness-surface";
+import { openRsiCompletion } from "./rsi-runtime";
+import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay";
+import { configuredReplayBin } from "./rsi-replay-bin";
+import { createJudge } from "./pi-rsi/improve/judge";
+import { runImprovement } from "./pi-rsi/improve/run";
+import type { ImprovementReport } from "./pi-rsi/improve/types";
+
+/**
+ * The improve pipeline as both the HTTP route and the scheduler need it:
+ * resolve the RSI settings, wire the replay runner and judge, and run.
+ *
+ * Keeping this out of the route means an unattended scheduled run performs the
+ * exact same gated flow as clicking "Improve" in the settings panel — one
+ * implementation, so the two can never drift.
+ */
+export interface ImproveRunOptions {
+	/** RSI data directory (reports, evals, applied records). */
+	dir: string;
+	/** Project folder whose `.pi/skills` is being improved. */
+	cwd: string;
+	skill?: string;
+	runs?: number;
+	proposalOnly?: boolean;
+	dryRun?: boolean;
+	force?: boolean;
+	/** R11 — branch the proposal from a chosen parent improvement's candidate. */
+	parentImprovementId?: string;
+}
+
+export interface ImproveRunResult {
+	ok: boolean;
+	status: string;
+	message: string;
+	improvementId?: string;
+	report?: ImprovementReport;
+	/** RRSI multi-component pipeline report (present instead of `report`). */
+	harnessReport?: HarnessImproveReport;
+}
+
+function judgeFor(
+	completion: NonNullable<Awaited<ReturnType<typeof openRsiCompletion>>>,
+	model: string | undefined,
+	timeoutMs: number,
+) {
+	return createJudge(
+		{
+			// Attach the model id to transport failures so the recorded error is
+			// diagnosable instead of a bare "Connection error".
+			complete: async (prompt, judgeOptions) => {
+				try {
+					const text = await completeRsiText(completion.runtime, completion.model, {
+						systemPrompt: "You grade agent eval output. Return only the requested JSON object.",
+						prompt,
+						maxTokens: 400,
+						temperature: 0,
+						signal: AbortSignal.timeout(judgeOptions.timeoutMs),
+					});
+					return { text };
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					throw new Error(`judge model '${completion.model.id}' failed: ${message}`);
+				}
+			},
+		},
+		{ ...(model === undefined ? {} : { model }), timeoutMs },
+	);
+}
+
+/**
+ * Run one improvement round. Every entry point funnels through here (UI job,
+ * scheduled task, auto-learn, synchronous route), so the per-project claim is
+ * what actually prevents two rounds from writing the same components at once.
+ */
+export async function runImproveForProject(options: ImproveRunOptions): Promise<ImproveRunResult> {
+	const release = tryClaimImprovementCwd(options.cwd);
+	if (release === undefined) {
+		return {
+			ok: false,
+			status: "skipped",
+			message: "an improvement round is already running for this project",
+		};
+	}
+	try {
+		return await runImproveForProjectInner(options);
+	} finally {
+		release();
+	}
+}
+
+async function runImproveForProjectInner(options: ImproveRunOptions): Promise<ImproveRunResult> {
+	// R13 — frozen evaluator: refuse to run the self-improvement loop against a
+	// sealed set that was tampered with, is missing locked cases, has unfrozen
+	// additions, or whose checksum changed. The gate is the only thing keeping a
+	// bad self-modification out, so its held-out set must be intact first.
+	const sealed = await readSealedIntegrity(options.dir);
+	if (!sealed.ok) {
+		const problem =
+			sealed.violations.length > 0
+				? sealed.violations.map((violation) => `${violation.type}: ${violation.id}`).join(", ")
+				: `${sealed.unfrozen.length} unfrozen sealed case(s)`;
+		const message = `sealed eval integrity check failed; refusing to improve (${problem})`;
+		// Every attempted round must leave evidence, including a refusal raised
+		// before the harness pipeline is entered. Without this the auto-learn
+		// daemon counts the round but the UI reports "never ran".
+		let improvementId: string | undefined;
+		try {
+			improvementId = await recordHarnessPreflightFailure(options.dir, message);
+		} catch {
+			// Bookkeeping must not mask the real refusal.
+		}
+		return {
+			ok: false,
+			status: "error",
+			message,
+			...(improvementId === undefined ? {} : { improvementId }),
+		};
+	}
+
+	// Cold start: a feedback set made entirely of long model_rubric cases is
+	// effectively unscorable — baseline and candidate both ~0, so no gain and no
+	// regression can ever be measured. Seed neutral decidable format regressions
+	// once, then let the evidence regime judge real proposals as usual.
+	try {
+		await seedDecidableEvals(options.dir);
+	} catch {
+		// Best-effort: a locked or read-only eval set must not block improve.
+	}
+
+	const settings = effectiveRsiSettings(options.dir);
+	// A configured bare `pi` that is not on PATH would otherwise select the CLI
+	// runner and make every replay fail with spawnError. Resolve it once for both
+	// pipelines so the replay and the status report never disagree.
+	const replayBin = configuredReplayBin(settings.file.improve?.piBin);
+
+	// RRSI — the declared multi-component Harness surface is the default path.
+	// A run that explicitly branches from a parent improvement keeps the original
+	// single-skill pipeline, which is the only path that understands parent text.
+	const harness = resolveHarnessSettings(settings.harness);
+	if (harness.enabled && (options.parentImprovementId === undefined || options.parentImprovementId.length === 0)) {
+		const result = await runHarnessImprovement({
+			cwd: options.cwd,
+			rsiDir: options.dir,
+			config: {
+				...settings.improve,
+				...(options.runs === undefined ? {} : { runs: options.runs }),
+			},
+			harness: settings.harness,
+			model: settings.improve.model,
+			piBin: replayBin,
+			envSkill: options.skill,
+			proposalOnly: options.proposalOnly,
+			dryRun: options.dryRun,
+			force: options.force,
+		});
+		return {
+			ok: result.ok,
+			status: result.status,
+			message: result.message,
+			improvementId: result.improvementId,
+			...(result.report === undefined ? {} : { harnessReport: result.report }),
+		};
+	}
+
+	const proposalOnly = options.proposalOnly === true;
+	const completion = proposalOnly
+		? undefined
+		: await openRsiCompletion(settings.improve.model ?? settings.config.model);
+	const replay = chooseReplayStrategy({
+		env: process.env,
+		dataDir: options.dir,
+		filePiBin: replayBin,
+	});
+	const runner = createReplayRunnerFor(replay);
+	const judge = completion === undefined
+		? {
+				async judge() {
+					return { pass: false, reason: "no judge model available", error: "network" as const };
+				},
+			}
+		: judgeFor(completion, settings.improve.model, settings.improve.timeoutMs);
+
+	// R12 — inject the declared-surface + novelty guardrail. When disabled in
+	// config, the hook is absent so the vendored engine behaves exactly as before.
+	const guardrailConfig = resolveGuardrailConfig(settings.guardrail);
+
+	// R11 — resolve the selected parent version's full skill text. The engine
+	// uses it as the proposal's baseline skeleton while `baseHash` still guards
+	// the on-disk skill against a concurrent edit at apply time.
+	const parentId = options.parentImprovementId;
+	let parentBaselineText: string | undefined;
+	if (parentId !== undefined && parentId.length > 0) {
+		parentBaselineText = await readParentBaseline(options.dir, parentId);
+		if (parentBaselineText === undefined) {
+			return {
+				ok: false,
+				status: "error",
+				message: `parent improvement ${parentId} has no candidate.md to branch from`,
+			};
+		}
+	}
+
+	const outcome = await runImprovement({
+		cwd: options.cwd,
+		rsiDir: options.dir,
+		config: settings.improve,
+		deps: {
+			runner,
+			judge,
+			now: () => new Date(),
+			...(guardrailConfig.enabled ? { guardrail: createGuardrail(guardrailConfig) } : {}),
+		},
+		...(options.skill === undefined ? {} : { skill: options.skill }),
+		...(process.env.PI_RSI_SKILL === undefined ? {} : { envSkill: process.env.PI_RSI_SKILL }),
+		proposalOnly,
+		dryRun: options.dryRun === true,
+		force: options.force === true,
+		...(options.runs === undefined ? {} : { runs: options.runs }),
+		modelAvailable: completion !== undefined,
+		...(parentBaselineText === undefined ? {} : { parentBaselineText }),
+		...(parentId === undefined || parentId.length === 0 ? {} : { parentImprovementId: parentId }),
+	});
+
+	// R11 — genealogy is bookkeeping: record every run that produced a report,
+	// assign skill versions to applied ones, and never let it fail the improve.
+	if (outcome.report !== undefined) {
+		try {
+			await recordLineage(options.dir, {
+				id: outcome.report.id,
+				...(outcome.report.parentId === undefined ? {} : { parentId: outcome.report.parentId }),
+				status: outcome.report.status,
+				gatePromote: outcome.report.gate.promote,
+				candidateHash: outcome.report.candidateHash,
+				createdAt: outcome.report.createdAt,
+			});
+		} catch {
+			// A lineage write failure must not turn a successful improve into an error.
+		}
+	}
+
+	return {
+		ok: outcome.ok,
+		status: outcome.status,
+		message: outcome.message,
+		...(outcome.improvementId === undefined ? {} : { improvementId: outcome.improvementId }),
+		...(outcome.report === undefined ? {} : { report: outcome.report }),
+	};
+}

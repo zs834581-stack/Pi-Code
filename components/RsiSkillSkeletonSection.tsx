@@ -1,0 +1,249 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { useI18n } from "@/hooks/useI18n";
+import { AppSelect } from "./AppSelect";
+import { ConfigButton, ConfigField, ConfigSwitch } from "./SettingsUi";
+
+interface SkillSummary {
+	name: string;
+	path: string;
+	description: string;
+	hasBlock: boolean;
+}
+
+interface PreviewResult {
+	name: string;
+	path: string;
+	description: string;
+	content: string;
+	created: boolean;
+	experiences: { id: string; kind: string; trigger: string; tags: string[] }[];
+}
+
+const KIND_OPTIONS = [
+	{ value: "", label: "rsi.skillFilterAll" },
+	{ value: "procedure", label: "procedure" },
+	{ value: "failure", label: "failure" },
+	{ value: "fact", label: "fact" },
+];
+
+async function readError(response: Response): Promise<string> {
+	try {
+		const body = (await response.json()) as { error?: unknown };
+		if (typeof body.error === "string" && body.error.length > 0) return body.error;
+	} catch {
+		// fall through
+	}
+	return `HTTP ${response.status}`;
+}
+
+/**
+ * A3: experience → skill. Renders a `SKILL.md` skeleton whose managed block
+ * holds the distilled experiences, so the improve pipeline has a target to
+ * edit and a human keeps the surrounding prose.
+ */
+export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
+	const { t } = useI18n();
+	const [skills, setSkills] = useState<SkillSummary[]>([]);
+	const [skillsError, setSkillsError] = useState("");
+	const [name, setName] = useState("");
+	const [description, setDescription] = useState("");
+	const [tag, setTag] = useState("");
+	const [kind, setKind] = useState("");
+	const [limit, setLimit] = useState("20");
+	const [overwrite, setOverwrite] = useState(false);
+	const [preview, setPreview] = useState<PreviewResult | null>(null);
+	const [notice, setNotice] = useState("");
+	const [error, setError] = useState("");
+	const [busy, setBusy] = useState<"" | "preview" | "generate" | "list">("");
+
+	const loadSkills = useCallback(async () => {
+		if (!cwd) {
+			setSkills([]);
+			return;
+		}
+		setBusy("list");
+		setSkillsError("");
+		try {
+			const res = await fetch(`/api/rsi/skill?cwd=${encodeURIComponent(cwd)}`, { cache: "no-store" });
+			if (!res.ok) {
+				setSkillsError(await readError(res));
+				return;
+			}
+			const body = (await res.json()) as { skills: SkillSummary[] };
+			setSkills(body.skills);
+		} catch (err) {
+			setSkillsError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setBusy("");
+		}
+	}, [cwd]);
+
+	useEffect(() => {
+		void loadSkills();
+	}, [loadSkills]);
+
+	const submit = useCallback(
+		async (previewOnly: boolean) => {
+			if (!cwd) return;
+			setBusy(previewOnly ? "preview" : "generate");
+			setNotice("");
+			setError("");
+			try {
+				const res = await fetch("/api/rsi/skill", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						cwd,
+						name,
+						description,
+						tag,
+						kind,
+						limit: Number.parseInt(limit, 10) || undefined,
+						overwrite,
+						preview: previewOnly,
+					}),
+				});
+				if (!res.ok) {
+					const message = await readError(res);
+					setError(res.status === 409 ? t("rsi.skillExists") : t("rsi.skillGenError", { error: message }));
+					return;
+				}
+				const result = (await res.json()) as PreviewResult;
+				setPreview(result);
+				if (!previewOnly) {
+					setNotice(t("rsi.skillGenerated", { path: result.path }));
+					await loadSkills();
+				}
+			} catch (err) {
+				setError(t("rsi.skillGenError", { error: err instanceof Error ? err.message : String(err) }));
+			} finally {
+				setBusy("");
+			}
+		},
+		[cwd, description, kind, limit, loadSkills, name, overwrite, t, tag],
+	);
+
+	const disabled = !cwd || name.trim().length === 0 || busy !== "";
+
+	return (
+		<section className="settings-general-section">
+			<h3 className="settings-general-heading">{t("rsi.skillTitle")}</h3>
+			<p className="settings-rsi-hint">{t("rsi.skillDescription")}</p>
+
+			<div className="settings-rsi-form">
+				<ConfigField label={t("rsi.skillName")}>
+					<input
+						className="settings-rsi-input"
+						value={name}
+						placeholder="my-skill"
+						onChange={(event) => setName(event.target.value)}
+					/>
+				</ConfigField>
+				<ConfigField label={t("rsi.skillSummary")}>
+					<input
+						className="settings-rsi-input"
+						value={description}
+						onChange={(event) => setDescription(event.target.value)}
+					/>
+				</ConfigField>
+				<ConfigField label={t("rsi.skillTag")}>
+					<input
+						className="settings-rsi-input"
+						value={tag}
+						onChange={(event) => setTag(event.target.value)}
+					/>
+				</ConfigField>
+				<ConfigField label={t("rsi.skillKind")}>
+					<AppSelect
+						aria-label={t("rsi.skillKind")}
+						value={kind}
+						onValueChange={setKind}
+						options={KIND_OPTIONS.map((option) => ({ value: option.value, label: t(option.label) }))}
+					/>
+				</ConfigField>
+				<ConfigField label={t("rsi.skillLimit")}>
+					<input
+						className="settings-rsi-input"
+						inputMode="numeric"
+						value={limit}
+						onChange={(event) => setLimit(event.target.value)}
+					/>
+				</ConfigField>
+			</div>
+			<p className="settings-rsi-muted">{t("rsi.skillNameHint")}</p>
+			<p className="settings-rsi-muted">{t("rsi.skillCwdHint")}</p>
+
+			<div className="settings-rsi-inline-switch">
+				<span className="settings-rsi-switch">
+					<ConfigSwitch checked={overwrite} onChange={setOverwrite} label={t("rsi.skillOverwrite")} />
+					<span className="settings-rsi-switch-label">{t("rsi.skillOverwrite")}</span>
+				</span>
+			</div>
+
+			<div className="settings-rsi-actions">
+				<ConfigButton
+					variant="secondary"
+					size="small"
+					disabled={disabled}
+					onClick={() => void submit(true)}
+				>
+					{busy === "preview" ? t("rsi.skillGenerating") : t("rsi.skillPreview")}
+				</ConfigButton>
+				<ConfigButton variant="primary" size="small" disabled={disabled} onClick={() => void submit(false)}>
+					{busy === "generate" ? t("rsi.skillGenerating") : t("rsi.skillGenerate")}
+				</ConfigButton>
+			</div>
+
+			{!cwd && <p className="settings-rsi-muted">{t("rsi.requiresProject")}</p>}
+			{error !== "" && (
+				<p role="status" className="settings-rsi-notice settings-rsi-error">
+					{error}
+				</p>
+			)}
+			{notice !== "" && (
+				<p role="status" className="settings-rsi-notice">
+					{notice}
+				</p>
+			)}
+
+			{preview !== null && (
+				<div className="settings-rsi-preview">
+					<div className="settings-rsi-improve-row">
+						<code className="settings-rsi-id">{preview.name}</code>
+						<span className="settings-rsi-muted">{preview.path}</span>
+						<span className="settings-rsi-eval-type">{preview.experiences.length}</span>
+					</div>
+					<pre className="settings-rsi-code">{preview.content}</pre>
+				</div>
+			)}
+
+			<h4 className="settings-general-heading">{t("rsi.skillListTitle")}</h4>
+			{skillsError !== "" && (
+				<p role="status" className="settings-rsi-notice settings-rsi-error">
+					{skillsError}
+				</p>
+			)}
+			{skills.length === 0 ? (
+				<p className="settings-rsi-muted">{t("rsi.skillEmpty")}</p>
+			) : (
+				<ul className="settings-rsi-improve-list">
+					{skills.map((skill) => (
+						<li key={skill.path} className="settings-rsi-improve-item">
+							<div className="settings-rsi-improve-row">
+								<span className="settings-rsi-improve-skill">{skill.name}</span>
+								<span className="settings-rsi-muted" title={skill.path}>
+									{skill.path}
+								</span>
+								<span className={`settings-rsi-gate ${skill.hasBlock ? "is-pass" : "is-reject"}`}>
+									{skill.hasBlock ? t("rsi.yes") : t("rsi.no")}
+								</span>
+							</div>
+						</li>
+					))}
+				</ul>
+			)}
+		</section>
+	);
+}

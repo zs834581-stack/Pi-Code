@@ -1,0 +1,347 @@
+import { readFile, readdir } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve } from "node:path";
+import { NextResponse } from "next/server";
+import type { ImprovementReport } from "@/lib/pi-rsi/improve/types";
+import { isCwdAllowed } from "@/lib/file-access";
+import { rsiArchive, rsiDelete, rsiList, rsiRunConsolidate, rsiStatus, rsiUpdate, type RsiListFilter } from "@/lib/rsi-api";
+import { effectiveRsiSettings, rsiConfigPath } from "@/lib/rsi-config";
+import { readRsiJob, startRsiJob } from "@/lib/rsi-jobs";
+import { resolvePiRsiDataDir } from "@/lib/rsi-extension";
+import { openRsiCompletion } from "@/lib/rsi-runtime";
+import { runImproveForProject } from "@/lib/rsi-improve-service";
+import { readPendingReport, retryPendingExperiences, writePendingReport } from "@/lib/rsi-maintenance";
+import type { ExperienceKind } from "@/lib/pi-rsi/types";
+import { listPending } from "@/lib/pi-rsi/store";
+import { rollbackImprovement, validateImprovementId } from "@/lib/pi-rsi/improve/promote";
+import { rollbackHarnessRun } from "@/lib/rsi-harness-improve";
+
+export const dynamic = "force-dynamic";
+
+const KINDS: readonly ExperienceKind[] = ["procedure", "failure", "fact"];
+
+function rsiDir(): string {
+  return resolvePiRsiDataDir({ env: process.env });
+}
+
+function errorResponse(message: string, status = 400): NextResponse {
+  return NextResponse.json({ error: message }, { status });
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+interface AppliedCandidate {
+  id: string;
+  kind: "harness" | "legacy";
+}
+
+interface AppliedShape {
+  kind: "harness" | "legacy";
+  /** Paths recorded at promotion time; empty for older string-only records. */
+  paths: string[];
+}
+
+/** The shape of applied.json tells which restore routine can undo it. */
+function appliedKindOf(record: Record<string, unknown>): AppliedShape["kind"] | undefined {
+  // The harness path marks a rollback with `rolledBack`; the vendored path only
+  // writes `rolledBackAt`. Both mean there is nothing left to undo.
+  if (record.rolledBack === true || typeof record.rolledBackAt === "string") return undefined;
+  if (typeof record.skillPath === "string" && record.skillPath.length > 0) return "legacy";
+  return Array.isArray(record.components) && record.components.length > 0 ? "harness" : undefined;
+}
+
+function appliedPaths(record: Record<string, unknown>): string[] {
+  if (!Array.isArray(record.components)) return [];
+  const paths: string[] = [];
+  for (const entry of record.components) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const path = (entry as { path?: unknown }).path;
+    if (typeof path === "string" && path.length > 0) paths.push(path);
+  }
+  return paths;
+}
+
+function pathInside(parent: string, child: string): boolean {
+  const norm = (value: string): string => {
+    const resolved = resolve(value);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  const rel = relative(norm(parent), norm(child));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+async function appliedShape(dir: string, id: string): Promise<AppliedShape | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(join(dir, "improvements", id, "applied.json"), "utf8"));
+    if (!isRecord(parsed)) return undefined;
+    const kind = appliedKindOf(parsed);
+    return kind === undefined ? undefined : { kind, paths: appliedPaths(parsed) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Pick the most recent promotion to undo when the caller gives no id. Harness
+ * records are only eligible when every component they wrote lives inside this
+ * project folder: rolling back from project B must never restore project A's
+ * backup into B's files.
+ */
+async function latestApplied(dir: string, cwd: string): Promise<AppliedCandidate | undefined> {
+  let names: string[];
+  try {
+    names = await readdir(join(dir, "improvements"));
+  } catch {
+    return undefined;
+  }
+  let best: (AppliedCandidate & { at: number }) | undefined;
+  for (const name of names) {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(join(dir, "improvements", name, "applied.json"), "utf8"));
+      if (!isRecord(parsed)) continue;
+      const kind = appliedKindOf(parsed);
+      if (kind === undefined) continue;
+      if (kind === "harness") {
+        const paths = appliedPaths(parsed);
+        if (paths.length === 0 || !paths.every((path) => pathInside(cwd, path))) continue;
+      }
+      const stamp = typeof parsed.at === "string"
+        ? parsed.at
+        : typeof parsed.appliedAt === "string" ? parsed.appliedAt : "";
+      const at = Date.parse(stamp);
+      const time = Number.isFinite(at) ? at : 0;
+      if (best === undefined || time > best.at) best = { id: name, kind, at: time };
+    } catch {
+      // A half-written record is not a rollback candidate.
+    }
+  }
+  return best === undefined ? undefined : { id: best.id, kind: best.kind };
+}
+
+function improveSummary(report: ImprovementReport) {
+  return {
+    id: report.id,
+    status: report.status,
+    skill: report.skill,
+    skillPath: report.skillPath,
+    gate: report.gate,
+    runs: report.runs,
+    tasks: report.tasks,
+    actualCalls: report.actualCalls,
+    estimatedCalls: report.estimatedCalls,
+    summary: report.summary,
+    errors: report.errors,
+  };
+}
+
+export async function GET(req: Request) {
+  const url = new URL(req.url);
+  const jobId = url.searchParams.get("job");
+  if (jobId !== null && jobId.length > 0) {
+    const job = readRsiJob(jobId);
+    if (job === undefined) return errorResponse(`No improvement job ${jobId}`, 404);
+    return NextResponse.json({ job });
+  }
+  const dir = rsiDir();
+  const query: RsiListFilter = {};
+  const kind = url.searchParams.get("kind");
+  if (kind !== null && kind.length > 0) {
+    if (!KINDS.includes(kind as ExperienceKind)) return errorResponse(`invalid kind: ${kind}`);
+    query.kind = kind as ExperienceKind;
+  }
+  const tag = url.searchParams.get("tag");
+  if (tag !== null && tag.length > 0) query.tag = tag;
+  const search = url.searchParams.get("query");
+  if (search !== null && search.length > 0) query.query = search;
+  if (url.searchParams.get("includeInactive") === "1") query.includeInactive = true;
+  const limit = Number.parseInt(url.searchParams.get("limit") ?? "", 10);
+  if (Number.isInteger(limit) && limit > 0) query.limit = limit;
+
+  try {
+    const [status, experiences, pending, report] = await Promise.all([
+      rsiStatus(dir),
+      rsiList(dir, query),
+      listPending(dir),
+      readPendingReport(dir),
+    ]);
+    return NextResponse.json({
+      path: rsiConfigPath(dir),
+      status,
+      experiences,
+      pending: {
+        count: pending.length,
+        items: pending
+          .map((entry) => ({
+            reason: entry.item.reason,
+            origin: entry.item.origin,
+            cwd: entry.item.cwd,
+            createdAt: entry.item.createdAt,
+          }))
+          .sort((left, right) => right.createdAt.localeCompare(left.createdAt)),
+      },
+      ...(report === undefined ? {} : { report }),
+    });
+  } catch (error) {
+    return errorResponse(messageOf(error), 500);
+  }
+}
+
+export async function POST(req: Request) {
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return errorResponse("Invalid JSON body");
+  }
+  if (!isRecord(body)) return errorResponse("Expected a JSON object");
+  const action = body.action;
+  if (typeof action !== "string") return errorResponse("Missing action");
+  const dir = rsiDir();
+
+  try {
+    switch (action) {
+      case "update": {
+        if (typeof body.id !== "string" || body.id.length === 0) return errorResponse("Missing id");
+        if (!isRecord(body.patch)) return errorResponse("Missing patch");
+        const updated = await rsiUpdate(dir, body.id, body.patch);
+        if (updated === undefined) return errorResponse(`No experience ${body.id}`, 404);
+        return NextResponse.json({ experience: updated });
+      }
+      case "delete": {
+        if (typeof body.id !== "string" || body.id.length === 0) return errorResponse("Missing id");
+        const deleted = await rsiDelete(dir, body.id);
+        if (!deleted) return errorResponse(`No experience ${body.id}`, 404);
+        return NextResponse.json({ deleted: true });
+      }
+      case "archive": {
+        if (typeof body.id !== "string" || body.id.length === 0) return errorResponse("Missing id");
+        const archived = await rsiArchive(dir, body.id);
+        if (archived === undefined) return errorResponse(`No experience ${body.id}`, 404);
+        return NextResponse.json({ archived: archived.id });
+      }
+      case "consolidate": {
+        const settings = effectiveRsiSettings(dir);
+        const completion = await openRsiCompletion(settings.config.model);
+        const result = await rsiRunConsolidate(dir, {
+          config: settings.config,
+          ...(body.dryRun === true ? { dryRun: true } : {}),
+          ...(completion === undefined ? {} : { complete: completion.complete }),
+          runRetire: true,
+          runVerify: true,
+        });
+        return NextResponse.json(result);
+      }
+      case "retryPending": {
+        const settings = effectiveRsiSettings(dir);
+        const completion = await openRsiCompletion(settings.config.model);
+        const max = typeof body.max === "number" ? body.max : settings.maintenance.retryPendingMax;
+        const result = await retryPendingExperiences(dir, {
+          ...(completion === undefined ? {} : { complete: completion.complete }),
+          config: settings.config,
+          max,
+        });
+        const report = await writePendingReport(dir, result);
+        return NextResponse.json({ result, report });
+      }
+      case "improve": {
+        if (typeof body.cwd !== "string" || body.cwd.length === 0) return errorResponse("Missing cwd");
+        if (!(await isCwdAllowed(body.cwd))) return errorResponse("cwd is not an allowed project folder", 403);
+        const cwd = body.cwd;
+        const skill = typeof body.skill === "string" && body.skill.trim().length > 0 ? body.skill.trim() : undefined;
+        const runImprove = async () => {
+          const outcome = await runImproveForProject({
+            dir,
+            cwd,
+            ...(skill === undefined ? {} : { skill }),
+            proposalOnly: body.proposalOnly === true,
+            dryRun: body.dryRun === true,
+            force: body.force === true,
+            ...(typeof body.runs === "number" ? { runs: body.runs } : {}),
+            ...(typeof body.parentImprovementId === "string" && body.parentImprovementId.length > 0
+              ? { parentImprovementId: body.parentImprovementId }
+              : {}),
+          });
+          return {
+            ok: outcome.ok,
+            status: outcome.status,
+            message: outcome.message,
+            ...(outcome.improvementId === undefined ? {} : { improvementId: outcome.improvementId }),
+            ...(outcome.report === undefined ? {} : { report: improveSummary(outcome.report) }),
+          };
+        };
+        if (body.background === true) {
+          return NextResponse.json({ job: startRsiJob(cwd, runImprove) }, { status: 202 });
+        }
+        return NextResponse.json(await runImprove());
+      }
+      case "rollback": {
+        if (typeof body.cwd !== "string" || body.cwd.length === 0) return errorResponse("Missing cwd");
+        if (!(await isCwdAllowed(body.cwd))) return errorResponse("cwd is not an allowed project folder", 403);
+        const cwd = body.cwd;
+        let explicitId: string | undefined;
+        if (typeof body.id === "string" && body.id.length > 0) {
+          try {
+            explicitId = validateImprovementId(body.id);
+          } catch {
+            return errorResponse("invalid improvement id");
+          }
+        }
+        let candidateId: string | undefined;
+        let candidateKind: AppliedShape["kind"] | undefined;
+        let candidatePaths: string[] = [];
+        if (explicitId === undefined) {
+          const latest = await latestApplied(dir, body.cwd);
+          candidateId = latest?.id;
+          candidateKind = latest?.kind;
+        } else {
+          candidateId = explicitId;
+          const shape = await appliedShape(dir, explicitId);
+          candidateKind = shape?.kind;
+          candidatePaths = shape?.paths ?? [];
+        }
+        if (candidateId === undefined) return errorResponse("no applied improvement to roll back");
+        if (candidateKind === undefined) {
+          return errorResponse(`no applied record or already rolled back: ${candidateId}`, 400);
+        }
+        if (candidateKind === "harness") {
+          if (candidatePaths.length > 0 && !candidatePaths.every((path) => pathInside(cwd, path))) {
+            return errorResponse("this promotion belongs to another project folder", 409);
+          }
+          const result = await rollbackHarnessRun({
+            rsiDir: dir,
+            improvementId: candidateId,
+            cwd: body.cwd,
+            harness: effectiveRsiSettings(dir).harness,
+          });
+          // A missing backup or an unwritable component is a conflict, not a
+          // server crash: surface the reason to the panel.
+          if (!result.ok) return errorResponse(result.reason, 409);
+          return NextResponse.json({ ok: true, id: candidateId, kind: "harness", reason: result.reason });
+        }
+        const result = await rollbackImprovement({
+          rsiDir: dir,
+          skillRoot: join(body.cwd, ".pi", "skills"),
+          id: candidateId,
+          now: new Date(),
+        });
+        return NextResponse.json({
+          ok: true,
+          id: result.record.id,
+          kind: "legacy",
+          skillPath: result.skillPath,
+          restoredHash: result.restoredHash,
+          rolledBackAt: result.record.rolledBackAt,
+        });
+      }
+      default:
+        return errorResponse(`Unknown action: ${action}`);
+    }
+  } catch (error) {
+    return errorResponse(messageOf(error), 500);
+  }
+}

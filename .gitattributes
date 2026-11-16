@@ -1,2 +1,7 @@
 # Keep generated JavaScript byte counts consistent with its checked-in manifest.
 public/preview-runtime/*.js text eol=lf
+
+# These directories are copied verbatim to <agentDir>/.git at runtime, so a
+# CRLF conversion on checkout would hand git reflog/config/packed-refs files
+# that no longer match what was staged. Keep every byte as committed.
+bundled/packages/*/git-metadata/** -text

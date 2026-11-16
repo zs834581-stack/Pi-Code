@@ -44,10 +44,13 @@
     "start:lan": "node scripts/lan-server.mjs start",
     "desktop:dev": "node scripts/desktop-dev.mjs --config src-tauri/tauri.dev.conf.json",
     "desktop:prepare": "node scripts/prepare-desktop.mjs",
-    "desktop:build": "npm run desktop:prepare && tauri build",
+    "desktop:build": "npm run desktop:prepare && node scripts/set-tauri-version.mjs && tauri build",
     "release:manifest": "node scripts/write-component-versions.mjs",
     "release:verify": "node scripts/verify-release-components.mjs",
     "drift": "node scripts/measure-fork-drift.mjs",
+    "rsi:smoke": "node scripts/rsi-improve-smoke.mjs",
+    "rsi:sync": "node scripts/sync-pi-rsi.mjs",
+    "rsi:sync:check": "node scripts/sync-pi-rsi.mjs --check",
     "preview-runtime": "node scripts/build-preview-runtime.mjs",
     "desktop:check-payload": "node scripts/check-packaged-payload.mjs",
     "desktop:verify": "node scripts/verify-packaged-codemode.mjs && node scripts/verify-packaged-terminal.mjs",
@@ -56,12 +59,14 @@
     "relay:shell": "node scripts/build-relay-shell.mjs",
     "pretest": "npm run check:deps",
     "test": "node --experimental-strip-types --test --test-concurrency=4 \"app/**/*.test.mjs\" \"lib/**/*.test.mjs\" \"scripts/**/*.test.mjs\" \"components/**/*.test.mjs\" \"hooks/**/*.test.mjs\" \"relay/**/*.test.mjs\" \"relay-shell/**/*.test.mjs\" \"public/**/*.test.mjs\"",
-    "lint": "eslint . && npm run check:branding",
+    "lint": "eslint . && npm run check:branding && npm run rsi:sync:check && npm run lint:rsi",
     "check:branding": "node --test lib/branding.test.mjs",
     "release": "npm version patch --no-git-tag-version && npm run build && npm publish --access public",
     "postinstall": "node bin/prepare-terminal.js",
     "test:terminal": "node e2e/terminal.mjs",
-    "test:e2e": "node e2e/conversation-navigator.mjs && node e2e/chat-prompt-anchor.mjs && node e2e/composer-outbox.mjs && node e2e/option-controls.mjs && node e2e/appearance.mjs && node e2e/settings-controls.mjs && node e2e/fonts.mjs && node e2e/terminal-theme.mjs && node e2e/terminal-settings.mjs && node e2e/session-delete.mjs && node e2e/sidebar-menu-placement.mjs && node e2e/streaming-markdown.mjs && node e2e/title-feedback.mjs && node e2e/run.mjs"
+    "test:e2e": "node e2e/conversation-navigator.mjs && node e2e/chat-prompt-anchor.mjs && node e2e/composer-outbox.mjs && node e2e/option-controls.mjs && node e2e/appearance.mjs && node e2e/settings-controls.mjs && node e2e/fonts.mjs && node e2e/terminal-theme.mjs && node e2e/terminal-settings.mjs && node e2e/session-delete.mjs && node e2e/sidebar-menu-placement.mjs && node e2e/streaming-markdown.mjs && node e2e/title-feedback.mjs && node e2e/run.mjs && node e2e/rsi.mjs",
+    "test:e2e:rsi": "node e2e/rsi.mjs",
+    "lint:rsi": "biome check --error-on-warnings lib/pi-rsi"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.5.2",
@@ -88,7 +93,7 @@
     "next": "16.4.4",
     "node-pty": "1.2.0-beta.15",
     "proper-lockfile": "4.1.2",
-    "qrcode-generator": "2.0.4",
+    "qrcode-generator": "^2.0.4",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "semver": "7.8.5",
@@ -97,6 +102,7 @@
     "web-push": "^3.6.7"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.3",
     "@lobehub/streamdown": "1.4.1",
     "@tailwindcss/browser": "4.2.2",
     "@tailwindcss/postcss": "^4.2.2",
