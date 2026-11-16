@@ -1,0 +1,285 @@
+name: Publish signed desktop release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pi-agent-desktop-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - runner: macos-26
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin
+            apple_signing_identity: "-"
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            args: --target x86_64-unknown-linux-gnu --bundles deb
+            apple_signing_identity: ""
+          # Restored after the file-tracer fix in eacaca3/7f2a1c0: a literal
+          # homedir() reaching an fs call made @vercel/nft glob the whole
+          # Windows profile at build time, which failed on its junction loops.
+          # Verified through desktop:prepare by windows-build-debug.yml before
+          # re-enabling; Tauri bundling and signing are first exercised here.
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: --target x86_64-pc-windows-msvc --bundles nsis
+            apple_signing_identity: ""
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Check out pi-agent-desktop
+        uses: actions/checkout@v7
+
+      - name: Require updater signing secrets
+        shell: bash
+        env:
+          UPDATER_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
+        run: |
+          test -n "$UPDATER_PRIVATE_KEY"
+          test -n "$UPDATER_PUBLIC_KEY"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Configure updater public key
+        env:
+          TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
+        run: node scripts/configure-updater-public-key.mjs
+
+      # The window controls are drawn by the AppKit the binary links, not the
+      # one it runs on: an SDK 15 build shows the legacy traffic lights even on
+      # macOS 26+, and with different button geometry (0.7.1 shipped from a
+      # macOS 15 runner that way). Fail here instead of shipping that again.
+      - name: Require the macOS 26 SDK
+        if: runner.os == 'macOS'
+        run: |
+          sdk="$(xcrun --sdk macosx --show-sdk-version)"
+          echo "macOS SDK $sdk"
+          test "${sdk%%.*}" -ge 26
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libayatana-appindicator3-dev \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            librsvg2-dev
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify bundled component releases
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          npm run release:manifest
+          npm run release:verify
+
+      - name: Prepare packaged Next.js server
+        env:
+          # A release checkout has no `.pi/` (gitignored), so the payload
+          # assertion would pass without being exercised. Plant a fake
+          # `.pi/mcp.json` with a canary token and fail the release if it
+          # reaches the payload, on every platform.
+          PAYLOAD_CANARY: "1"
+        run: npm run desktop:prepare
+
+      - name: Test desktop shell
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        run: cargo test --release --manifest-path src-tauri/Cargo.toml --lib --target ${{ matrix.target }}
+
+      - name: Build, sign, and upload updater artifacts
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PI_AGENT_DESKTOP_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ matrix.apple_signing_identity }}
+        with:
+          tagName: v__VERSION__
+          releaseName: pi-agent-desktop v__VERSION__
+          releaseBody: |
+            ## Pi Agent Desktop 0.8.5
+
+            ### New
+
+            - **Settings sidebar.** On every desktop platform the Settings sections are now a list on the left, with the page beside it; narrower windows show an icon rail, and phones keep the drill-down. The list takes one Tab stop and moves with the arrow keys.
+            - **Folded subagents.** Subagent runs start folded under their session, behind an "Expand N subagents" toggle; your fold choices are remembered. Forks are now rows of their own beside their source, marked with a fork icon whose tooltip names the source, so they get pin, archive and Fork like any session.
+
+            ### Improved
+
+            - Hovering a project in the sidebar shows its full path in a bar beside the row, instead of the system tooltip.
+            - With many projects, the project menu above the composer no longer runs off the top of the window; it scrolls.
+
+            ### Fixed
+
+            - "Import models…" for a custom provider no longer returns a silently cut-off list: when the provider has more than 20 pages, or repeats a page, it now reports an error.
+            - The installer no longer risks carrying the build machine's `.pi/` project settings; packaging now stops if they, or anything that looks like a credential, end up in the payload.
+
+            Bundled components: pi 1.5.2, pi-web 0.15.0.
+
+            ---
+
+            ## Pi Agent Desktop 0.8.5
+
+            ### 新增
+
+            - **设置左侧导航。** 各桌面平台的设置页统一改为左侧分区列表、右侧内容；窗口较窄时显示为图标栏，手机仍是逐级进入。分区列表只占一个 Tab 位置，可用方向键切换。
+            - **子智能体折叠。** 子智能体默认折叠在所属会话下，点“展开 N 个子智能体”即可展开，折叠状态会被记住。分叉对话不再嵌在源会话下面，而是作为独立的一行，带分叉图标，悬停可看到“分叉自「…」”，也能像普通会话一样置顶、存档和分叉。
+
+            ### 改进
+
+            - 在侧栏中悬停项目时，会在该行旁边显示完整路径，取代系统自带的提示框。
+            - 项目很多时，输入框上方的项目菜单不再超出窗口顶部，改为可滚动。
+
+            ### 修复
+
+            - 自定义 Provider 的“导入模型…”不会再悄悄返回不完整的列表：Provider 超过 20 页或重复返回同一页时，会直接报错。
+            - 安装包不会再意外带上构建机器的 `.pi/` 项目配置；打包时一旦发现这类文件或疑似凭据，会直接中止。
+
+            内置组件版本：pi 1.5.2、pi-web 0.15.0。
+          releaseDraft: true
+          prerelease: false
+          uploadUpdaterJson: true
+          args: ${{ matrix.args }}
+
+  manifest:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out pi-agent-desktop
+        uses: actions/checkout@v7
+
+      - name: Upload component manifest to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(node -p "require('./src-tauri/pi-agent-desktop-package.json').version")"
+          gh release upload "v$version" src-tauri/resources/component-versions.json --clobber
+          # A prerelease is never served by the updater. Say so explicitly
+          # instead of relying on the value tauri-action used when it first
+          # created the draft (v0.7.3 ended up marked prerelease).
+          gh release edit "v$version" --draft=false --latest --prerelease=false
+
+  # A partially failed matrix leaves the release a draft and skips `manifest`,
+  # which is correct — but it was also completely silent. Four consecutive
+  # v0.1.3 builds failed on Windows without anyone noticing, and the release was
+  # published by hand with macOS artifacts only and no component manifest.
+  notify:
+    needs: [build, manifest]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # This repository currently has Issues disabled, so an issue-only alert
+      # silently fails and reports nothing — which is how four consecutive
+      # failed releases went unnoticed. The job summary always works; the issue
+      # is attempted on top and starts working by itself if Issues are enabled.
+      - name: Report the failed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Signed release build failed"
+            echo
+            echo "[Run log]($RUN_URL)"
+            echo
+            echo "The release for this version stays a **draft** and has no"
+            echo "\`component-versions.json\`: the manifest job only runs when every"
+            echo "platform in the build matrix succeeds."
+            echo
+            echo "**Do not publish it by hand.** A release missing a platform's installer"
+            echo "or its component manifest will not serve updates to that platform —"
+            echo "that is exactly how v0.1.3 shipped macOS-only."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          issues_enabled="$(gh api "repos/$GITHUB_REPOSITORY" --jq .has_issues 2>/dev/null || echo false)"
+          if [ "$issues_enabled" != "true" ]; then
+            echo "Issues are disabled for $GITHUB_REPOSITORY; reported in the job summary only."
+            echo "Enable Issues to also get a persistent, notifying alert." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" \
+            --state open --label release-failure --limit 1 --json number --jq '.[0].number // empty')"
+
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" \
+              --body "Release build failed again: $RUN_URL"
+          else
+            gh label create release-failure --repo "$GITHUB_REPOSITORY" \
+              --color B60205 --description "Signed desktop release build needs attention" 2>/dev/null || true
+            gh issue create --repo "$GITHUB_REPOSITORY" \
+              --title "Signed release build failed" \
+              --label release-failure \
+              --body "The signed desktop release build failed: $RUN_URL
+
+          The release for this version stays a DRAFT and has no component-versions.json,
+          because the manifest job only runs when every platform in the build matrix
+          succeeds. Do not publish it by hand — a release missing a platform's installer
+          or its component manifest will not serve updates to that platform.
+
+          This issue is reused for subsequent failures; close it once a release is green."
+          fi
+
+  # Keeps Casks/pi-agent.rb (the Homebrew tap: `brew tap abcwyc/pi-agent-desktop
+  # https://github.com/abcwyc/pi-agent-desktop`) on the release that was just
+  # published. Runs only after `manifest` has published it, so a draft or partly
+  # failed release never reaches Homebrew users. Placed after `notify` because
+  # release-workflows.test.mjs slices the manifest job up to `notify:`.
+  homebrew:
+    needs: manifest
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out pi-agent-desktop
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Point the cask at the published DMG
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./src-tauri/pi-agent-desktop-package.json').version")"
+          digest="$(gh release view "v$version" --json assets \
+            --jq '.assets[] | select(.name | endswith("_aarch64.dmg")) | .digest')"
+          if [ -z "$digest" ]; then
+            echo "No aarch64 DMG digest on release v$version" >&2
+            exit 1
+          fi
+          node scripts/update-homebrew-cask.mjs "$version" "$digest"
+          if git diff --quiet -- Casks; then
+            echo "Cask already at $version"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/pi-agent.rb
+          git commit -m "chore(homebrew): update cask to $version"
+          git push origin HEAD:main
