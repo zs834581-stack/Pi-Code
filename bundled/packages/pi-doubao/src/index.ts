@@ -181,6 +181,51 @@ export default async function doubaoExtension(
       console.log("[doubao.reload] 浏览器实例已重置，下次对话重新登录浏览器");
     },
   });
+
+  pi.registerCommand("doubao.verify-done", {
+    description: "解除风控冷却（人工处理后运行）",
+    handler: async (_args, ctx) => {
+      try {
+        const { clearRiskState, loadRiskState, cooldownRemainingMs } = await import("./cookie.js");
+        const before = loadRiskState();
+        const beforeCool = cooldownRemainingMs();
+        clearRiskState();
+        ctx.ui.notify?.(
+          `已清除风控冷却。\n清除前：冷却 ${Math.ceil(beforeCool / 60000)} 分钟 · 累计 ${before.hits} 次\n清除后：正常\n建议：/doubao.chat 验证一下`,
+          "info"
+        );
+      } catch (e) {
+        ctx.ui.notify?.(`清除失败：${(e as Error).message.slice(0, 200)}`, "error");
+      }
+    },
+  });
+
+  pi.registerCommand("doubao.reset", {
+    description: "清除全部本地状态（登录态/风控/会话），干净重来",
+    handler: async (_args, ctx) => {
+      try {
+        const fs = await import("node:fs");
+        const path = await import("node:path");
+        const os = await import("node:os");
+        const base = process.env["LOCALAPPDATA"] ?? path.join(os.homedir(), "AppData", "Local");
+        const dir = path.join(base, "pi-provider-doubao");
+        const files = ["credential.json", "risk-state.json"];
+        const removed: string[] = [];
+        for (const f of files) {
+          try { fs.unlinkSync(path.join(dir, f)); removed.push(f); } catch {}
+        }
+        await closeBrowser();
+        ctx.ui.notify?.(
+          removed.length
+            ? `已清除 ${removed.length} 个文件：${removed.join(", ")}\n浏览器实例已关闭。\n请运行 /doubao.login 重新登录。`
+            : "本地状态本就干净。浏览器实例已关闭。",
+          "info"
+        );
+      } catch (e) {
+        ctx.ui.notify?.(`清除失败：${(e as Error).message.slice(0, 200)}`, "error");
+      }
+    },
+  });
 }
 
 export { doubaoModel, loadCredential, saveCredential, credUsable };

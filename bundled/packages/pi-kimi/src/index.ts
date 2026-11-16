@@ -106,14 +106,14 @@ export default async function (pi: ExtensionAPI, _context?: ExtensionContext) {
   // Command surface
   // ------------------------------------------------------------------
   pi.registerCommand('kimi', {
-    description: 'Kimi 状态：登录态 / kimi-code key / 可用模型',
+    description: 'Kimi 状态（/kimi.status 的别名）',
     handler: async (_args, ctx) => {
       ctx.ui.notify(await describeKimi(), 'info')
     },
   })
 
   pi.registerCommand('kimi.status', {
-    description: 'Show Kimi sign-in + kimi-code apiKey + model availability',
+    description: 'Kimi 状态：登录态 / kimi-code key / 可用模型',
     handler: async (_args, ctx) => {
       ctx.ui.notify(await describeKimi(), 'info')
     },
@@ -148,6 +148,32 @@ export default async function (pi: ExtensionAPI, _context?: ExtensionContext) {
         `已刷新 Kimi 凭据：apiKey ${safeCodeStatus().available ? '可用' : '缺失'}，模型 ${buildKimiModels(safeUpstream().baseUrl).length} 个`,
         'info',
       )
+    },
+  })
+
+  pi.registerCommand('kimi.reset', {
+    description: '清除本地状态（credential/risk），干净重来',
+    handler: async (_args, ctx) => {
+      try {
+        const fs = await import('node:fs')
+        const path = await import('node:path')
+        const os = await import('node:os')
+        const base = process.env['LOCALAPPDATA'] ?? path.join(os.homedir(), 'AppData', 'Local')
+        const dir = path.join(base, 'pi-provider-kimi')
+        const files = ['credential.json', 'risk-state.json']
+        const removed: string[] = []
+        for (const f of files) {
+          try { fs.unlinkSync(path.join(dir, f)); removed.push(f) } catch {}
+        }
+        ctx.ui.notify(
+          removed.length
+            ? `已清除 ${removed.length} 个文件：${removed.join(', ')}\n请运行 /kimi.login 重新登录。`
+            : '本地状态本就干净。',
+          'info',
+        )
+      } catch (e) {
+        ctx.ui.notify(`清除失败：${(e as Error).message.slice(0, 200)}`, 'error')
+      }
     },
   })
 }

@@ -111,4 +111,68 @@ export default async function qwenExtension(pi, _context) {
             }
         },
     });
+    pi.registerCommand("qwen.login", {
+        description: "重新登录千问（打开浏览器登录并保存到 profile）",
+        handler: async (_args, ctx) => {
+            try {
+                ctx.ui.notify("正在打开浏览器，请登录千问…", "info");
+                const { execFile } = await import("node:child_process");
+                const { promisify } = await import("node:util");
+                const { fileURLToPath } = await import("node:url");
+                const path = await import("node:path");
+                const exec = promisify(execFile);
+                const dir = path.dirname(fileURLToPath(import.meta.url));
+                const root = path.resolve(dir, "..");
+                await exec(process.execPath, [path.join(root, "login.mjs")], {
+                    cwd: root, timeout: 300000, maxBuffer: 10 * 1024 * 1024,
+                });
+                ctx.ui.notify("登录完成。建议单次验证：/qwen.chat 你好", "info");
+            }
+            catch (e) {
+                ctx.ui.notify(`登录失败：${e.message.slice(0, 300)}`, "error");
+            }
+        },
+    });
+    pi.registerCommand("qwen.verify-done", {
+        description: "解除风控冷却（人工处理后运行）",
+        handler: async (_args, ctx) => {
+            try {
+                const { clearRiskState, loadRiskState, cooldownRemainingMs } = await import("./risk.js");
+                const before = loadRiskState();
+                const beforeCool = cooldownRemainingMs();
+                clearRiskState();
+                ctx.ui.notify(`已清除风控冷却。\n清除前：冷却 ${Math.ceil(beforeCool / 60000)} 分钟 · 累计 ${before.hits} 次\n清除后：正常\n建议：/qwen.chat 你好`, "info");
+            }
+            catch (e) {
+                ctx.ui.notify(`清除失败：${e.message.slice(0, 200)}`, "error");
+            }
+        },
+    });
+    pi.registerCommand("qwen.reset", {
+        description: "清除全部本地状态（登录态/风控/会话），干净重来",
+        handler: async (_args, ctx) => {
+            try {
+                const fs = await import("node:fs");
+                const path = await import("node:path");
+                const os = await import("node:os");
+                const base = process.env["LOCALAPPDATA"] ?? path.join(os.homedir(), "AppData", "Local");
+                const dir = path.join(base, "pi-provider-qwen");
+                const files = ["credential.json", "risk-state.json", "session-map.json"];
+                const removed = [];
+                for (const f of files) {
+                    try {
+                        fs.unlinkSync(path.join(dir, f));
+                        removed.push(f);
+                    }
+                    catch { }
+                }
+                ctx.ui.notify(removed.length
+                    ? `已清除 ${removed.length} 个文件：${removed.join(", ")}\n请运行 /qwen.login 重新登录。`
+                    : "本地状态本就干净。", "info");
+            }
+            catch (e) {
+                ctx.ui.notify(`清除失败：${e.message.slice(0, 200)}`, "error");
+            }
+        },
+    });
 }

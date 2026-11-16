@@ -56,3 +56,5 @@ export declare function cachedSessionId(): string;
 export declare function isBusy(): boolean;
 export declare function acquireLock(): boolean;
 export declare function releaseLock(): void;
+/** 清除风控冷却与验证态（人工处理后运行） */
+export declare function clearRiskState(): void;

@@ -566,8 +566,9 @@ function createKimiStream(resolve) {
         };
         const { openAICompletionsApi } = await import("@earendil-works/pi-ai/compat");
         const api = openAICompletionsApi();
+        const kimiModel = { ...model, baseUrl: upstream.baseUrl, compat: { supportsDeveloperRole: false } };
         await THROTTLE.run(async () => {
-          const inner = api.streamSimple({ ...model, baseUrl: upstream.baseUrl }, context, innerOptions);
+          const inner = api.streamSimple(kimiModel, context, innerOptions);
           for await (const event of inner) {
             if (event.type === "error" && event.reason !== "aborted") {
               const raw = event.error?.errorMessage ?? "";
@@ -624,30 +625,73 @@ async function index_default(pi, _context) {
     const upstream = safeUpstream();
     const base = upstream.baseUrl;
     const models = buildKimiModels(base);
-    const hasKey = safeCodeStatus().available === true || (process.env["KIMI_CODE_API_KEY"] ?? "").trim() !== "";
     const config = {
       name: PROVIDER_NAME,
       baseUrl: base,
       api: "openai-completions",
       models,
-      // pi publishes a provider's models to /model only when it believes the
-      // provider has credentials. We manage the key ourselves (the desktop
-      // app's daimon config), so pass a placeholder when one is available;
-      // the real `sk-kimi` key is set on the wire by the stream's headers.
-      ...hasKey ? { apiKey: "kimi-extension-managed" } : {},
+      // ALWAYS publish the placeholder so pi's /model selector lists every
+      // kimi model unconditionally. pi gates a provider's models on
+      // `hasAuth(provider) OR apiKey !== undefined`; if we only set apiKey
+      // when a daimon key is present, a transiently-missing key would make the
+      // models vanish from the selector ("Model not found" on switch). The
+      // real `sk-kimi` key never comes from this placeholder — the stream
+      // overlays the live daimon key + headers per request.
+      apiKey: "kimi-extension-managed",
+      // OAuth login entry — makes the kimi provider render a login card in
+      // the model panel (like workbuddy) and supports /login kimi.
+      oauth: {
+        name: PROVIDER_NAME,
+        async login(callbacks) {
+          const acct = kimiStatus();
+          if (!acct.signedIn) {
+            callbacks.onAuth?.({
+              url: "kimi://login",
+              instructions: `Kimi \u684C\u9762\u7AEF\u672A\u767B\u5F55\uFF1A\u8BF7\u5148\u5728 Kimi \u684C\u9762\u7AEF\u767B\u5F55\u4E00\u6B21\uFF08\u751F\u6210 kimiCode.apiKey\uFF09\uFF0C\u518D\u70B9\u201C\u91CD\u8BD5\u201D\u3002\uFF08${acct.reason ?? ""}\uFF09`
+            });
+            throw new Error(acct.reason ?? "Kimi \u684C\u9762\u7AEF\u672A\u767B\u5F55\uFF0C\u65E0\u6CD5\u63D0\u53D6\u51ED\u636E");
+          }
+          callbacks.onProgress?.("\u8BFB\u53D6\u672C\u673A Kimi \u684C\u9762\u7AEF\u51ED\u636E\u2026");
+          const cred = readKimiDesktopCredential();
+          return {
+            access: cred.accessToken.value,
+            refresh: cred.refreshToken?.value ?? cred.accessToken.value,
+            expires: Date.now() + 30 * 24 * 3600 * 1e3,
+            // 30 days
+            domain: cred.region || "cn",
+            uid: cred.userId || ""
+          };
+        },
+        async refreshToken(credentials) {
+          try {
+            const cred = readKimiDesktopCredential();
+            return {
+              access: cred.accessToken.value,
+              refresh: cred.refreshToken?.value ?? cred.accessToken.value,
+              expires: Date.now() + 30 * 24 * 3600 * 1e3,
+              // 30 days
+              domain: cred.region || "cn",
+              uid: cred.userId || ""
+            };
+          } catch {
+            return { ...credentials, expires: Date.now() + 30 * 24 * 3600 * 1e3 };
+          }
+        },
+        getApiKey: (credentials) => credentials.access
+      },
       streamSimple: streamFor
     };
     pi.registerProvider(PROVIDER_ID, config);
   };
   registerKimi();
   pi.registerCommand("kimi", {
-    description: "Kimi \u72B6\u6001\uFF1A\u767B\u5F55\u6001 / kimi-code key / \u53EF\u7528\u6A21\u578B",
+    description: "Kimi \u72B6\u6001\uFF08/kimi.status \u7684\u522B\u540D\uFF09",
     handler: async (_args, ctx) => {
       ctx.ui.notify(await describeKimi(), "info");
     }
   });
   pi.registerCommand("kimi.status", {
-    description: "Show Kimi sign-in + kimi-code apiKey + model availability",
+    description: "Kimi \u72B6\u6001\uFF1A\u767B\u5F55\u6001 / kimi-code key / \u53EF\u7528\u6A21\u578B",
     handler: async (_args, ctx) => {
       ctx.ui.notify(await describeKimi(), "info");
     }
@@ -658,6 +702,18 @@ async function index_default(pi, _context) {
       ctx.ui.notify(await describeCatalog(), "info");
     }
   });
+  pi.registerCommand("kimi.login", {
+    description: "Re-read the desktop Kimi credential & refresh the provider (login entry)",
+    handler: async (_args, ctx) => {
+      const acct = kimiStatus();
+      if (!acct.signedIn) {
+        ctx.ui.notify(`Kimi \u684C\u9762\u7AEF\u672A\u767B\u5F55\uFF08${acct.reason ?? "\u65E0\u6CD5\u8BFB\u53D6\u51ED\u636E"}\uFF09\u3002\u8BF7\u5148\u5728 Kimi \u684C\u9762\u7AEF\u767B\u5F55\u4E00\u6B21\uFF08\u751F\u6210 kimiCode.apiKey\uFF09\uFF0C\u518D\u8FD0\u884C /kimi.login`, "error");
+        return;
+      }
+      registerKimi();
+      ctx.ui.notify(`\u5DF2\u91CD\u65B0\u8BFB\u53D6 Kimi \u51ED\u636E\uFF1A${acct.label ?? "Kimi"}\uFF08${acct.userId}\uFF09\uFF0C\u6A21\u578B ${buildKimiModels(safeUpstream().baseUrl).length} \u4E2A\u5DF2\u53D1\u5E03`, "info");
+    }
+  });
   pi.registerCommand("kimi.refresh", {
     description: "Re-read the desktop daimon config (apiKey/base URL) and model cache",
     handler: async (_args, ctx) => {
@@ -666,6 +722,34 @@ async function index_default(pi, _context) {
         `\u5DF2\u5237\u65B0 Kimi \u51ED\u636E\uFF1AapiKey ${safeCodeStatus().available ? "\u53EF\u7528" : "\u7F3A\u5931"}\uFF0C\u6A21\u578B ${buildKimiModels(safeUpstream().baseUrl).length} \u4E2A`,
         "info"
       );
+    }
+  });
+  pi.registerCommand("kimi.reset", {
+    description: "\u6E05\u9664\u672C\u5730\u72B6\u6001\uFF08credential/risk\uFF09\uFF0C\u5E72\u51C0\u91CD\u6765",
+    handler: async (_args, ctx) => {
+      try {
+        const fs = await import("node:fs");
+        const path = await import("node:path");
+        const os = await import("node:os");
+        const base = process.env["LOCALAPPDATA"] ?? path.join(os.homedir(), "AppData", "Local");
+        const dir = path.join(base, "pi-provider-kimi");
+        const files = ["credential.json", "risk-state.json"];
+        const removed = [];
+        for (const f of files) {
+          try {
+            fs.unlinkSync(path.join(dir, f));
+            removed.push(f);
+          } catch {
+          }
+        }
+        ctx.ui.notify(
+          removed.length ? `\u5DF2\u6E05\u9664 ${removed.length} \u4E2A\u6587\u4EF6\uFF1A${removed.join(", ")}
+\u8BF7\u8FD0\u884C /kimi.login \u91CD\u65B0\u767B\u5F55\u3002` : "\u672C\u5730\u72B6\u6001\u672C\u5C31\u5E72\u51C0\u3002",
+          "info"
+        );
+      } catch (e) {
+        ctx.ui.notify(`\u6E05\u9664\u5931\u8D25\uFF1A${e.message.slice(0, 200)}`, "error");
+      }
     }
   });
 }

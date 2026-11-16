@@ -189,3 +189,17 @@ export function acquireLock() {
 export function releaseLock() {
     busy = false;
 }
+/** 清除风控冷却与验证态（人工处理后运行） */
+export function clearRiskState() {
+    const prev = loadRiskState();
+    saveRiskState({
+        cooldownUntil: 0,
+        hits: 0,
+        lastReqAt: prev.lastReqAt,
+        sessionId: prev.sessionId,
+        recoveryUsed: 3,
+        lastKind: undefined,
+        lastDetail: undefined,
+        updatedAt: new Date().toISOString(),
+    });
+}
