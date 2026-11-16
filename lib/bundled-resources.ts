@@ -3,11 +3,13 @@
  *
  * `bundled/skills/`, `bundled/packages/superpowers/`,
  * `bundled/packages/pi-workbuddy/`, `bundled/packages/pi-kimi/`,
- * `bundled/packages/pi-doubao/` and `bundled/packages/pi-qwen/` ship with the
- * source so a fresh install has the same 27 skills and all five
- * provider/plugin packages without cloning anything. pi-doubao and pi-qwen
- * additionally carry their playwright runtime because their extensions import
- * it at module load time. The SDK's
+ * `bundled/packages/pi-doubao/`, `bundled/packages/pi-qwen/` and
+ * `bundled/packages/pi-deepseek/` ship with the source so a fresh install has
+ * the same 27 skills and all six provider/plugin packages without cloning
+ * anything. pi-doubao and pi-qwen carry their playwright runtime because their
+ * extensions import it at module load time; pi-deepseek carries its
+ * `assets/pow.wasm` (required by its PoW solver) plus playwright for its
+ * browser-based login script. The SDK's
  * DefaultResourceLoader / DefaultPackageManager read them from `agentDir`, so
  * this module stages the bundled files there once, before any loader runs.
  *
@@ -86,6 +88,16 @@ export const BUNDLED_PACKAGES: readonly BundledPackageSpec[] = [
 		dir: "pi-qwen",
 		cache: join("git", "github.com", "zs834581-stack", "pi-Qwen"),
 		replaces: ["pi-provider-qwen", "pi-Qwen"],
+	},
+	{
+		// pi-DeepSeek uses a pure-HTTP channel: its PoW challenge is solved
+		// locally via assets/pow.wasm, so that file must ship with the bundle.
+		// login.mjs (browser-based first-time login) imports playwright, which
+		// is carried under node_modules/ alongside the extension source.
+		source: "https://github.com/zs834581-stack/pi-deepseek",
+		dir: "pi-deepseek",
+		cache: join("git", "github.com", "zs834581-stack", "pi-deepseek"),
+		replaces: ["pi-provider-deepseek", "pi-DeepSeek", "pi-deepseek"],
 	},
 ];
 const GIT_METADATA_DIR = "git-metadata";

@@ -5,3 +5,7 @@ public/preview-runtime/*.js text eol=lf
 # CRLF conversion on checkout would hand git reflog/config/packed-refs files
 # that no longer match what was staged. Keep every byte as committed.
 bundled/packages/*/git-metadata/** -text
+
+# pi-DeepSeek solves its PoW challenge with a WASM module that is copied
+# verbatim to <agentDir>; any newline conversion would corrupt the binary.
+bundled/packages/*/assets/*.wasm -text
