@@ -1,4 +1,5 @@
 import type { ConcreteToolPreset } from "../tool-presets";
+import type { MaintenanceWindow } from "./window";
 
 /** Shortest allowed gap between two runs of one cron task (LLM cost guard). */
 export const MIN_INTERVAL_MINUTES = 5;
@@ -18,6 +19,32 @@ export const MAX_NAME_LENGTH = 120;
 
 export type ScheduledThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
+/**
+ * What a scheduled run does instead of sending a chat prompt.
+ *
+ * RSI work is not conversational: consolidation merges the experience store,
+ * extraction replays pending extras, and improvement runs the gated replay of
+ * a project skill. Running them on a timer is the whole point of the flywheel,
+ * so they are task intents rather than prompts the model has to route.
+ */
+export type ScheduledRsiIntent = "none" | "consolidate" | "extract" | "improve";
+
+export const SCHEDULED_RSI_INTENTS: readonly ScheduledRsiIntent[] = [
+  "none",
+  "consolidate",
+  "extract",
+  "improve",
+];
+
+export function isRsiIntent(value: unknown): value is ScheduledRsiIntent {
+  return typeof value === "string" && (SCHEDULED_RSI_INTENTS as readonly string[]).includes(value);
+}
+
+/** True when the task runs RSI work instead of a chat prompt. */
+export function hasRsiIntent(task: Pick<ScheduledTask, "rsiIntent">): boolean {
+  return task.rsiIntent !== undefined && task.rsiIntent !== "none";
+}
+
 export type TaskSchedule =
   | { kind: "manual" }
   | { kind: "cron"; expr: string; timezone: string }
@@ -29,12 +56,22 @@ export interface ScheduledTask {
   description?: string;
   /** Sent as the first user message of every run. */
   prompt: string;
+  /** When set to anything but "none", the run performs RSI work and `prompt` is ignored. */
+  rsiIntent?: ScheduledRsiIntent;
+  /** Skill the `improve` intent targets; omitted means the project's sole skill with a managed block. */
+  rsiSkill?: string;
   cwd: string;
   schedule: TaskSchedule;
   model?: { provider: string; modelId: string };
   thinkingLevel?: ScheduledThinkingLevel;
   toolPreset: ConcreteToolPreset;
   maxDurationMin: number;
+  /**
+   * Only start runs between these wall-clock times. Slots that come due outside
+   * the window are dropped (and recorded as such) rather than delayed, because a
+   * catch-up at noon would defeat the point of the window.
+   */
+  window?: MaintenanceWindow;
   enabled: boolean;
   createdAt: string;
   updatedAt: string;
@@ -47,7 +84,9 @@ export interface ScheduledTask {
 
 export type RunTrigger = "schedule" | "catch-up" | "manual";
 export type RunStatus = "running" | "succeeded" | "failed" | "aborted" | "skipped";
-export type RunSkipReason = "app-asleep" | "overlap";
+export type RunSkipReason = "app-asleep" | "overlap" | "outside-window";
+/** Runtime list, so a test can prove every reason has a message in every locale. */
+export const RUN_SKIP_REASONS = ["app-asleep", "overlap", "outside-window"] as const satisfies readonly RunSkipReason[];
 /**
  * Why a run ended the way it did, for the errors this module produces itself.
  * The UI turns the code into the reader's language; `error` stays English as

@@ -18,6 +18,7 @@ import {
   MAX_CONCURRENT_RUNS,
   MAX_CONSECUTIVE_FAILURES,
   isNamedError,
+  type RunSkipReason,
   type RunTrigger,
   type ScheduledRun,
   type ScheduledTask,
@@ -167,7 +168,7 @@ export class Scheduler {
 
     if (decision.action === "drop") {
       if (!this.claimSlot(task, since, decision.scheduledFor)) return;
-      this.recordSkipped(task, decision.scheduledFor, "app-asleep", decision.skippedSlots);
+      this.recordSkipped(task, decision.scheduledFor, decision.reason, decision.skippedSlots);
       return;
     }
 
@@ -206,7 +207,7 @@ export class Scheduler {
     }), this.agentDir);
   }
 
-  private recordSkipped(task: ScheduledTask, slot: Date, reason: "app-asleep" | "overlap", skippedSlots: number): void {
+  private recordSkipped(task: ScheduledTask, slot: Date, reason: RunSkipReason, skippedSlots: number): void {
     const run: ScheduledRun = {
       runId: randomUUID(),
       taskId: task.id,

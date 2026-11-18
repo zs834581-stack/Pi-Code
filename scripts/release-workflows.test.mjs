@@ -349,4 +349,107 @@ test("the Intel backfill only adds to a published release", async () => {
   assert.doesNotMatch(workflow, /gh release edit/);
   assert.doesNotMatch(workflow, /tauri-action/);
   assert.match(workflow, /update-homebrew-cask\.mjs "\$VERSION" "\$arm_digest" "\$intel_digest"/);
+test("the desktop test build frees artifact storage before uploading installers", async () => {
+  // Artifact storage is a billing-account-wide allowance (500 MB on GitHub
+  // Free, shared with Packages and other repositories). Three installers per
+  // run, retained for 14 days, exhausted it; upload-artifact then failed with
+  // "Artifact storage quota has been hit". One prune job must run before any
+  // matrix leg uploads, otherwise a later leg can delete an earlier leg's file.
+  const workflow = await readText(
+    join(root, ".github", "workflows", "desktop-test-build.yml"),
+    "utf8",
+  );
+  const yamlModule = await import("js-yaml");
+  const yaml = yamlModule.load ? yamlModule : yamlModule.default;
+  const parsed = yaml.load(workflow);
+
+  assert.ok(parsed.jobs.prune, "a prune job must run before the build matrix");
+  assert.ok(
+    parsed.jobs.build.needs.includes("prune"),
+    "the build matrix must wait for pruning",
+  );
+  assert.equal(parsed.jobs.prune.permissions.actions, "write");
+  assert.match(workflow, /github\.paginate\(/);
+  assert.match(workflow, /deleteArtifact\(/);
+  assert.match(workflow, /startsWith\("pi-agent-"\)/);
+  // The default scope must clear every live artifact in this repository,
+  // including CI's e2e-failure diagnostics, not just the installers.
+  assert.equal(parsed.on.workflow_dispatch.inputs.prune_scope.default, "all");
+  assert.match(workflow, /scope === "all"\s*\?\s*live/);
+
+  // A job-level `if` cannot read the matrix context, so the platform list is
+  // computed in a separate job and fed in with fromJSON. This lets a single
+  // platform build skip the other runners entirely when storage is tight.
+  assert.ok(parsed.jobs["select-platforms"], "a platform selector job must exist");
+  assert.equal(parsed.on.workflow_dispatch.inputs.platforms.default, "all");
+  assert.deepEqual(parsed.on.workflow_dispatch.inputs.platforms.options, [
+    "all",
+    "windows",
+    "macos",
+    "linux",
+  ]);
+  assert.match(
+    String(parsed.jobs.build.strategy.matrix.include),
+    /fromJSON\(needs\.select-platforms\.outputs\.include\)/,
+  );
+
+  const upload = parsed.jobs.build.steps.find((step) => step.name === "Upload installer");
+  assert.ok(upload, "the installer upload step still exists");
+  assert.equal(upload.if, "inputs.upload_installers && inputs.distribution == 'artifact'");
+  assert.ok(
+    upload.with["retention-days"] <= 3,
+    `installer artifacts must be short-lived, got ${upload.with["retention-days"]} days`,
+  );
+  assert.doesNotMatch(workflow, /retention-days: 14/);
+  assert.ok(
+    parsed.jobs.build.steps.some((step) => step.name === "Explain publishing failures"),
+    "publishing failures must explain the account-wide allowance and the recovery steps",
+  );
+});
+
+test("test builds publish installers as prerelease Release assets by default", async () => {
+  // Even a single Windows installer failed to upload once the account-wide
+  // artifact quota was exhausted. Release assets do not count towards Actions
+  // artifact storage, so the default path must never touch upload-artifact.
+  const workflow = await readText(
+    join(root, ".github", "workflows", "desktop-test-build.yml"),
+    "utf8",
+  );
+  const yamlModule = await import("js-yaml");
+  const yaml = yamlModule.load ? yamlModule : yamlModule.default;
+  const parsed = yaml.load(workflow);
+  const inputs = parsed.on.workflow_dispatch.inputs;
+
+  assert.equal(inputs.distribution.default, "release");
+  assert.deepEqual(inputs.distribution.options, ["release", "artifact"]);
+
+  // The release is created once, before the matrix, so parallel legs never
+  // race; the selector job always runs so build can always depend on it.
+  const selector = parsed.jobs["select-platforms"];
+  assert.equal(selector.permissions.contents, "write");
+  const createStep = selector.steps.find(
+    (step) => step.name === "Ensure the rolling prerelease exists",
+  );
+  assert.ok(createStep, "a job must create the rolling prerelease before any upload");
+  assert.match(createStep.if, /distribution == 'release'/);
+  assert.match(workflow, /getReleaseByTag\(/);
+  assert.match(workflow, /createRelease\(/);
+  assert.match(workflow, /prerelease: true/);
+  assert.match(workflow, /const tag = "test-build"/);
+
+  // A prerelease keeps /releases/latest stable, so the in-app updater and the
+  // version card are unaffected. No updater artifacts are built.
+  assert.doesNotMatch(workflow, /make_latest:\s*true/);
+  assert.match(workflow, /createUpdaterArtifacts\\":false/);
+
+  assert.equal(parsed.jobs.build.permissions.contents, "write");
+  const publish = parsed.jobs.build.steps.find(
+    (step) => step.name === "Publish installer to the rolling prerelease",
+  );
+  assert.ok(publish, "the Release asset publishing step must exist");
+  assert.match(publish.if, /distribution == 'release'/);
+  assert.equal(publish.env.RELEASE_TAG, "test-build");
+  assert.ok(publish.env.GH_TOKEN, "the publish step needs the workflow token");
+  assert.match(publish.run, /gh release upload/);
+  assert.match(publish.run, /--clobber/);
 });

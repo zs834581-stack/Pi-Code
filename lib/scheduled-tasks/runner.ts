@@ -1,7 +1,9 @@
 import { getToolNamesForPreset } from "../tool-presets";
 import { isBlockingExtensionUiRequest } from "../browser-notifications";
 import type { ExtensionUiRequest } from "../types";
+import type { RsiRunResult } from "./rsi-runner";
 import type { MessageParams, RunErrorCode, RunStatus, RunTrigger, ScheduledTask } from "./types";
+import { hasRsiIntent } from "./types";
 
 /** Custom session entry that marks a session as the output of a scheduled run. */
 export const SCHEDULED_RUN_ENTRY_TYPE = "pi-web:scheduled-run";
@@ -30,6 +32,8 @@ export interface RunnerDeps {
   durationMs?: number;
   /** How long to wait for the run to wind down after an abort. */
   abortGraceMs?: number;
+  /** Substituted by tests so an RSI run never touches the real store. */
+  runRsi?: (task: ScheduledTask) => Promise<RsiRunResult>;
 }
 
 export interface RunOutcome {
@@ -56,6 +60,42 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+class RsiTimeout extends Error {}
+
+/**
+ * Runs the task's RSI intent instead of a chat prompt. No session is created:
+ * consolidation and extraction are pure store work, and an improvement run
+ * already writes its own report. The task's duration limit still applies, so a
+ * stuck replay cannot hold a slot forever.
+ */
+async function executeRsiRun(task: ScheduledTask, deps: RunnerDeps): Promise<RunOutcome> {
+  const durationMs = deps.durationMs ?? task.maxDurationMin * 60_000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    // Imported lazily so the model runtime never loads for ordinary chat runs.
+    const run = deps.runRsi ?? (await import("./rsi-runner")).runRsiTask;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new RsiTimeout("time limit")), durationMs);
+    });
+    const result = await Promise.race([run(task), timeout]);
+    if (!result.ok) return { status: "failed", error: result.summary, countsAsFailure: true };
+    return { status: "succeeded", countsAsFailure: false };
+  } catch (error) {
+    if (error instanceof RsiTimeout) {
+      return {
+        status: "aborted",
+        error: `Stopped after reaching the ${task.maxDurationMin} minute limit`,
+        errorCode: "time-limit",
+        errorParams: { minutes: task.maxDurationMin },
+        countsAsFailure: true,
+      };
+    }
+    return { status: "failed", error: errorText(error), countsAsFailure: true };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Run one task in a brand-new session and report how it ended.
  *
@@ -70,6 +110,8 @@ export async function executeRun(
   /** Called once for each extension dialog that blocks the run until someone answers it. */
   onAttention?: () => void,
 ): Promise<RunOutcome> {
+  if (hasRsiIntent(task)) return executeRsiRun(task, deps);
+
   const toolNames = getToolNamesForPreset(task.toolPreset) ?? [];
   let sessionId: string | undefined;
   let unsubscribe: (() => void) | undefined;
