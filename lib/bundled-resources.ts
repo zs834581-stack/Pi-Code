@@ -3,13 +3,15 @@
  *
  * `bundled/skills/`, `bundled/packages/superpowers/`,
  * `bundled/packages/pi-workbuddy/`, `bundled/packages/pi-kimi/`,
- * `bundled/packages/pi-doubao/`, `bundled/packages/pi-qwen/` and
- * `bundled/packages/pi-deepseek/` ship with the source so a fresh install has
- * the same 27 skills and all six provider/plugin packages without cloning
- * anything. pi-doubao and pi-qwen carry their playwright runtime because their
- * extensions import it at module load time; pi-deepseek carries its
- * `assets/pow.wasm` (required by its PoW solver) plus playwright for its
- * browser-based login script. The SDK's
+ * `bundled/packages/pi-doubao/`, `bundled/packages/pi-qwen/`,
+ * `bundled/packages/pi-deepseek/` and `bundled/packages/pi-web-access/` ship
+ * with the source so a fresh install has the same 29 skills and all seven
+ * provider/extension packages without cloning anything. pi-doubao and pi-qwen
+ * carry their playwright runtime because their extensions import it at module
+ * load time; pi-deepseek carries its `assets/pow.wasm` (required by its PoW
+ * solver) plus playwright for its browser-based login script; pi-web-access
+ * carries its five web-extraction deps and the librarian skill it registers.
+ * The SDK's
  * DefaultResourceLoader / DefaultPackageManager read them from `agentDir`, so
  * this module stages the bundled files there once, before any loader runs.
  *
@@ -98,6 +100,16 @@ export const BUNDLED_PACKAGES: readonly BundledPackageSpec[] = [
 		dir: "pi-deepseek",
 		cache: join("git", "github.com", "zs834581-stack", "pi-deepseek"),
 		replaces: ["pi-provider-deepseek", "pi-DeepSeek", "pi-deepseek"],
+	},
+	{
+		// pi-web-access is a web-research extension (web_search, code_search,
+		// fetch_content, /websearch) rather than a provider. It needs no API key
+		// thanks to Exa MCP, so its five extraction deps ship under
+		// node_modules/; the extension also registers its own librarian skill.
+		source: "https://github.com/panamini/pi-tooling",
+		dir: "pi-web-access",
+		cache: join("git", "github.com", "panamini", "pi-tooling"),
+		replaces: ["pi-web-access"],
 	},
 ];
 const GIT_METADATA_DIR = "git-metadata";
