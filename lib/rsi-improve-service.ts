@@ -13,6 +13,11 @@ import { configuredReplayBin } from "./rsi-replay-bin";
 import { createJudge } from "./pi-rsi/improve/judge";
 import { runImprovement } from "./pi-rsi/improve/run";
 import type { ImprovementReport } from "./pi-rsi/improve/types";
+import {
+	clampRecursiveDepth,
+	runRecursiveSteps,
+	selectBestAnonymously,
+} from "./rsi-recursion.ts";
 
 /**
  * The improve pipeline as both the HTTP route and the scheduler need it:
@@ -34,6 +39,8 @@ export interface ImproveRunOptions {
 	force?: boolean;
 	/** R11 — branch the proposal from a chosen parent improvement's candidate. */
 	parentImprovementId?: string;
+	/** ③ — recursive harness rounds (1 = unchanged single round); clamped to 5. */
+	recursionDepth?: number;
 }
 
 export interface ImproveRunResult {
@@ -146,27 +153,52 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	// single-skill pipeline, which is the only path that understands parent text.
 	const harness = resolveHarnessSettings(settings.harness);
 	if (harness.enabled && (options.parentImprovementId === undefined || options.parentImprovementId.length === 0)) {
-		const result = await runHarnessImprovement({
-			cwd: options.cwd,
-			rsiDir: options.dir,
-			config: {
-				...settings.improve,
-				...(options.runs === undefined ? {} : { runs: options.runs }),
-			},
-			harness: settings.harness,
-			model: settings.improve.model,
-			piBin: replayBin,
-			envSkill: options.skill,
-			proposalOnly: options.proposalOnly,
-			dryRun: options.dryRun,
-			force: options.force,
+		const depth = clampRecursiveDepth(options.recursionDepth);
+		// ③ — each step calls the SAME fully-gated single round. Because a promoted
+		// round writes the components and advances the ledger before returning, the
+		// next step automatically refines from the new baseline with a fresh round
+		// number — no gate/authority/sealed check is bypassed or duplicated here.
+		// `runRecursiveSteps` owns the stop-on-rejection policy; we keep the real
+		// report of each step in `reports` so the caller still gets rich output.
+		const reports: Awaited<ReturnType<typeof runHarnessImprovement>>[] = [];
+		await runRecursiveSteps(depth, async () => {
+			const result = await runHarnessImprovement({
+				cwd: options.cwd,
+				rsiDir: options.dir,
+				config: {
+					...settings.improve,
+					...(options.runs === undefined ? {} : { runs: options.runs }),
+				},
+				harness: settings.harness,
+				model: settings.improve.model,
+				piBin: replayBin,
+				envSkill: options.skill,
+				proposalOnly: options.proposalOnly,
+				dryRun: options.dryRun,
+				force: options.force,
+			});
+			reports.push(result);
+			return {
+				promoted: result.promoted,
+				status: result.status,
+				score: result.report?.score,
+				improvementId: result.improvementId,
+			};
 		});
+		const last = reports[reports.length - 1];
+		// ④ — anonymous choice: rank the promoted rounds by score alone (no source
+		// marker) to record which adoption is the strongest. Serial rounds are
+		// monotonic, so this confirms the last; it guards against a future parallel
+		// mode and documents the "selected, not proven optimal" semantics.
+		const anonymousIndex = last === undefined ? -1 : selectBestAnonymously(
+			reports.map((report) => ({ score: report.report?.score ?? 0 })),
+		);
 		return {
-			ok: result.ok,
-			status: result.status,
-			message: result.message,
-			improvementId: result.improvementId,
-			...(result.report === undefined ? {} : { harnessReport: result.report }),
+			ok: last?.promoted === true,
+			status: last?.status ?? "rejected",
+			message: `recursive harness run: ${reports.filter((report) => report.promoted).length}/${reports.length} step(s) promoted (anonymous best: ${anonymousIndex + 1})`,
+			improvementId: last?.improvementId,
+			...(last?.report === undefined ? {} : { harnessReport: last.report }),
 		};
 	}
 

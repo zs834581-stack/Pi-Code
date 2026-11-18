@@ -74,6 +74,13 @@ import {
 	type HarnessSettings,
 	type RsiHarnessConfig,
 } from "./rsi-harness-surface.ts";
+import {
+	adoptionTag,
+	behavioralContrast,
+	positiveEvidence,
+	scopedProposalInstruction,
+	type BehavioralContrast,
+} from "./rsi-recursion.ts";
 
 export interface HarnessImproveDeps {
 	runner: ReplayRunner;
@@ -90,6 +97,8 @@ export interface ProposeInput {
 	current: string;
 	negativeEvidence: string;
 	pruned: readonly string[];
+	/** ② confirmed directions from past rounds; optional so injected proposers are unaffected. */
+	positiveEvidence?: string;
 }
 
 export interface HarnessImproveOptions {
@@ -133,6 +142,10 @@ export interface HarnessImproveReport {
 	authority?: AuthorityDecision;
 	calls: number;
 	sealedScore?: number;
+	/** ② task-free per-case behavior contrast from this round. */
+	contrast?: BehavioralContrast;
+	/** ⑤ adoption semantics: a promoted harness is selected, not proven optimal. */
+	adoption?: string;
 }
 
 export interface HarnessImproveResult {
@@ -345,6 +358,7 @@ async function proposeBodies(options: {
 	baseline: Readonly<Record<string, string>>;
 	targets: readonly string[];
 	negative: string;
+	positive: string;
 	pruned: readonly string[];
 	deps: HarnessImproveDeps;
 }): Promise<{ bodies: Record<string, string>; hypothesis: string }> {
@@ -357,6 +371,7 @@ async function proposeBodies(options: {
 			current: options.baseline[spec.id] ?? "",
 			negativeEvidence: options.negative,
 			pruned: options.pruned,
+			positiveEvidence: options.positive,
 		};
 		let next: string;
 		if (options.deps.propose !== undefined) {
@@ -372,8 +387,11 @@ async function proposeBodies(options: {
 					"Current text:",
 					input.current.slice(0, 6000),
 					input.negativeEvidence.length > 0 ? `\nFalsified directions:\n${input.negativeEvidence}` : "",
+					input.positiveEvidence !== undefined && input.positiveEvidence.length > 0 ? `\n${input.positiveEvidence}` : "",
 					input.pruned.length > 0 ? `\nConsider removing low-yield content for: ${input.pruned.join(", ")}` : "",
-					"\nPropose one focused, attributable improvement. Do not include benchmark task wording or answers.",
+					// ① scoping: ask for two complementary lenses but commit one
+					// attributable edit. Prompt-only; the gate is untouched.
+					`\n${scopedProposalInstruction()}`,
 				].join("\n"),
 				maxTokens: 2000,
 				temperature: 0.2,
@@ -439,11 +457,18 @@ export async function runHarnessImprovement(
 	const round = nextRound(ledger);
 	const finish = async (result: Omit<HarnessImproveResult, "improvementId">, entry: Omit<LedgerEntry, "id" | "createdAt" | "round">): Promise<HarnessImproveResult> => {
 		try {
+			// ② / ⑤ decorate only genuinely measured rounds (a hypothesis exists
+			// and the report carries a contrast) so preflight/transport failures
+			// keep the exact legacy shape.
+			const measured = entry.hypothesis.trim().length > 0;
+			const contrast = result.report?.contrast;
 			await appendLedgerEntry(options.rsiDir, {
 				id,
 				createdAt: now().toISOString(),
 				round,
 				...entry,
+				...(measured && contrast !== undefined ? { contrast: contrast.note } : {}),
+				...(measured && entry.accepted ? { adoption: adoptionTag() } : {}),
 			});
 		} catch {
 			// ledger is bookkeeping; it must not turn a rejection into an error
@@ -495,7 +520,9 @@ export async function runHarnessImprovement(
 	const targetLimit = Math.max(1, Math.min(3, Math.ceil(settings.edits.base / 2)));
 	const targets = cold.slice(0, targetLimit);
 	const negative = negativeEvidence(ledger, settings.ledger.window);
-	const proposal = await proposeBodies({ specs, baseline, targets, negative, pruned, deps });
+	// ② positive mirror from past accepted rounds (task-free by construction).
+	const positive = positiveEvidence(ledger, settings.ledger.window);
+	const proposal = await proposeBodies({ specs, baseline, targets, negative, positive, pruned, deps });
 	const candidate = proposal.bodies;
 
 	let deduped: EvalTask[] = [];
@@ -645,6 +672,8 @@ export async function runHarnessImprovement(
 	for (const task of feedback) {
 		details[task.id] = { baseline: baselinePasses[task.id] ?? 0, candidate: candidatePasses[task.id] ?? 0 };
 	}
+	// ② capture the task-free behavioral contrast for this measured round.
+	const contrast: BehavioralContrast = behavioralContrast(details);
 	const timedOut = now().getTime() >= deadline;
 	const complete = calls < options.config.maxCalls && !timedOut;
 	const summary = summarize(details, feedback.length, runCount, complete);
@@ -735,6 +764,8 @@ export async function runHarnessImprovement(
 		evidence: verdict,
 		calls,
 		...(sealedScore === undefined ? {} : { sealedScore }),
+		contrast,
+		...(gate.promote ? { adoption: adoptionTag() } : {}),
 	};
 
 	// A run that hit its wall-clock budget measured only part of the set. That

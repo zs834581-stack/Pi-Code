@@ -31,6 +31,10 @@ export interface LedgerEntry {
 	deltaC: number;
 	accepted: boolean;
 	reason: string;
+	/** ② optional task-free behavioral contrast from a measured round. */
+	contrast?: string;
+	/** ⑤ optional adoption semantics tag on accepted rounds. */
+	adoption?: string;
 }
 
 /**
