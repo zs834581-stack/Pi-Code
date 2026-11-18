@@ -10,11 +10,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { homedir } from "node:os";
-function stateDir() {
-    const base = process.env["LOCALAPPDATA"] ?? path.join(homedir(), "AppData", "Local");
-    return path.join(base, "pi-provider-deepseek");
-}
+import { stateDir, writeJsonAtomic } from "./paths.js";
 export function sessionMapPath() {
     return path.join(stateDir(), "session-map.json");
 }
@@ -38,8 +34,7 @@ export function loadSessionMap() {
 }
 export function saveSessionMap(m) {
     try {
-        fs.mkdirSync(stateDir(), { recursive: true });
-        fs.writeFileSync(sessionMapPath(), JSON.stringify(m, null, 2), "utf8");
+        writeJsonAtomic(sessionMapPath(), m);
     }
     catch {
         /* ignore */

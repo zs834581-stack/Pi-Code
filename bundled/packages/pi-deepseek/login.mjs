@@ -3,7 +3,14 @@
  *
  * 登录态写入 profile；同时抓取聊天 API 与 PoW 机制，供实现参考。
  */
-import { chromium } from 'playwright';
+let chromium;
+try {
+  ({ chromium } = await import('playwright'));
+} catch {
+  console.error('✗ 缺少 playwright。请先运行：npm install playwright');
+  console.error('  （playwright 为可选依赖，仅登录脚本需要）');
+  process.exit(1);
+}
 import fs from 'node:fs';
 import path from 'node:path';
 

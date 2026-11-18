@@ -13,6 +13,8 @@
 import type { DeepSeekCredential } from "./credential.js";
 export interface DeepSeekReply {
     text: string;
+    /** 思考链内容（reasoner 模式，与正文分离） */
+    thinking?: string;
     sessionId: string;
     messageId?: number;
 }
@@ -41,6 +43,20 @@ export declare class DeepSeekApiError extends Error {
     constructor(code: number, msg: string, detail?: any);
 }
 /**
+ * PoW 求解到提交之间的“人类化”抖动（100-500ms）。
+ * 实测本地求解仅 45ms，求解完立即提交对长期使用是个行为特征。
+ * 账号禁言状态下无效，但解禁后的正常使用阶段有意义。
+ */
+export declare function powJitterMs(): number;
+/** 检查嵌套业务错误码（如 HTTP 200 + code0 + biz_code5=user is muted） */
+export declare function checkBizError(j: any): DeepSeekApiError | null;
+/**
+ * Bug3：对一段 SSE 文本里的每个 data: 行做业务错误检查。
+ * 主循环和“流结束后的尾行”都必须调用它，否则错误对象会被当成空回复。
+ * 同时兼容“裸 JSON”（尾行可能没有 data: 前缀）。
+ */
+export declare function throwIfBizErrorLines(chunk: string): void;
+/**
  * 解析 SSE 增量。
  *
  * DeepSeek 的 SSE 有三种 data 格式（实测）：
@@ -51,8 +67,14 @@ export declare class DeepSeekApiError extends Error {
  *   3. 纯增量：
  *      {"v":"是一种"}
  */
-export declare function parseSseChunk(payload: string): {
+/** 跨 chunk 的解析状态：记录最近一个 fragment 的类型（path → type） */
+export interface SseParseState {
+    /** 最近一个片段的类型（RESPONSE / THINK / ...）；undefined 视为正文（兼容 V3） */
+    currentFragmentType?: string;
+}
+export declare function parseSseChunk(payload: string, state?: SseParseState): {
     text: string;
+    thinking: string;
     messageId?: number;
     done?: boolean;
 };

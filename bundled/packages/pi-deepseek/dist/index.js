@@ -4,10 +4,19 @@
  * 纯 HTTP + PoW（不需要浏览器）。登录态从 Chrome profile 提取一次即可。
  */
 import { createDeepSeekStream } from "./stream.js";
+import { markLinked, unlinkFromPi, clearLinkMarker } from "./pi-auth.js";
+import { stateDir } from "./paths.js";
 import { loadCredential, credUsable, credentialPath, profileDir } from "./credential.js";
 import { cooldownRemainingMs, riskStatePath, quotaStatus, needsManualVerify, isBusy, } from "./risk.js";
 const PROVIDER_ID = "deepseek";
 const PROVIDER_NAME = "DeepSeek";
+/**
+ * 模型声明说明：
+ * - api 字段填 "openai-completions" 是 Pi provider 的注册约定——Pi 一旦发现
+ *   config.streamSimple 存在，就必定走我们的自定义流，不会拿 baseUrl/apiKey
+ *   去直接请求网页域名。api/baseUrl/apiKey 仅用于模型能力声明与登录卡片。
+ * - 这是 Kimi/豆包/Qwen/DeepSeek 四个插件统一的模式。
+ */
 function models() {
     return [
         {
@@ -44,7 +53,6 @@ export default async function deepseekExtension(pi, _context) {
         baseUrl: "https://chat.deepseek.com",
         api: "openai-completions",
         models: models(),
-        apiKey: "deepseek-extension-managed",
         oauth: {
             name: PROVIDER_NAME,
             async login(callbacks) {
@@ -57,6 +65,7 @@ export default async function deepseekExtension(pi, _context) {
                         "  3) node extract.mjs          （提取 token 到 credential.json）");
                 }
                 callbacks.onProgress?.("DeepSeek 凭据有效");
+                markLinked("deepseek", stateDir());
                 return {
                     access: c.token,
                     refresh: c.token,
@@ -77,7 +86,13 @@ export default async function deepseekExtension(pi, _context) {
                 }
                 return { ...credentials, expires: Date.now() + 30 * 24 * 3600 * 1000 };
             },
-            getApiKey: (credentials) => credentials.access,
+            getApiKey: (credentials) => {
+                // 插件自己的凭据才是真凭据；缺失时抛错，让 Pi 感知未登录
+                const live = loadCredential();
+                if (!credUsable(live))
+                    throw new Error("DeepSeek 未登录（凭据缺失或失效）");
+                return credentials.access;
+            },
         },
         streamSimple: createDeepSeekStream(),
     };
@@ -92,7 +107,7 @@ export default async function deepseekExtension(pi, _context) {
             const lines = [];
             lines.push("凭据: " + (credUsable(c) ? "✓ 可用" : "✗ 不可用"));
             if (c) {
-                lines.push("  token: " + c.token.slice(0, 12) + "… (" + c.token.length + " 字符)");
+                lines.push("  token: " + c.token.slice(0, 4) + "… (" + c.token.length + " 字符)");
                 lines.push("  deviceId: " + (c.deviceId || "(无)"));
                 lines.push("  来源: " + c.source + " / " + c.savedAt);
             }
@@ -193,9 +208,11 @@ export default async function deepseekExtension(pi, _context) {
             try {
                 const fs = await import("node:fs");
                 const path = await import("node:path");
-                const { homedir } = await import("node:os");
-                const base = process.env["LOCALAPPDATA"] ?? path.join(homedir(), "AppData", "Local");
-                const dir = path.join(base, "pi-provider-deepseek");
+                const { stateDir: sd } = await import("./paths.js");
+                const dir = sd();
+                // 同步断开 Pi 的 auth.json（与面板按钮效果一致）
+                unlinkFromPi("deepseek");
+                clearLinkMarker("deepseek", dir);
                 const files = [
                     "credential.json",
                     "risk-state.json",

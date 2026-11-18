@@ -7,15 +7,30 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "pi": {
-    "extensions": ["./src/index.ts"]
+    "extensions": [
+      "./src/index.ts"
+    ]
   },
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "node --test --test-concurrency=1 tests/*.test.mjs"
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "pretest": "tsc"
   },
-  "files": ["dist/", "assets/", "README.md", "LICENSE"],
-  "keywords": ["pi", "pi-package", "deepseek", "provider", "pow"],
+  "files": [
+    "dist/",
+    "assets/",
+    "README.md",
+    "LICENSE",
+    "*.mjs"
+  ],
+  "keywords": [
+    "pi",
+    "pi-package",
+    "deepseek",
+    "provider",
+    "pow"
+  ],
   "devDependencies": {
     "@earendil-works/pi-ai": "^1.5.2",
     "@earendil-works/pi-coding-agent": "^1.5.2",
@@ -25,5 +40,11 @@
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
     "@earendil-works/pi-coding-agent": "*"
+  },
+  "optionalDependencies": {
+    "playwright": "^1.65.1"
+  },
+  "engines": {
+    "node": ">=20.3.0"
   }
 }

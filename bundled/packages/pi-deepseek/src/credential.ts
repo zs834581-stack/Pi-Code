@@ -12,7 +12,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { homedir } from "node:os";
+import { stateDir, chromeProfileDir, writeJsonAtomic } from "./paths.js";
 
 export interface DeepSeekCredential {
   /** Bearer token（userToken.value，64 字符） */
@@ -28,15 +28,11 @@ export interface DeepSeekCredential {
 }
 
 export function profileDir(): string {
-  const env = (process.env["DEEPSEEK_CHROME_PROFILE"] ?? "").trim();
-  if (env) return env;
-  const base = process.env["LOCALAPPDATA"] ?? path.join(homedir(), "AppData", "Local");
-  return path.join(base, "pi-provider-deepseek", "chrome-profile");
+  return chromeProfileDir();
 }
 
 export function credentialPath(): string {
-  const base = process.env["LOCALAPPDATA"] ?? path.join(homedir(), "AppData", "Local");
-  return path.join(base, "pi-provider-deepseek", "credential.json");
+  return path.join(stateDir(), "credential.json");
 }
 
 export function loadCredential(): DeepSeekCredential | null {
@@ -57,9 +53,8 @@ export function loadCredential(): DeepSeekCredential | null {
 }
 
 export function saveCredential(c: DeepSeekCredential): void {
-  const p = credentialPath();
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, JSON.stringify(c, null, 2), "utf8");
+  // Bug4：含 Bearer token，用原子写；Unix 下 0600 仅本人可读
+  writeJsonAtomic(credentialPath(), c, 0o600);
 }
 
 export function credUsable(c: DeepSeekCredential | null): boolean {
@@ -97,6 +92,10 @@ export function extractFromProfile(): DeepSeekCredential | null {
       if (f.endsWith(".ldb") || f.endsWith(".log")) files.push(path.join(d, f));
     }
   }
+  // Bug5：按 mtime 倒序，让最新写入的 leveldb 文件优先
+  files.sort((a, b) => {
+    try { return fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs; } catch { return 0; }
+  });
 
   let token = "";
   let deviceId = "";
@@ -114,22 +113,26 @@ export function extractFromProfile(): DeepSeekCredential | null {
     // userToken 的 value 是 64 字符 base64 风格（含 / + =）
     // 在 leveldb 里形如:  ...userToken...{"value":"ucP9...","__version":...
     if (!token) {
-      const m = s.match(/"value"\s*:\s*"([A-Za-z0-9+/=]{40,120})"/g);
-      if (m) {
-        // 取最后一个（最新的）
-        const last = m[m.length - 1];
-        const v = last.match(/"value"\s*:\s*"([A-Za-z0-9+/=]{40,120})"/);
-        if (v) token = v[1];
-      }
+      // Bug7：必须锚定 userToken key + leveldb 分隔符(\x01)，
+      // 不能抓任意 "value"（会误取其它 key 的同长度值）
+      // leveldb 的 key 前有 1-2 字节长度前缀（如 %），分隔符 \x01 后是 JSON 值
+      const sep = String.fromCharCode(1);
+      const anchored = new RegExp(
+        'userToken[^A-Za-z0-9]{0,6}' + sep + '[^\"]{0,10}\"value\\":\\"([A-Za-z0-9+/=]{40,120})\"'
+      );
+      const m = s.match(anchored);
+      if (m) token = m[1];
     }
 
     // device id：形如 deepseek-device-id:chat 后面跟 uuid
     if (!deviceId) {
-      const m = s.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi);
-      if (m) {
-        // 优先取靠近 device-id 字样的；否则取第一个
-        deviceId = m[0];
-      }
+      // Bug7：锚定 key 名，而非取文件里第一个 UUID
+      const sep = String.fromCharCode(1);
+      // key 前缀有二进制长度字节（可能截断为 "(-device-id:"），
+      // 但仍锚定 "device-id" 字样，UUID 出现在其后 0-40 字节内
+      const anchored = /device-id[\s\S]{0,40}?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+      const m = s.match(anchored);
+      if (m) deviceId = m[1];
     }
 
     // settingsJwt（JWT 三段式）
@@ -139,7 +142,21 @@ export function extractFromProfile(): DeepSeekCredential | null {
     }
   }
 
-  if (!token) return null;
+  if (!token) {
+    // Bug5：提取失败时输出诊断（而不是静默返回 null），便于排查 leveldb 编码变化
+    try {
+      const foundUserTokenWord = files.some((f) => {
+        try { return fs.readFileSync(f, "latin1").includes("userToken"); } catch { return false; }
+      });
+      process.env.DEEPSEEK_EXTRACT_DEBUG &&
+        console.error(
+          `[deepseek] 凭据提取失败：扫描 ${files.length} 个 leveldb 文件，` +
+            `userToken 字样${foundUserTokenWord ? "存在但格式不匹配" : "未找到"}。` +
+            `若刚登录过，请确认 profile 路径：${profileDir()}`
+        );
+    } catch {}
+    return null;
+  }
   return {
     token,
     deviceId,

@@ -32,7 +32,9 @@ import {
   isAccountBlocked,
   riskPath,
   type DoubaoCredential,
+  credDir,
 } from "./cookie.js";
+import { isDisconnectedByPi } from "./pi-auth.js";
 import {
   ensureBrowser,
   buildChatPayload,
@@ -142,6 +144,21 @@ export function createDoubaoStream(): (
             type: "error",
             reason: "error",
             error: placeholderMessage(model, AUTH_HINT, false),
+          });
+          stream.end();
+          return;
+        }
+
+        // Pi 设置面板「断开连接」会删除 auth.json 条目；此处同步失效
+        if (isDisconnectedByPi("doubao", credDir())) {
+          stream.push({
+            type: "error",
+            reason: "error",
+            error: placeholderMessage(
+              model,
+              "豆包已在 Pi 设置面板断开连接。\n如需恢复：运行 /doubao.login；或 /doubao.reset 清理残留凭据。",
+              false
+            ),
           });
           stream.end();
           return;

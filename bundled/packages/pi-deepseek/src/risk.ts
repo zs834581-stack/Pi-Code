@@ -7,12 +7,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { homedir } from "node:os";
-
-function stateDir(): string {
-  const base = process.env["LOCALAPPDATA"] ?? path.join(homedir(), "AppData", "Local");
-  return path.join(base, "pi-provider-deepseek");
-}
+import { stateDir, writeJsonAtomic } from "./paths.js";
 
 export function riskStatePath(): string {
   return path.join(stateDir(), "risk-state.json");
@@ -47,8 +42,7 @@ export function loadRiskState(): RiskState {
 
 export function saveRiskState(s: RiskState): void {
   try {
-    fs.mkdirSync(stateDir(), { recursive: true });
-    fs.writeFileSync(riskStatePath(), JSON.stringify(s, null, 2), "utf8");
+    writeJsonAtomic(riskStatePath(), s);
   } catch {
     /* ignore */
   }
@@ -62,10 +56,60 @@ export interface Verdict {
   advice: string;
 }
 
-/** 错误分诊（依据实测错误码） */
-export function classifyError(raw: string): Verdict {
+/** 错误分诊（依据实测错误码）
+ * @param raw 错误文本（兼底）
+ * @param code 结构化错误码（优先，来自 DeepSeekApiError.code）
+ */
+export function classifyError(raw: string, code?: number): Verdict {
+  // Bug6：优先按结构化 code 分类，避开正文里 "401"/"challenge" 字样误判
+  if (typeof code === "number") {
+    if (code === 40303) {
+      return {
+        kind: "rate",
+        cooldownMinutes: 30,
+        advice:
+          "触发数美人机验证（40303 CHALLENGE_REQUIRED）。\n" +
+          "请运行 /deepseek.login 打开浏览器手动完成验证，然后 /deepseek.verify-done 解除拦截。",
+      };
+    }
+    if (code === 5) {
+      return {
+        kind: "rate",
+        cooldownMinutes: 120,
+        advice:
+          "DeepSeek 账号被禁言（user is muted, biz_code=5）。\n" +
+          "请等待禁言到期（错误信息含 mute_until 时间戳），或换账号登录。",
+      };
+    }
+    if (code === 40002 || code === 40003) {
+      return {
+        kind: "token",
+        cooldownMinutes: 0,
+        advice: "DeepSeek 登录凭据失效。请运行 /deepseek.login 重新登录。",
+      };
+    }
+  }
+
   const s = (raw || "").toLowerCase();
-  if (/40002|40003|invalid_token|missing token|unauthorized|401/.test(s)) {
+  // 账号级禁言（biz_code=5）：长冷却，提示换账号
+  if (/user is muted|biz_code\s*[:=]?\s*5|禁言/.test(s)) {
+    return {
+      kind: "rate",
+      cooldownMinutes: 120,
+      advice:
+        "DeepSeek 账号被禁言（user is muted）。这是账号级状态，\n" +
+        "请等待禁言到期（错误信息里有 mute_until 时间戳），或换账号登录。",
+    };
+  }
+  // 优先匹配明确的 PoW 上下文——避免正文里出现的 "401" 等数字误伤为鉴权错误
+  if (/pow|difficulty|无解|challenge.*过期/.test(s) && !/40002|40003|invalid_token|missing token/.test(s)) {
+    return {
+      kind: "pow",
+      cooldownMinutes: 0,
+      advice: "PoW 求解失败。通常是挑战已过期，重试即可（本插件会自动重取挑战）。",
+    };
+  }
+  if (/40002|40003|invalid_token|missing token|unauthorized|\b401\b/.test(s)) {
     return {
       kind: "token",
       cooldownMinutes: 0,
@@ -82,14 +126,7 @@ export function classifyError(raw: string): Verdict {
         "这不是封号，完成验证即可。",
     };
   }
-  if (/pow|challenge|difficulty/.test(s)) {
-    return {
-      kind: "pow",
-      cooldownMinutes: 0,
-      advice: "PoW 求解失败。通常是挑战已过期，重试即可（本插件会自动重取挑战）。",
-    };
-  }
-  if (/频率|too many|rate limit|429|稍后|频繁/.test(s)) {
+  if (/频率|too many|rate limit|\b429\b|稍后|频繁/.test(s)) {
     return {
       kind: "rate",
       cooldownMinutes: 10,
@@ -117,9 +154,9 @@ export function cooldownRemainingMs(now = Date.now()): number {
   return Math.max(0, loadRiskState().cooldownUntil - now);
 }
 
-export function recordFailure(detail: string): { state: RiskState; verdict: Verdict } {
+export function recordFailure(detail: string, code?: number): { state: RiskState; verdict: Verdict } {
   const prev = loadRiskState();
-  const verdict = classifyError(detail);
+  const verdict = classifyError(detail, code);
   const state: RiskState = {
     ...prev,
     cooldownUntil:
@@ -232,8 +269,7 @@ function loadQuota(): QuotaState {
 
 function saveQuota(q: QuotaState): void {
   try {
-    fs.mkdirSync(stateDir(), { recursive: true });
-    fs.writeFileSync(quotaPath(), JSON.stringify(q, null, 2), "utf8");
+    writeJsonAtomic(quotaPath(), q);
   } catch {
     /* ignore */
   }

@@ -6,7 +6,7 @@
 	symlinks = false
 	ignorecase = true
 [remote "origin"]
-	url = https://github.com/zs834581-stack/pi-deepseek.git
+	url = https://github.com/zs834581-stack/pi-deepseek
 	fetch = +refs/heads/main:refs/remotes/origin/main
 [branch "main"]
 	remote = origin

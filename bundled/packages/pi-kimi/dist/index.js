@@ -169,11 +169,11 @@ function toEffort(raw) {
   }
 }
 function readKimiModelCache() {
-  const path = join2(kimiDataDir(), CACHE_REL_PATH);
-  if (!existsSync2(path)) return [];
+  const path3 = join2(kimiDataDir(), CACHE_REL_PATH);
+  if (!existsSync2(path3)) return [];
   let text;
   try {
-    text = readFileSync2(path, "utf8");
+    text = readFileSync2(path3, "utf8");
   } catch {
     return [];
   }
@@ -516,6 +516,96 @@ var KimiThrottle = class {
   }
 };
 
+// src/pi-auth.ts
+import fs from "node:fs";
+import path from "node:path";
+import { homedir as homedir2 } from "node:os";
+function piAgentDir() {
+  const env = (process.env["PI_AGENT_DIR"] ?? "").trim();
+  if (env) return env;
+  return path.join(homedir2(), ".pi", "agent");
+}
+function authJsonPath() {
+  return path.join(piAgentDir(), "auth.json");
+}
+function readAuthFile() {
+  try {
+    const raw = fs.readFileSync(authJsonPath(), "utf8");
+    const j = JSON.parse(raw);
+    return j && typeof j === "object" ? j : {};
+  } catch {
+    return {};
+  }
+}
+function isLinkedInPi(providerId) {
+  const a = readAuthFile();
+  return Object.prototype.hasOwnProperty.call(a, providerId);
+}
+function unlinkFromPi(providerId) {
+  const a = readAuthFile();
+  if (!Object.prototype.hasOwnProperty.call(a, providerId)) return false;
+  delete a[providerId];
+  const p = authJsonPath();
+  const tmp = p + ".tmp." + process.pid;
+  try {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(a, null, 2), "utf8");
+    fs.renameSync(tmp, p);
+    return true;
+  } catch {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+    }
+    return false;
+  }
+}
+function linkMarkerPath(providerId, stateDir) {
+  return path.join(stateDir, "pi-linked-" + providerId + ".flag");
+}
+function markLinked(providerId, stateDir) {
+  try {
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(linkMarkerPath(providerId, stateDir), (/* @__PURE__ */ new Date()).toISOString(), "utf8");
+  } catch {
+  }
+}
+function wasLinked(providerId, stateDir) {
+  try {
+    return fs.existsSync(linkMarkerPath(providerId, stateDir));
+  } catch {
+    return false;
+  }
+}
+function clearLinkMarker(providerId, stateDir) {
+  try {
+    fs.unlinkSync(linkMarkerPath(providerId, stateDir));
+  } catch {
+  }
+}
+function isDisconnectedByPi(providerId, stateDir) {
+  return wasLinked(providerId, stateDir) && !isLinkedInPi(providerId);
+}
+
+// src/status.ts
+import os from "node:os";
+import path2 from "node:path";
+function kimiThrottleStatusLines() {
+  const { config, circuit } = kimiThrottleView();
+  const trippedNote = circuit.tripped ? "\uFF08\u7194\u65AD\u5DF2\u89E6\u53D1\uFF0C\u505C\u6B62\u91CD\u8BD5\uFF09" : "";
+  return [
+    `\u8282\u6D41  \u6700\u5C0F\u95F4\u9694 ${config.minIntervalMs}ms \xB7 \u6700\u5927\u5E76\u53D1 ${config.maxConcurrency} \xB7 \u9000\u907F ${config.backoffBaseMs}\u2192${config.backoffMaxMs}ms`,
+    `\u7194\u65AD  \u8FDE\u7EED\u5931\u8D25 ${circuit.consecutiveFailures}/${config.circuitTripFailures}${trippedNote}`
+  ];
+}
+function kimiStatusLines() {
+  return kimiThrottleStatusLines();
+}
+function stateDirOf() {
+  const base = process.env["LOCALAPPDATA"] ?? path2.join(os.homedir(), "AppData", "Local");
+  return path2.join(base, "pi-provider-kimi");
+}
+
 // src/stream.ts
 function isAuthError(message) {
   const m = message.toLowerCase();
@@ -552,6 +642,19 @@ function createKimiStream(resolve) {
     const stream = createAssistantMessageEventStream();
     void (async () => {
       try {
+        if (isDisconnectedByPi("kimi", stateDirOf())) {
+          stream.push({
+            type: "error",
+            reason: "error",
+            error: placeholderMessage(
+              model,
+              "Kimi \u5DF2\u5728 Pi \u8BBE\u7F6E\u9762\u677F\u65AD\u5F00\u8FDE\u63A5\u3002\n\u5982\u9700\u6062\u590D\uFF1A\u8FD0\u884C /kimi.login\uFF1B\u6216 /kimi.reset \u6E05\u7406\u6B8B\u7559\u3002",
+              false
+            )
+          });
+          stream.end();
+          return;
+        }
         const upstream = await resolve();
         const innerOptions = {
           ...options,
@@ -603,19 +706,6 @@ function createKimiStream(resolve) {
   };
 }
 
-// src/status.ts
-function kimiThrottleStatusLines() {
-  const { config, circuit } = kimiThrottleView();
-  const trippedNote = circuit.tripped ? "\uFF08\u7194\u65AD\u5DF2\u89E6\u53D1\uFF0C\u505C\u6B62\u91CD\u8BD5\uFF09" : "";
-  return [
-    `\u8282\u6D41  \u6700\u5C0F\u95F4\u9694 ${config.minIntervalMs}ms \xB7 \u6700\u5927\u5E76\u53D1 ${config.maxConcurrency} \xB7 \u9000\u907F ${config.backoffBaseMs}\u2192${config.backoffMaxMs}ms`,
-    `\u7194\u65AD  \u8FDE\u7EED\u5931\u8D25 ${circuit.consecutiveFailures}/${config.circuitTripFailures}${trippedNote}`
-  ];
-}
-function kimiStatusLines() {
-  return kimiThrottleStatusLines();
-}
-
 // src/index.ts
 var PROVIDER_ID = KIMI_PROVIDER_ID;
 var PROVIDER_NAME = "Kimi (Kimi-Code / Daimon)";
@@ -637,7 +727,6 @@ async function index_default(pi, _context) {
       // models vanish from the selector ("Model not found" on switch). The
       // real `sk-kimi` key never comes from this placeholder — the stream
       // overlays the live daimon key + headers per request.
-      apiKey: "kimi-extension-managed",
       // OAuth login entry — makes the kimi provider render a login card in
       // the model panel (like workbuddy) and supports /login kimi.
       oauth: {
@@ -653,6 +742,7 @@ async function index_default(pi, _context) {
           }
           callbacks.onProgress?.("\u8BFB\u53D6\u672C\u673A Kimi \u684C\u9762\u7AEF\u51ED\u636E\u2026");
           const cred = readKimiDesktopCredential();
+          markLinked("kimi", stateDirOf());
           return {
             access: cred.accessToken.value,
             refresh: cred.refreshToken?.value ?? cred.accessToken.value,
@@ -677,7 +767,10 @@ async function index_default(pi, _context) {
             return { ...credentials, expires: Date.now() + 30 * 24 * 3600 * 1e3 };
           }
         },
-        getApiKey: (credentials) => credentials.access
+        getApiKey: (credentials) => {
+          if (!kimiCodeStatus().available) throw new Error("Kimi \u672A\u767B\u5F55\uFF08kimi-code key \u7F3A\u5931\uFF0C\u8BF7\u5148\u5728 Kimi \u684C\u9762\u7AEF\u767B\u5F55\u6216\u8FD0\u884C /kimi.login\uFF09");
+          return credentials.access;
+        }
       },
       streamSimple: streamFor
     };
@@ -725,19 +818,19 @@ async function index_default(pi, _context) {
     }
   });
   pi.registerCommand("kimi.reset", {
-    description: "\u6E05\u9664\u672C\u5730\u72B6\u6001\uFF08credential/risk\uFF09\uFF0C\u5E72\u51C0\u91CD\u6765",
+    description: "\u65AD\u5F00\u8FDE\u63A5\uFF1A\u6E05\u9664\u672C\u5730\u51ED\u636E\u4E0E\u72B6\u6001\uFF08\u7B49\u540C Pi \u8BBE\u7F6E\u9762\u677F\u7684\u65AD\u5F00\uFF09",
     handler: async (_args, ctx) => {
       try {
-        const fs = await import("node:fs");
-        const path = await import("node:path");
-        const os = await import("node:os");
-        const base = process.env["LOCALAPPDATA"] ?? path.join(os.homedir(), "AppData", "Local");
-        const dir = path.join(base, "pi-provider-kimi");
+        const fs2 = await import("node:fs");
+        const path3 = await import("node:path");
+        const dir = stateDirOf();
+        unlinkFromPi("kimi");
+        clearLinkMarker("kimi", dir);
         const files = ["credential.json", "risk-state.json"];
         const removed = [];
         for (const f of files) {
           try {
-            fs.unlinkSync(path.join(dir, f));
+            fs2.unlinkSync(path3.join(dir, f));
             removed.push(f);
           } catch {
           }

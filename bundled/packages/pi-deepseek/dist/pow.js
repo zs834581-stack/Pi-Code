@@ -33,7 +33,12 @@ async function loadWasm(wasmPath) {
  * 求解 PoW。
  * @returns answer 数值；无解时抛错
  */
-export async function solvePow(challenge) {
+export async function solvePow(challenge, checkExpiry = true) {
+    // 过期检查：服务端下发的挑战有效期 5 分钟，过期后算力白费。
+    // checkExpiry=false 供算法回归测试使用（历史 fixture 的 expire_at 必然已过去）。
+    if (checkExpiry && typeof challenge.expire_at === "number" && challenge.expire_at <= Date.now()) {
+        throw new Error(`PoW 挑战已过期（expire_at=${challenge.expire_at}）`);
+    }
     const wasm = await loadWasm();
     const enc = new TextEncoder();
     // prefix = salt + "_" + expireAt + "_"

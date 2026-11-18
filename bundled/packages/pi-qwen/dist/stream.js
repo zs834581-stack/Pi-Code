@@ -9,6 +9,8 @@
 import { createAssistantMessageEventStream, } from "@earendil-works/pi-ai/compat";
 import { ensureQwenBrowser } from "./browser.js";
 import { recordPiTurn, shouldStartNewSession } from "./session.js";
+import { isDisconnectedByPi } from "./pi-auth.js";
+import { stateDir } from "./profile.js";
 const LOGIN_HINT = "千问未登录或登录已失效。请运行 `node login.mjs`（在本插件目录）" +
     "用浏览器扫码登录一次，登录态会保存到 profile 中。";
 function placeholder(model, errorMessage, aborted) {
@@ -42,6 +44,16 @@ export function createQwenStream() {
         const stream = createAssistantMessageEventStream();
         void (async () => {
             try {
+                // Pi 设置面板「断开连接」会删除 auth.json 条目；此处同步失效
+                if (isDisconnectedByPi("qwen", stateDir())) {
+                    stream.push({
+                        type: "error",
+                        reason: "error",
+                        error: placeholder(model, "千问已在 Pi 设置面板断开连接。\n如需恢复：运行 /qwen.login；或 /qwen.reset 清理残留。", false),
+                    });
+                    stream.end();
+                    return;
+                }
                 const msgs = context
                     ?.messages ?? [];
                 const lastUser = [...msgs]

@@ -22,10 +22,13 @@ export interface Verdict {
     cooldownMinutes: number;
     advice: string;
 }
-/** 错误分诊（依据实测错误码） */
-export declare function classifyError(raw: string): Verdict;
+/** 错误分诊（依据实测错误码）
+ * @param raw 错误文本（兼底）
+ * @param code 结构化错误码（优先，来自 DeepSeekApiError.code）
+ */
+export declare function classifyError(raw: string, code?: number): Verdict;
 export declare function cooldownRemainingMs(now?: number): number;
-export declare function recordFailure(detail: string): {
+export declare function recordFailure(detail: string, code?: number): {
     state: RiskState;
     verdict: Verdict;
 };

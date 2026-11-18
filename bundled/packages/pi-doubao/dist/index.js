@@ -15,6 +15,8 @@ import { loadCredential, saveCredential, credUsable, } from "./cookie.js";
 import { loginWithBrowser } from "./loginBrowser.js";
 import { closeBrowser, } from "./browser.js";
 import { createDoubaoStream } from "./stream.js";
+import { markLinked, unlinkFromPi, clearLinkMarker } from "./pi-auth.js";
+import { credDir } from "./cookie.js";
 const PROVIDER_ID = "doubao";
 const PROVIDER_NAME = "豆包";
 function doubaoModel() {
@@ -49,7 +51,6 @@ export default async function doubaoExtension(pi, _context) {
         models,
         // 占位 key 恒定发布，让 /model 选择器无条件列出豆包模型（同 Kimi 策略）。
         // 真实鉴权（cookie + a_bogus）由 streamSimple 每次请求时从浏览器注入。
-        apiKey: "doubao-extension-managed",
         oauth: {
             name: PROVIDER_NAME,
             async login(callbacks) {
@@ -59,6 +60,8 @@ export default async function doubaoExtension(pi, _context) {
                 if (!result.ok || !result.sessionid) {
                     throw new Error(result.reason ?? "豆包登录失败");
                 }
+                // 记录“通过 Pi 登录过”，用于后续检测面板断开
+                markLinked("doubao", credDir());
                 return {
                     access: result.sessionid,
                     refresh: result.sessionid,
@@ -80,7 +83,13 @@ export default async function doubaoExtension(pi, _context) {
                 }
                 return { ...credentials, expires: Date.now() + 30 * 24 * 3600 * 1000 };
             },
-            getApiKey: (credentials) => credentials.access,
+            getApiKey: (credentials) => {
+                // 插件自己的凭据才是真凭据；缺失时抛错，让 Pi 感知未登录
+                const live = loadCredential();
+                if (!credUsable(live))
+                    throw new Error("豆包未登录（凭据缺失或失效）");
+                return credentials.access;
+            },
         },
         streamSimple: createDoubaoStream(),
     };
@@ -165,14 +174,15 @@ export default async function doubaoExtension(pi, _context) {
         },
     });
     pi.registerCommand("doubao.reset", {
-        description: "清除全部本地状态（登录态/风控/会话），干净重来",
+        description: "断开连接：清除全部本地凭据与状态（等同 Pi 设置面板的断开）",
         handler: async (_args, ctx) => {
             try {
                 const fs = await import("node:fs");
                 const path = await import("node:path");
-                const os = await import("node:os");
-                const base = process.env["LOCALAPPDATA"] ?? path.join(os.homedir(), "AppData", "Local");
-                const dir = path.join(base, "pi-provider-doubao");
+                const dir = credDir();
+                // 同步断开 Pi 的 auth.json（与面板按钮效果一致）
+                unlinkFromPi("doubao");
+                clearLinkMarker("doubao", dir);
                 const files = ["credential.json", "risk-state.json"];
                 const removed = [];
                 for (const f of files) {

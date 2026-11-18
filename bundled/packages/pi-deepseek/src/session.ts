@@ -11,7 +11,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { homedir } from "node:os";
+import { stateDir, writeJsonAtomic } from "./paths.js";
 
 export interface SessionMap {
   /** Pi 上次的消息条数 */
@@ -27,11 +27,6 @@ export interface SessionMap {
   /** 该会话对应的模型 id（切换模型时强制新会话） */
   modelId?: string;
   updatedAt: string;
-}
-
-function stateDir(): string {
-  const base = process.env["LOCALAPPDATA"] ?? path.join(homedir(), "AppData", "Local");
-  return path.join(base, "pi-provider-deepseek");
 }
 
 export function sessionMapPath(): string {
@@ -61,8 +56,7 @@ export function loadSessionMap(): SessionMap {
 
 export function saveSessionMap(m: SessionMap): void {
   try {
-    fs.mkdirSync(stateDir(), { recursive: true });
-    fs.writeFileSync(sessionMapPath(), JSON.stringify(m, null, 2), "utf8");
+    writeJsonAtomic(sessionMapPath(), m);
   } catch {
     /* ignore */
   }

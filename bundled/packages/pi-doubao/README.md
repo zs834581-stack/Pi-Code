@@ -137,3 +137,38 @@ MIT
 
 > 排查提示：设置 `PI_TIMING=1` 启动 Pi，会打印每个扩展的 `module import` / `factory`
 > 耗时。若看不到本插件，说明 packages 路径没生效；若看到 `factory: Xms`，说明已加载成功。
+
+## 断开连接（两种方式）
+
+**方式 1：Pi 设置面板的「断开连接」按钮**（推荐）
+
+从 v-latest 起，四个插件不再声明占位 `apiKey`，因此：
+
+| 操作 | 效果 |
+|---|---|
+| 面板点「断开连接」 | Pi 删除 `~/.pi/agent/auth.json` 中该 provider 的条目 |
+| 之后的状态 | `auth check` 返回 `not_ready / credentials_not_configured` |
+| 再次使用 | Pi 会要求重新登录（`/xxx.login`） |
+
+> 之前按钮无效的原因：插件声明了占位 `apiKey: "xxx-extension-managed"`，
+> 使 Pi 的 `getProviderAuthStatus()` 恒返回 `configured: true`，
+> 且 `auth logout` 因 `auth.json` 里没有条目而直接返回 "No stored credentials"。
+
+**方式 2：插件命令 `/xxx.reset`**
+
+清除插件自己的凭据文件（`%LOCALAPPDATA%/pi-provider-xxx/credential.json`）+ 所有状态。
+
+**建议**：两个都执行，确保干净：
+```
+（面板点断开）+  /deepseek.reset
+```
+
+## 为什么要两步
+
+Pi 的凭证存储（`auth.json`）和插件自己的存储（`credential.json`）是**两套独立机制**：
+
+- Pi 的 `oauth.login` 返回值 → 写入 `auth.json`（Pi 管）
+- 插件提取的 token → 写入 `credential.json`（插件管）
+
+Pi 的 `logout` 只清前者，无法通知插件清后者 —— Pi 扩展 API **没有 auth 变更事件**。
+所以插件提供了 `/xxx.reset` 作为补充。

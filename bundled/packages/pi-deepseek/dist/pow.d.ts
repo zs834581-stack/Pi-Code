@@ -32,7 +32,7 @@ export declare function defaultWasmPath(): string;
  * 求解 PoW。
  * @returns answer 数值；无解时抛错
  */
-export declare function solvePow(challenge: PowChallenge): Promise<number>;
+export declare function solvePow(challenge: PowChallenge, checkExpiry?: boolean): Promise<number>;
 /** 构造 x-ds-pow-response header 值（base64 JSON） */
 export declare function buildPowHeader(challenge: PowChallenge, answer: number): string;
 /** 一步到位：求解并返回 header 值 */

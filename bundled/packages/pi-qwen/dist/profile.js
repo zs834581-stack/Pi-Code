@@ -16,3 +16,7 @@ export function profileExists() {
     const d = profileDir();
     return fs.existsSync(path.join(d, "Default", "Network", "Cookies")) || fs.existsSync(d);
 }
+/** 状态目录（auth marker / 凭据文件等） */
+export function stateDir() {
+    return path.dirname(profileDir());
+}

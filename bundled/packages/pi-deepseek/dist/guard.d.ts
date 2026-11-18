@@ -17,4 +17,4 @@ export interface GuardResult {
     release?: () => void;
 }
 /** 请求前统一检查。调用方**必须**在 finally 里调用 release()。 */
-export declare function guardRequest(): Promise<GuardResult>;
+export declare function guardRequest(signal?: AbortSignal): Promise<GuardResult>;

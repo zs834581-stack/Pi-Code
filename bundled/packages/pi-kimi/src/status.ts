@@ -6,6 +6,8 @@
  * 最小间隔 / 并发 / 熔断阈值，以及当前是否处于熔断态。
  */
 
+import os from 'node:os'
+import path from 'node:path'
 import { kimiThrottleView } from './stream.ts'
 
 /** 生成 /kimi.status 的节流 + 电路行。 */
@@ -21,4 +23,10 @@ export function kimiThrottleStatusLines(): string[] {
 /** 测试与 index.ts 统一入口：返回节流 + 电路状态行。 */
 export function kimiStatusLines(): string[] {
   return kimiThrottleStatusLines()
+}
+
+/** 插件状态目录（marker / 凭据） */
+export function stateDirOf(): string {
+  const base = process.env['LOCALAPPDATA'] ?? path.join(os.homedir(), 'AppData', 'Local')
+  return path.join(base, 'pi-provider-kimi')
 }

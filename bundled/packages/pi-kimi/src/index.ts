@@ -19,6 +19,8 @@ import { kimiStatus, isExpiryFresh, readKimiDesktopCredential } from './credenti
 import { kimiCodeStatus, readKimiCodeCredential } from './daimon.ts'
 import { resolveKimiUpstream, KIMI_CHAT_BASE_DEFAULT } from './upstream.ts'
 import { createKimiStream } from './stream.ts'
+import { markLinked, unlinkFromPi, clearLinkMarker } from './pi-auth.ts'
+import { stateDirOf } from './status.ts'
 import { kimiStatusLines } from './status.ts'
 
 const PROVIDER_ID = KIMI_PROVIDER_ID
@@ -48,7 +50,6 @@ export default async function (pi: ExtensionAPI, _context?: ExtensionContext) {
       // models vanish from the selector ("Model not found" on switch). The
       // real `sk-kimi` key never comes from this placeholder — the stream
       // overlays the live daimon key + headers per request.
-      apiKey: 'kimi-extension-managed',
       // OAuth login entry — makes the kimi provider render a login card in
       // the model panel (like workbuddy) and supports /login kimi.
       oauth: {
@@ -68,6 +69,8 @@ export default async function (pi: ExtensionAPI, _context?: ExtensionContext) {
           // wire by the stream), so this stored credential is only the login-card
           // marker. Give it a long horizon so pi's selector never hides the kimi
           // models on an expired desktop JWT — the wire key stays live regardless.
+          // 记录“通过 Pi 登录过”，用于后续检测面板断开
+          markLinked('kimi', stateDirOf())
           return {
             access: cred.accessToken.value,
             refresh: cred.refreshToken?.value ?? cred.accessToken.value,
@@ -93,7 +96,11 @@ export default async function (pi: ExtensionAPI, _context?: ExtensionContext) {
             return { ...credentials, expires: Date.now() + 30 * 24 * 3600 * 1000 }
           }
         },
-        getApiKey: credentials => credentials.access,
+        getApiKey: credentials => {
+          // 插件自己的凭据才是真凭据；缺失时抛错，让 Pi 感知未登录
+          if (!kimiCodeStatus().available) throw new Error("Kimi 未登录（kimi-code key 缺失，请先在 Kimi 桌面端登录或运行 /kimi.login）");
+          return credentials.access;
+        },
       },
       streamSimple: streamFor,
     }
@@ -152,14 +159,15 @@ export default async function (pi: ExtensionAPI, _context?: ExtensionContext) {
   })
 
   pi.registerCommand('kimi.reset', {
-    description: '清除本地状态（credential/risk），干净重来',
+    description: '断开连接：清除本地凭据与状态（等同 Pi 设置面板的断开）',
     handler: async (_args, ctx) => {
       try {
         const fs = await import('node:fs')
         const path = await import('node:path')
-        const os = await import('node:os')
-        const base = process.env['LOCALAPPDATA'] ?? path.join(os.homedir(), 'AppData', 'Local')
-        const dir = path.join(base, 'pi-provider-kimi')
+        const dir = stateDirOf()
+        // 同步断开 Pi 的 auth.json（与面板按钮效果一致）
+        unlinkFromPi('kimi')
+        clearLinkMarker('kimi', dir)
         const files = ['credential.json', 'risk-state.json']
         const removed: string[] = []
         for (const f of files) {

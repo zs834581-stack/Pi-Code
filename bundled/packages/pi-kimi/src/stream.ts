@@ -27,6 +27,8 @@ import {
 import { resolveKimiUpstream } from './upstream.ts'
 import { KimiThrottle, throttleConfigFromEnv, type ThrottleConfig } from './throttle.ts'
 import { KIMI_PROVIDER_ID } from './catalog.ts'
+import { isDisconnectedByPi } from './pi-auth.ts'
+import { stateDirOf } from './status.ts'
 
 export type KimiCredentialResolver = () => Promise<ReturnType<typeof resolveKimiUpstream>>
 
@@ -95,6 +97,20 @@ export function createKimiStream(
     const stream = createAssistantMessageEventStream()
     void (async () => {
       try {
+        // Pi 设置面板「断开连接」会删除 auth.json 条目；此处同步失效
+        if (isDisconnectedByPi("kimi", stateDirOf())) {
+          stream.push({
+            type: "error",
+            reason: "error",
+            error: placeholderMessage(
+              model,
+              "Kimi 已在 Pi 设置面板断开连接。\n如需恢复：运行 /kimi.login；或 /kimi.reset 清理残留。",
+              false,
+            ),
+          })
+          stream.end()
+          return
+        }
         const upstream = await resolve()
 
         const innerOptions: SimpleStreamOptions = {

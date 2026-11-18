@@ -119,8 +119,12 @@ node verify-done.mjs  # 3) 解除本地验证态拦截
 
 ## 已知限制
 
-- **token 会过期**：失效时 `40002 Missing Token`，重跑 `login.mjs` + `extract.mjs`
-- **Rate limit 敏感**：不要连续快速提问，间隔至少 10 秒
+- **不支持 agent/工具调用**：网页版无法把 `toolResult` 回传给模型。
+  Pi 的工具循环中每轮发出的都是同一段 prompt（system prompt 已保留，
+  但工具结果到不了模型）。**本 provider 仅适合纯聊天**，需要工具请用官方 API。
+- **token 会过期**：失效时 `40002/40003`，重跑 `/deepseek.login`
+  （oauth 的 `refreshToken` 只是重读凭据，不验证有效性）
+- **Rate limit 敏感**：不要连续快速提问，内置 10s 节流 + 双层配额
 - **依赖 wasm**：`assets/pow.wasm` 从 DeepSeek 前端静态资源获取；
   若对方更换，需重新下载（URL 在 `docs/recon.md`）
 - 会话上下文用 `chat_session_id` + `parent_message_id` 维持
@@ -142,3 +146,38 @@ assets/pow.wasm  DeepSeek 前端的 sha3 wasm（PoW 求解器）
 ## License
 
 MIT
+
+## 断开连接（两种方式）
+
+**方式 1：Pi 设置面板的「断开连接」按钮**（推荐）
+
+从 v-latest 起，四个插件不再声明占位 `apiKey`，因此：
+
+| 操作 | 效果 |
+|---|---|
+| 面板点「断开连接」 | Pi 删除 `~/.pi/agent/auth.json` 中该 provider 的条目 |
+| 之后的状态 | `auth check` 返回 `not_ready / credentials_not_configured` |
+| 再次使用 | Pi 会要求重新登录（`/xxx.login`） |
+
+> 之前按钮无效的原因：插件声明了占位 `apiKey: "xxx-extension-managed"`，
+> 使 Pi 的 `getProviderAuthStatus()` 恒返回 `configured: true`，
+> 且 `auth logout` 因 `auth.json` 里没有条目而直接返回 "No stored credentials"。
+
+**方式 2：插件命令 `/xxx.reset`**
+
+清除插件自己的凭据文件（`%LOCALAPPDATA%/pi-provider-xxx/credential.json`）+ 所有状态。
+
+**建议**：两个都执行，确保干净：
+```
+（面板点断开）+  /deepseek.reset
+```
+
+## 为什么要两步
+
+Pi 的凭证存储（`auth.json`）和插件自己的存储（`credential.json`）是**两套独立机制**：
+
+- Pi 的 `oauth.login` 返回值 → 写入 `auth.json`（Pi 管）
+- 插件提取的 token → 写入 `credential.json`（插件管）
+
+Pi 的 `logout` 只清前者，无法通知插件清后者 —— Pi 扩展 API **没有 auth 变更事件**。
+所以插件提供了 `/xxx.reset` 作为补充。

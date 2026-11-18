@@ -13,7 +13,10 @@
  */
 import { acquireLock, cooldownRemainingMs, consumeQuota, needsManualVerify, nextIntervalMs, releaseLock, sinceLastRequestMs, } from "./risk.js";
 /** 请求前统一检查。调用方**必须**在 finally 里调用 release()。 */
-export async function guardRequest() {
+export async function guardRequest(signal) {
+    if (signal?.aborted) {
+        return { ok: false, message: "请求已取消" };
+    }
     // 1. 验证态（最高优先，持续拦截直到人工处理）
     if (needsManualVerify()) {
         return {
@@ -35,11 +38,32 @@ export async function guardRequest() {
     if (!acquireLock()) {
         return { ok: false, message: "DeepSeek 正在处理上一个请求（并发会加速触发风控）" };
     }
-    // 4. 节流等待（提前：等待期间取消不消耗配额）
+    // handedOff=true 表示锁已移交给调用方（由调用方 release）；
+    // 否则无论从哪个分支返回或抛错，finally 都会释放锁，杜绝泄漏。
+    let handedOff = false;
     try {
-        const wait = Math.max(0, nextIntervalMs() - sinceLastRequestMs());
-        if (Number.isFinite(wait) && wait > 0) {
-            await new Promise((r) => setTimeout(r, wait));
+        try {
+            const wait = Math.max(0, nextIntervalMs() - sinceLastRequestMs());
+            if (Number.isFinite(wait) && wait > 0) {
+                await new Promise((resolve, reject) => {
+                    if (signal?.aborted)
+                        return reject(new DOMException("请求已取消", "AbortError"));
+                    const timer = setTimeout(() => {
+                        signal?.removeEventListener("abort", onAbort);
+                        resolve();
+                    }, wait);
+                    const onAbort = () => {
+                        clearTimeout(timer);
+                        reject(new DOMException("请求已取消", "AbortError"));
+                    };
+                    signal?.addEventListener("abort", onAbort, { once: true });
+                });
+            }
+        }
+        catch (e) {
+            if (signal?.aborted)
+                return { ok: false, message: "请求已取消" };
+            throw e;
         }
         // 5. 配额（最后扣：真正要发请求时）
         const quota = consumeQuota();
@@ -50,13 +74,13 @@ export async function guardRequest() {
                     `（实测间隔 6-10s 时累计 6-8 次即触发数美人机验证，故设此窗口上限）`
                 : `DeepSeek 本小时请求额度已用完（${quota.used}/${quota.max}）。\n` +
                     `约 ${Math.ceil(quota.resetInMs / 60000)} 分钟后重置。`;
-            return { ok: false, message: msg };
+            return { ok: false, message: msg }; // finally 会释放锁
         }
+        handedOff = true;
         return { ok: true, release: releaseLock };
     }
-    catch (e) {
-        // 等待期间异常：释放锁
-        releaseLock();
-        throw e;
+    finally {
+        if (!handedOff)
+            releaseLock();
     }
 }

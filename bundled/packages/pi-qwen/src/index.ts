@@ -12,7 +12,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { createQwenStream } from "./stream.js";
 import { closeQwenBrowser, ensureQwenBrowser } from "./browser.js";
-import { profileDir, profileExists } from "./profile.js";
+import { profileDir, profileExists, stateDir } from "./profile.js";
+import { markLinked, unlinkFromPi, clearLinkMarker } from "./pi-auth.js";
 import { loadSessionMap } from "./session.js";
 
 const PROVIDER_ID = "qwen";
@@ -44,7 +45,6 @@ export default async function qwenExtension(
     api: "openai-completions",
     // 无条件发布（未登录也显示，否则用户没地方点登录）
     models: [qwenModel()],
-    apiKey: "qwen-extension-managed",
     oauth: {
       name: PROVIDER_NAME,
       async login(callbacks) {
@@ -61,6 +61,7 @@ export default async function qwenExtension(
         const b = await ensureQwenBrowser();
         await b.ready();
         callbacks.onProgress?.("千问登录态有效");
+        markLinked("qwen", stateDir());
         return {
           access: "qwen-profile-session",
           refresh: "qwen-profile-session",
@@ -78,7 +79,11 @@ export default async function qwenExtension(
           return { ...credentials, expires: Date.now() + 30 * 24 * 3600 * 1000 };
         }
       },
-      getApiKey: (credentials) => credentials.access,
+      getApiKey: (credentials) => {
+        // 千问凭据 = Chrome profile 登录态；profile 缺失即视为未登录
+        if (!profileExists()) throw new Error("千问未登录（profile 不存在，请运行 /qwen.login）");
+        return credentials.access;
+      },
     },
     streamSimple: createQwenStream(),
   };
@@ -169,14 +174,15 @@ export default async function qwenExtension(
   });
 
   pi.registerCommand("qwen.reset", {
-    description: "清除全部本地状态（登录态/风控/会话），干净重来",
+    description: "断开连接：清除全部本地凭据与状态（等同 Pi 设置面板的断开）",
     handler: async (_args, ctx) => {
       try {
         const fs = await import("node:fs");
         const path = await import("node:path");
-        const os = await import("node:os");
-        const base = process.env["LOCALAPPDATA"] ?? path.join(os.homedir(), "AppData", "Local");
-        const dir = path.join(base, "pi-provider-qwen");
+        const dir = stateDir();
+        // 同步断开 Pi 的 auth.json（与面板按钮效果一致）
+        unlinkFromPi("qwen");
+        clearLinkMarker("qwen", dir);
         const files = ["credential.json", "risk-state.json", "session-map.json"];
         const removed: string[] = [];
         for (const f of files) {

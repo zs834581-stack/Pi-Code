@@ -12,13 +12,15 @@
  */
 
 import type { DeepSeekCredential } from "./credential.js";
-import { loadCredential, credUsable, saveCredential } from "./credential.js";
+import { loadCredential, credUsable } from "./credential.js";
 import { solvePow, buildPowHeader, type PowChallenge } from "./pow.js";
 
 const BASE = "https://chat.deepseek.com";
 
 export interface DeepSeekReply {
   text: string;
+  /** 思考链内容（reasoner 模式，与正文分离） */
+  thinking?: string;
   sessionId: string;
   messageId?: number;
 }
@@ -57,11 +59,69 @@ export class DeepSeekApiError extends Error {
   }
 }
 
+/**
+ * PoW 求解到提交之间的“人类化”抖动（100-500ms）。
+ * 实测本地求解仅 45ms，求解完立即提交对长期使用是个行为特征。
+ * 账号禁言状态下无效，但解禁后的正常使用阶段有意义。
+ */
+export function powJitterMs(): number {
+  return 100 + Math.floor(Math.random() * 401);
+}
+
+/** 检查嵌套业务错误码（如 HTTP 200 + code0 + biz_code5=user is muted） */
+export function checkBizError(j: any): DeepSeekApiError | null {
+  if (!j || typeof j !== "object") return null;
+  const bz = j.data?.biz_code;
+  if (typeof bz === "number" && bz !== 0) {
+    return new DeepSeekApiError(
+      bz,
+      `${j.data.biz_msg || "业务错误"}`.trim(),
+      j.data
+    );
+  }
+  return null;
+}
+
+/**
+ * Bug3：对一段 SSE 文本里的每个 data: 行做业务错误检查。
+ * 主循环和“流结束后的尾行”都必须调用它，否则错误对象会被当成空回复。
+ * 同时兼容“裸 JSON”（尾行可能没有 data: 前缀）。
+ */
+export function throwIfBizErrorLines(chunk: string): void {
+  const candidates: string[] = [];
+  for (const l of chunk.split("\n")) {
+    const t = l.trim();
+    if (!t) continue;
+    if (t.startsWith("data:")) {
+      const p = t.slice(5).trim();
+      if (p.startsWith("{")) candidates.push(p);
+    } else if (t.startsWith("{")) {
+      candidates.push(t); // 裸 JSON（尾行常见）
+    }
+  }
+  for (const payload of candidates) {
+    let obj: any;
+    try {
+      obj = JSON.parse(payload);
+    } catch {
+      continue;
+    }
+    if (typeof obj?.code === "number" && obj.code !== 0) {
+      const extra = obj.data ? JSON.stringify(obj.data).slice(0, 160) : "";
+      throw new DeepSeekApiError(obj.code, `${obj.msg ?? ""} ${extra}`.trim(), obj.data);
+    }
+    const biz = checkBizError(obj);
+    if (biz) throw biz;
+  }
+}
+
 function assertNoApiError(j: any, where: string) {
   if (j && typeof j === "object" && typeof j.code === "number" && j.code !== 0) {
     const msg = where + ": " + j.code + " " + (j.msg ?? "");
     throw new DeepSeekApiError(j.code, msg.trim(), j.data);
   }
+  const bizErr = checkBizError(j);
+  if (bizErr) throw bizErr;
 }
 
 function baseHeaders(cred: DeepSeekCredential): Record<string, string> {
@@ -90,14 +150,27 @@ function baseHeaders(cred: DeepSeekCredential): Record<string, string> {
  *   3. 纯增量：
  *      {"v":"是一种"}
  */
-export function parseSseChunk(payload: string): {
+/** 跨 chunk 的解析状态：记录最近一个 fragment 的类型（path → type） */
+export interface SseParseState {
+  /** 最近一个片段的类型（RESPONSE / THINK / ...）；undefined 视为正文（兼容 V3） */
+  currentFragmentType?: string;
+}
+
+export function parseSseChunk(
+  payload: string,
+  state: SseParseState = {}
+): {
   text: string;
+  thinking: string;
   messageId?: number;
   done?: boolean;
 } {
   let text = "";
+  let thinking = "";
   let messageId: number | undefined;
   let done = false;
+  const isResponseType = () =>
+    state.currentFragmentType === undefined || state.currentFragmentType === "RESPONSE";
   for (const line of payload.split("\n")) {
     const l = line.trim();
     if (!l.startsWith("data:")) continue;
@@ -115,9 +188,19 @@ export function parseSseChunk(payload: string): {
     const resp = j.v?.response;
     if (resp) {
       if (typeof resp.message_id === "number") messageId = resp.message_id;
-      for (const f of resp.fragments ?? []) {
-        if (typeof f?.content === "string" && f.content) text += f.content;
+      // Bug6 + Bug1：THINK（思考链）不能混进正文；只接受 RESPONSE 或无 type 的旧格式
+      const frags = resp.fragments ?? [];
+      for (const f of frags) {
+        const isThink = f?.type === "THINK";
+        const c = f?.content;
+        if (typeof c === "string" && c) {
+          if (isThink) thinking += c;
+          else text += c;
+        }
       }
+      // 记录最新一个片段的类型，供后续无 type 的增量路径沿用
+      const lastFrag = frags[frags.length - 1];
+      if (lastFrag?.type) state.currentFragmentType = lastFrag.type;
       if (resp.status === "FINISHED") done = true;
       continue;
     }
@@ -127,7 +210,8 @@ export function parseSseChunk(payload: string): {
     // p 为 "response/status"、"quasi_status" 等元数据时跳过。
     if (typeof j.v === "string" && typeof j.p === "string") {
       if (j.p.indexOf("/content") >= 0) {
-        text += j.v;
+        if (isResponseType()) text += j.v;
+        else thinking += j.v;
       }
       if (j.p === "response/status" && j.v === "FINISHED") done = true;
       continue;
@@ -136,7 +220,10 @@ export function parseSseChunk(payload: string): {
     if (Array.isArray(j.v) && j.p === "response") {
       for (const item of j.v) {
         if (typeof item?.p === "string" && typeof item?.v === "string") {
-          if (item.p.indexOf("/content") >= 0) text += item.v;
+          if (item.p.indexOf("/content") >= 0) {
+            if (isResponseType()) text += item.v;
+            else thinking += item.v;
+          }
           if (item.p === "status" && item.v === "FINISHED") done = true;
           if (item.p === "quasi_status" && item.v === "FINISHED") done = true;
         }
@@ -144,9 +231,10 @@ export function parseSseChunk(payload: string): {
       continue;
     }
 
-    // 形式 3：纯增量 {v:"..."}
+    // 形式 3：纯增量 {v:"..."} — 沿用最近一次片段类型（Bug1）
     if (typeof j.v === "string") {
-      text += j.v;
+      if (isResponseType()) text += j.v;
+      else thinking += j.v;
       continue;
     }
 
@@ -155,7 +243,7 @@ export function parseSseChunk(payload: string): {
       if (typeof f?.content === "string" && f.content) text += f.content;
     }
   }
-  return { text, messageId, done };
+  return { text, thinking, messageId, done };
 }
 
 export function createClient(credOverride?: DeepSeekCredential): DeepSeekClient {
@@ -169,12 +257,15 @@ export function createClient(credOverride?: DeepSeekCredential): DeepSeekClient 
     return c!;
   };
 
-  async function postJson(path: string, body: unknown): Promise<any> {
+  async function postJson(path: string, body: unknown, signal?: AbortSignal): Promise<any> {
     const cred = getCred();
+    const timeout = AbortSignal.timeout(30_000);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const res = await fetch(BASE + path, {
       method: "POST",
       headers: baseHeaders(cred),
       body: JSON.stringify(body),
+      signal: combined,
     });
     const txt = await res.text();
     let json: any = null;
@@ -189,15 +280,15 @@ export function createClient(credOverride?: DeepSeekCredential): DeepSeekClient 
     return json;
   }
 
-  async function createSession(): Promise<string> {
-    const j = await postJson("/api/v0/chat_session/create", { character_id: null });
+  async function createSession(signal?: AbortSignal): Promise<string> {
+    const j = await postJson("/api/v0/chat_session/create", { character_id: null }, signal);
     const id = j?.data?.biz_data?.chat_session?.id ?? j?.data?.biz_data?.id;
     if (!id) throw new Error(`创建会话失败: ${JSON.stringify(j).slice(0, 200)}`);
     return String(id);
   }
 
-  async function getPowChallenge(targetPath: string): Promise<PowChallenge> {
-    const j = await postJson("/api/v0/chat/create_pow_challenge", { target_path: targetPath });
+  async function getPowChallenge(targetPath: string, signal?: AbortSignal): Promise<PowChallenge> {
+    const j = await postJson("/api/v0/chat/create_pow_challenge", { target_path: targetPath }, signal);
     const c = j?.data?.biz_data?.challenge;
     if (!c) throw new Error(`获取 PoW 挑战失败: ${JSON.stringify(j).slice(0, 200)}`);
     return {
@@ -225,13 +316,14 @@ export function createClient(credOverride?: DeepSeekCredential): DeepSeekClient 
     }
   ): Promise<DeepSeekReply> {
     const cred = getCred();
-    const sessionId = opts?.sessionId || (await createSession());
+    const sessionId = opts?.sessionId || (await createSession(opts?.signal));
     const targetPath = "/api/v0/chat/completion";
 
     // PoW
-    const challenge = await getPowChallenge(targetPath);
+    const challenge = await getPowChallenge(targetPath, opts?.signal);
     const answer = await solvePow(challenge);
     const powHeader = buildPowHeader(challenge, answer);
+    await new Promise((r) => setTimeout(r, powJitterMs()));
 
     const body = {
       chat_session_id: sessionId,
@@ -278,6 +370,8 @@ export function createClient(credOverride?: DeepSeekCredential): DeepSeekClient 
     let messageId: number | undefined;
     let emitted = "";
     let rawAll = "";
+    const parseState: SseParseState = {};
+    let thinking = "";
 
     while (true) {
       const { done, value } = await reader.read();
@@ -289,26 +383,11 @@ export function createClient(credOverride?: DeepSeekCredential): DeepSeekClient 
       if (!chunk) continue;
       rawAll += chunk + "\n";
 
-      // 缺口 1：流里可能直接返回业务错误（如 40303 CHALLENGE_REQUIRED）
-      // 形如 data: {"code":40303,"msg":"CHALLENGE_REQUIRED",...}
-      for (const l of chunk.split("\n")) {
-        const t = l.trim();
-        if (!t.startsWith("data:")) continue;
-        const payload = t.slice(5).trim();
-        if (!payload.startsWith("{")) continue;
-        try {
-          const obj = JSON.parse(payload);
-          if (typeof obj.code === "number" && obj.code !== 0) {
-            const msg = obj.msg ?? "";
-            const extra = obj.data ? JSON.stringify(obj.data).slice(0, 160) : "";
-            throw new DeepSeekApiError(obj.code, `${msg} ${extra}`.trim(), obj.data);
-          }
-        } catch (e) {
-          if (e instanceof DeepSeekApiError) throw e;
-        }
-      }
+      // 流里可能直接返回业务错误（如 40303）
+      throwIfBizErrorLines(chunk);
 
-      const r = parseSseChunk(chunk);
+      const r = parseSseChunk(chunk, parseState);
+      if (r.thinking) thinking += r.thinking;
       if (typeof r.messageId === "number") messageId = r.messageId;
       if (r.text) {
         text += r.text;
@@ -318,7 +397,30 @@ export function createClient(credOverride?: DeepSeekCredential): DeepSeekClient 
           opts?.onDelta?.(delta);
         }
       }
-      if (r.done) break;
+      if (r.done) {
+        try { reader.cancel().catch(() => {}); } catch {}
+        break;
+      }
+    }
+    // Bug5：循环结束后处理 buf 里没有换行结尾的最后一段
+    if (buf.trim()) {
+      rawAll += buf + "\n";
+      // Bug3：尾行同样要做业务错误检查（错误对象可能恰好最后一行且无换行）
+      throwIfBizErrorLines(buf);
+      const r = parseSseChunk(buf, parseState);
+      if (r.thinking) thinking += r.thinking;
+      if (typeof r.messageId === "number") messageId = r.messageId;
+      if (r.text) {
+        text += r.text;
+        if (text.length > emitted.length) {
+          const delta = text.slice(emitted.length);
+          emitted = text;
+          opts?.onDelta?.(delta);
+        }
+      }
+      if (r.done) {
+        try { reader.cancel().catch(() => {}); } catch {}
+      }
     }
 
     // 兜底：若整段响应只有一个错误对象（非 SSE），这里补检
@@ -328,12 +430,15 @@ export function createClient(credOverride?: DeepSeekCredential): DeepSeekClient 
         if (typeof obj.code === "number" && obj.code !== 0) {
           throw new DeepSeekApiError(obj.code, String(obj.msg ?? ""), obj.data);
         }
+        // Bug：code0 但嵌套 biz_code=5（user is muted）等非 SSE 错误
+        const bizErr = checkBizError(obj);
+        if (bizErr) throw bizErr;
       } catch (e) {
         if (e instanceof DeepSeekApiError) throw e;
       }
     }
 
-    return { text, sessionId, messageId };
+    return { text, thinking, sessionId, messageId };
   }
 
   return { createSession, ask };
