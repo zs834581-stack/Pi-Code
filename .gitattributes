@@ -9,3 +9,7 @@ bundled/packages/*/git-metadata/** -text
 # pi-DeepSeek solves its PoW challenge with a WASM module that is copied
 # verbatim to <agentDir>; any newline conversion would corrupt the binary.
 bundled/packages/*/assets/*.wasm -text
+
+# pi-provider-all carries the DeepSeek PoW wasm under providers/deepseek/;
+# same rule as above: the file is copied verbatim, never newline-converted.
+bundled/packages/*/providers/*/assets/*.wasm -text

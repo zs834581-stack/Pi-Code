@@ -2,16 +2,14 @@
  * Built-in skills and plugin packages (server-only fork glue).
  *
  * `bundled/skills/`, `bundled/packages/superpowers/`,
- * `bundled/packages/pi-workbuddy/`, `bundled/packages/pi-kimi/`,
- * `bundled/packages/pi-doubao/`, `bundled/packages/pi-qwen/`,
- * `bundled/packages/pi-deepseek/` and `bundled/packages/pi-web-access/` ship
- * with the source so a fresh install has the same 29 skills and all seven
- * provider/extension packages without cloning anything. pi-doubao and pi-qwen
- * carry their playwright runtime because their extensions import it at module
- * load time; pi-deepseek carries its `assets/pow.wasm` (required by its PoW
- * solver) plus playwright for its browser-based login script; pi-web-access
- * carries its five web-extraction deps and the librarian skill it registers.
- * The SDK's
+ * `bundled/packages/pi-provider-all/` and `bundled/packages/pi-web-access/`
+ * ship with the source so a fresh install has the same 29 skills and all
+ * three provider/extension packages without cloning anything. pi-provider-all
+ * is a five-in-one provider bundle (WorkBuddy, Kimi, DeepSeek, Qwen, Doubao)
+ * whose extensions import playwright at module load time, so the runtime
+ * ships under node_modules/ together with the DeepSeek PoW wasm
+ * (`providers/deepseek/assets/pow.wasm`); pi-web-access carries its five
+ * web-extraction deps and the librarian skill it registers. The SDK's
  * DefaultResourceLoader / DefaultPackageManager read them from `agentDir`, so
  * this module stages the bundled files there once, before any loader runs.
  *
@@ -49,6 +47,15 @@ export interface BundledPackageSpec {
 	 * registers the same provider and slash commands twice.
 	 */
 	replaces?: readonly string[];
+	/**
+	 * `settings.json` package sources (URLs) this package replaces. When the
+	 * bundled set changes — e.g. five single-provider packages were merged
+	 * into one multi-provider package — the old entries must not stay beside
+	 * the new one: the SDK would load the same provider extensions twice and
+	 * register duplicate providers and slash commands. Matching entries are
+	 * migrated in place (same semantics as `replaces`, but for URLs).
+	 */
+	supersedes?: readonly string[];
 }
 
 export const BUNDLED_PACKAGES: readonly BundledPackageSpec[] = [
@@ -58,48 +65,26 @@ export const BUNDLED_PACKAGES: readonly BundledPackageSpec[] = [
 		cache: join("git", "github.com", "obra", "superpowers"),
 	},
 	{
-		// pi-WorkBuddy is a provider extension (WorkBuddy/CodeBuddy OAuth login),
-		// not a skills pack, so it adds no skills to the 27 counted by the tests.
-		source: "https://github.com/zs834581-stack/pi-WorkBuddy",
-		dir: "pi-workbuddy",
-		cache: join("git", "github.com", "zs834581-stack", "pi-WorkBuddy"),
-	},
-	{
-		// pi-Kimi reads the Kimi desktop daimon key and publishes a `kimi`
-		// provider. It was previously installed from a local dev directory;
-		// that entry is migrated so the bundled copy is the only one loaded.
-		source: "https://github.com/zs834581-stack/pi-Kimi",
-		dir: "pi-kimi",
-		cache: join("git", "github.com", "zs834581-stack", "pi-Kimi"),
-		replaces: ["pi-provider-kimi", "pi-Kimi"],
-	},
-	{
-		// pi-Doubao reuses the Doubao web login and signs chat requests in a
-		// Playwright browser. It imports playwright at module load time, so the
-		// bundle ships playwright + playwright-core under node_modules/.
-		source: "https://github.com/zs834581-stack/pi-doubao",
-		dir: "pi-doubao",
-		cache: join("git", "github.com", "zs834581-stack", "pi-doubao"),
-		replaces: ["pi-provider-doubao", "pi-doubao"],
-	},
-	{
-		// pi-Qwen drives the Qwen web app in a real Chrome profile and reads
-		// the reply from the DOM. Like pi-Doubao it imports playwright at
-		// module load time, so the runtime ships under node_modules/.
-		source: "https://github.com/zs834581-stack/pi-Qwen",
-		dir: "pi-qwen",
-		cache: join("git", "github.com", "zs834581-stack", "pi-Qwen"),
-		replaces: ["pi-provider-qwen", "pi-Qwen"],
-	},
-	{
-		// pi-DeepSeek uses a pure-HTTP channel: its PoW challenge is solved
-		// locally via assets/pow.wasm, so that file must ship with the bundle.
-		// login.mjs (browser-based first-time login) imports playwright, which
-		// is carried under node_modules/ alongside the extension source.
-		source: "https://github.com/zs834581-stack/pi-deepseek",
-		dir: "pi-deepseek",
-		cache: join("git", "github.com", "zs834581-stack", "pi-deepseek"),
-		replaces: ["pi-provider-deepseek", "pi-DeepSeek", "pi-deepseek"],
+		// pi-provider-all is a five-in-one provider bundle (WorkBuddy CN+Global,
+		// Kimi, DeepSeek, Qwen, Doubao) that replaces the five single-provider
+		// packages previously bundled here. Its `pi.extensions` field loads each
+		// provider's src/index.ts separately, so five packages became one clone.
+		// It imports playwright at module load time (browser-based logins), so
+		// the runtime ships under node_modules/, and it solves DeepSeek's PoW
+		// challenge locally via providers/deepseek/assets/pow.wasm.
+		source: "https://github.com/zs834581-stack/pi-provider-all",
+		dir: "pi-provider-all",
+		cache: join("git", "github.com", "zs834581-stack", "pi-provider-all"),
+		replaces: ["pi-provider-all", "pi-provider-kimi", "pi-provider-doubao",
+			"pi-provider-qwen", "pi-provider-Qwen", "pi-provider-deepseek",
+			"pi-provider-DeepSeek", "pi-provider-workbuddy", "pi-WorkBuddy"],
+		supersedes: [
+			"https://github.com/zs834581-stack/pi-WorkBuddy",
+			"https://github.com/zs834581-stack/pi-Kimi",
+			"https://github.com/zs834581-stack/pi-doubao",
+			"https://github.com/zs834581-stack/pi-Qwen",
+			"https://github.com/zs834581-stack/pi-deepseek",
+		],
 	},
 	{
 		// pi-web-access is a web-research extension (web_search, code_search,
@@ -260,6 +245,22 @@ function registerBundledPackages(settingsPath: string, specs: readonly BundledPa
 		const migrated = packages.map((entry) => {
 			if (!isLegacyLocalEntry(entry, aliases)) return entry;
 			// Keep autoload/extensions/skills/... — only the source is replaced.
+			return isRecord(entry) ? { ...entry, source: spec.source } : spec.source;
+		});
+		if (migrated.some((entry, index) => entry !== packages[index])) {
+			packages = migrated;
+			changed = true;
+		}
+	}
+	// Same idea for removed bundled URLs: an old single-provider package URL
+	// left beside the merged package would load the same extensions twice.
+	for (const spec of specs) {
+		const superseded = spec.supersedes;
+		if (superseded === undefined || superseded.length === 0) continue;
+		const keys = new Set(superseded.map(packageKey));
+		const migrated = packages.map((entry) => {
+			const source = sourceKey(entry);
+			if (source === undefined || !keys.has(packageKey(source))) return entry;
 			return isRecord(entry) ? { ...entry, source: spec.source } : spec.source;
 		});
 		if (migrated.some((entry, index) => entry !== packages[index])) {
