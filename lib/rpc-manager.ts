@@ -77,6 +77,7 @@ import { isAutoTitleEnabled } from "./session-title-settings";
 import { resolveShellTools } from "./powershell-settings";
 import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
+import { createAdaptiveResourcesExtension } from "./adaptive-resources-extension";
 import { createArtifactGuideExtension } from "./artifact-guide-extension";
 import { createPiWebBuiltinExtensions, createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
 import { createPiWebRsiExtension } from "./rsi-extension";
@@ -3843,6 +3844,7 @@ export async function startRpcSession(
         : {
             extensionFactories: [
               ...(builtins?.extensions ?? []),
+              createAdaptiveResourcesExtension(),
               createPiWebRsiExtension(),
               createReadOnlyMcpPolicyExtension(),
               createArtifactGuideExtension(),

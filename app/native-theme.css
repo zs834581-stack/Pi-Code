@@ -12119,3 +12119,131 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   color: var(--text-muted);
   font-size: 13px;
 }
+
+/* Mission Control 指挥台 — components/mission-control/MissionControlView.tsx */
+.mc-root {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-sticky);
+  overflow-y: auto;
+  background: var(--bg);
+  color: var(--text);
+  outline: none;
+}
+.mc-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 20px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 28px 32px 18px;
+  border-bottom: 1px solid var(--hairline);
+}
+.mc-title { margin: 0; font-size: 20px; font-weight: var(--fw-semibold); }
+.mc-subtitle { margin: 6px 0 0; color: var(--text-muted); font-size: var(--fs-small); }
+.mc-totals { display: flex; flex-wrap: wrap; gap: 18px; }
+.mc-stat { display: flex; flex-direction: column; align-items: flex-start; min-width: 54px; }
+.mc-stat-value { font-size: 22px; font-weight: var(--fw-semibold); line-height: 1.1; }
+.mc-stat-label { color: var(--text-muted); font-size: var(--fs-caption); margin-top: 2px; }
+.mc-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 32px;
+}
+.mc-filters { display: flex; gap: 6px; flex-wrap: wrap; }
+.mc-filter, .mc-refresh {
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  padding: 5px 12px;
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
+.mc-filter:hover, .mc-refresh:hover { border-color: var(--accent); }
+.mc-filter-active { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.mc-error, .mc-empty { padding: 22px 32px; color: var(--text-muted); font-size: var(--fs-small); }
+.mc-error { color: var(--danger); }
+.mc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 16px;
+  padding: 0 32px 32px;
+}
+.mc-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md, 10px);
+  background: var(--bg-secondary);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.mc-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.mc-card-title-wrap { display: flex; flex-direction: column; min-width: 0; gap: 3px; }
+.mc-card-title {
+  border: 0; background: none; padding: 0; text-align: left; cursor: pointer;
+  color: var(--text); font-size: 15px; font-weight: var(--fw-medium);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mc-card-title:hover { color: var(--accent); }
+.mc-card-meta { color: var(--text-muted); font-size: var(--fs-caption); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-badge { font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
+.mc-progress { display: flex; align-items: center; gap: 10px; }
+.mc-progress-track { flex: 1; height: 6px; border-radius: 3px; background: var(--hairline); overflow: hidden; }
+.mc-progress-fill { display: block; height: 100%; background: var(--accent); }
+.mc-progress-label { color: var(--text-muted); font-size: var(--fs-caption); white-space: nowrap; }
+.mc-agents { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.mc-agent { border-top: 1px solid var(--hairline); padding-top: 8px; }
+.mc-agent-line { display: flex; align-items: center; gap: 8px; }
+.mc-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; flex: none; }
+.mc-dot-live { animation: mc-pulse 1.1s ease-in-out infinite; }
+@keyframes mc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.mc-agent-name {
+  border: 0; background: none; padding: 0; cursor: pointer; color: var(--text);
+  font-size: var(--fs-small); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mc-agent-name:hover { color: var(--accent); }
+.mc-agent-profile { color: var(--text-muted); font-size: var(--fs-caption); margin-left: auto; white-space: nowrap; }
+.mc-agent-time { color: var(--text-muted); font-size: var(--fs-caption); white-space: nowrap; }
+.mc-agent-detail { padding: 8px 0 4px 17px; display: flex; flex-direction: column; gap: 6px; }
+.mc-agent-task { color: var(--text-muted); font-size: var(--fs-caption); }
+.mc-agent-result, .mc-agent-error {
+  margin: 0; padding: 8px 10px; border-radius: var(--radius-sm);
+  background: var(--bg); border: 1px solid var(--hairline);
+  font-size: var(--fs-caption); white-space: pre-wrap; word-break: break-word;
+  max-height: 180px; overflow-y: auto;
+}
+.mc-agent-error { color: var(--danger); }
+.mc-agent-actions { display: flex; gap: 14px; }
+.mc-link { border: 0; background: none; padding: 0; cursor: pointer; color: var(--accent); font-size: var(--fs-caption); }
+.mc-link:hover { text-decoration: underline; }
+.mc-link-danger { color: var(--danger); }
+.mc-link:disabled { opacity: 0.5; cursor: default; }
+.mc-card-actions { display: flex; justify-content: flex-end; }
+
+/* Mission Control 内嵌对话面板：主会话的指挥对话/调用，及子 Agent 的消息流 */
+.mc-conversation { display: flex; flex-direction: column; }
+.mc-conversation-toggle {
+  display: flex; align-items: center; gap: 6px;
+  border: 0; background: none; padding: 0; cursor: pointer;
+  color: var(--accent); font-size: var(--fs-small); text-align: left;
+}
+.mc-conversation-toggle:hover { text-decoration: underline; }
+.mc-conversation-caret { display: inline-block; width: 10px; flex: none; }
+.mc-embedded-chat {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 460px;
+  min-height: 260px;
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--bg);
+}
+.mc-agent-detail .mc-embedded-chat { height: 400px; }
