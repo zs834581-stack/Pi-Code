@@ -64,6 +64,21 @@ Coverage:
   collapse/expand draft preservation, countdown display, and server-side expiry.
 - The MCP manager renders configured servers in a master-detail layout and
   never shows credential-bearing HTTP query strings.
+- The RSI flywheel is wired end to end (`e2e/rsi.mjs`): a completed session is
+  solidified from the session row menu into `evals/solidified.jsonl`, a
+  proposal-only `/rsi-improve` run leaves `report.json` + `baseline.md` +
+  `candidate.md` with the difference confined to the managed block, the
+  observation panel renders the same numbers the API returns, rolling back an
+  applied record restores the skill file byte-for-byte, and the panel's Export
+  download re-imports through its own Import picker (duplicates recognised, then
+  a new row merged in and visible in the list).
+
+`e2e/rsi.mjs` runs standalone (`npm run test:e2e:rsi`) and makes no model calls
+and no `pi` CLI calls — it uses the proposal-only path, so it is fast, free and
+deterministic. It points `PI_RSI_DIR` at its own temp directory and seeds the
+experiences, the eval case, the session and one already-applied improvement.
+Pass `--keep` to keep that temp agent dir for inspection. When Playwright's own
+Chromium is not downloaded, the script falls back to an installed Edge/Chrome.
 
 Model prompts, live model streaming, and agent execution are outside this suite.
 Failures save a screenshot, Playwright trace, and server log under

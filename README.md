@@ -1,21 +1,105 @@
-# Pi Agent
+# Pi Agent (RSI Edition)
 
 **English** | [简体中文](./README.zh-CN.md)
 
-`pi-agent-desktop` is a local AI agent desktop app for macOS and Windows. It packages the agent capabilities of [pi](https://github.com/earendil-works/pi) into a standalone, installable application.
+A local AI agent desktop app for macOS and Windows — with **recursive self-improvement (RSI/RRSI)** built in. It packages [pi](https://github.com/earendil-works/pi) into an installable application and adds a fork-layer subsystem that lets the agent **learn from its own sessions and improve its own skills**, with a gated, auditable, rollback-able evidence regime.
 
-## Features
+> This is the RSI fork: the agent does not just run tasks — it accumulates experience, distills it into skills, and proposes self-modifications that are replayed against eval tasks and promoted only when the gain is provable.
+
+## Why this fork: RSI / RRSI
+
+Two independent, closed-loop mechanisms run on top of the stock agent:
+
+1. **Experience loop (always on)** — extract lessons from finished sessions → credit and score them → store them in `experience.jsonl` → inject the most relevant ones into future sessions' system prompts. No extra model round-trips per turn.
+2. **Improvement pipeline (`/rsi-improve`, on demand)** — propose a self-modification to a skill, replay it against eval tasks, gate it on *provable* gain, then promote it. Every run produces a full report, a baseline↔candidate diff, and a one-command rollback.
+
+The improvement pipeline is itself recursively improved: the engine is fed back its own behavioral contrast and confirmed directions, uses two-lens (invariant + domain) proposal scoping, and can chain multiple gated rounds — a recursive self-improvement (RRSI) loop layered on the evidence regime.
+
+### The experience lifecycle
+
+```text
+extract → recall → credit → score → consolidate → merge → store
+```
+
+- `before_agent_start` recalls up to `PI_RSI_IMPROVE_MAX_EXPERIENCES` (default ≤5) relevant lessons and injects them into the system prompt — **zero extra LLM calls**.
+- `agent_settled` extracts new lessons in a background, fire-and-forget call (≤1 per round, only when a signal is present); it never blocks the next message. Failed extractions queue in `pending/` for retry.
+- `reliability = (succeeded+1)/(total+2)`; combined score uses `weight` + `reliability`. Duplicates merge above `PI_RSI_MERGE_THRESHOLD`.
+- Secrets (API keys, JWTs, bearer tokens, emails, local paths) are redacted before a lesson is written or exported.
+
+### The gated improvement pipeline
+
+```text
+propose → replay → gate → promote   (with rollback at every step)
+```
+
+- **Eval cases** (`~/.pi/agent/rsi/evals/*.jsonl`): author them by hand or solidify any completed session into a regression case from the session right-click menu (`autoRubric` drafts a `model_rubric`). Each case carries a `split` of `train | gate | sealed`.
+- **Replay**: run the candidate against the eval set with `PI_RSI_EVAL_RUNS` rollouts (default 3), bounded by call/timeout limits; a configurable `pi` CLI or the bundled CLI is preferred, otherwise replay runs in-process through the pi SDK.
+- **Gate** (`decideImprovement`): enforces `minCases`, `minRuns`, measurable gain, win fraction, and a regression cap. With `tasks === 0` it refuses to promote — no eval cases, no self-edit.
+- **Promote**: writes `improvements/<id>/` with `report.json`, `baseline.*`, `candidate.*`, `applied.json`. The Settings panel renders the diff, the gate reason, and a per-run rollback button.
+
+Only the text between `<!-- rsi:begin -->` and `<!-- rsi:end -->` in a project skill (`<cwd>/.pi/skills/<name>/SKILL.md`) may be rewritten; everything a human wrote outside the block is preserved byte-for-byte.
+
+### Trustworthy gain — credibility safeguards (R8/R9/R10)
+
+A single run is only meaningful if the gain is real. Three derived-from-RSIHub safeguards make promotion credible:
+
+- **R8 — sealed eval split.** `sealed` cases are replayed and reported (`sealedSummary`) but never feed the gate, so a held-out regression cannot be hidden and a feedback-only gain cannot masquerade as generalization.
+- **R9 — run provenance.** Every report carries an `identity` (eval-set / gate hashes, judge model, runtime). Reports with different identities are flagged as not comparable.
+- **R10 — noise baseline.** `PI_RSI_EVAL_CONTROL_RUNS` replays the *unmodified* skill to measure run-to-run variance; a gain below `2σ` is rejected as noise (unchanged agents typically swing 12–18.9%).
+
+### Robustness — frozen evaluator, declared surface, genealogy (R11–R13)
+
+- **R13 — frozen evaluator.** Once a case is `sealed`, its text, rubric and split are read-only (content checksum + lock, single write choke point). Conflicting writes get **403**, and improve aborts if the sealed set is tampered with — a gain can no longer be manufactured by quietly relaxing the gate's inputs.
+- **R12 — declared surface + guardrails.** The candidate is confined to a declared mutation surface, and near-duplicate candidates are skipped. The guardrail is checked **before** `force`, so it cannot be bypassed by the override.
+- **R11 — candidate genealogy.** `lineage.json` records every run as a node (parent id, version, candidate hash, gate outcome), derives the champion, and builds a cycle-safe evolution tree. A new run can branch from a chosen parent's candidate.
+
+### Feedback & recursive scaling (Harness2 borrowings)
+
+Influenced by the *Harness2: Recursive Agent Harnessing* paper, five opt-in mechanisms sharpen the improver without weakening the evidence regime:
+
+- **Two-lens scoping** — the proposer considers cross-domain (invariant) defects and task-specific (domain) defects separately.
+- **Behavioral contrast** — task-free before/after outcome signals are fed back as positive evidence for the next round.
+- **Recursive rounds** — `recursionDepth` (1–5) chains fully-gated improvement steps; stop on the first rejection.
+- **Anonymous selection** — the best round is chosen by score alone, without source identifiers.
+- **Adoption ≠ optimality** — reports mark a promoted change as *selected by the gate, not proven optimal*.
+
+These live entirely in `lib/rsi-recursion.ts` (fork glue); the default single-round pipeline is unchanged.
+
+### Observation, auto-learning & scheduling
+
+- **Experience health (R2)** — adoption/success rates, freshness buckets, "zombie" lessons (recalled but never used, with one-click archive), and best/worst converters in Settings › RSI.
+- **Event-driven auto-learn (R7)** — consolidate / improve / eval-solidify triggered by `agent_settled` or `session_shutdown`, bounded by cooldown / daily cap / `requireEvals`.
+- **Scheduled RSI tasks** — a task can run consolidate / extract / improve headlessly (`rsiIntent`), with no chat session and no tokens spent on a prompt.
+- **Skill skeletons (A3)** — distill proven experiences into a project `SKILL.md` (preview before writing; regeneration touches only the managed block).
+- **Portable store (R6)** — export/import the whole experience store as JSON/JSONL (merge or replace, with `dryRun` preview).
+
+### Where RSI data lives
+
+Everything is under `PI_RSI_DIR` (default `~/.pi/agent/rsi`): `experience.jsonl`, `archive/`, `evals/`, `improvements/<id>/`, `pending/`, `lineage.json`, plus settings in `rsi-config.json` (file values override env vars). Manage it all in **Settings › RSI**.
+
+**Commands**: `/rsi-status`, `/rsi-remember`, `/rsi-credit`, `/rsi-extract`, `/rsi-consolidate`, `/rsi-improve`.
+**Tools**: `rsi_remember` (store) and `rsi_recall` (search across all projects).
+**Developer checks**: `npm run rsi:smoke` (proposal-only, no model/CLI), `npm run test:e2e:rsi` (full closed-loop E2E), `npm run rsi:sync:check` (vendored engine integrity), `npm run lint:rsi`.
+
+`lib/pi-rsi/` is a vendored upstream copy managed through `rsi:sync` + recorded patches (`UPSTREAM.md`); all fork-only behavior lives in `lib/rsi-*.ts`. Do not install a second copy of pi-rsi in the same project — duplicate command registration is unsupported.
+
+The complete design record is in [`docs/agents/rsi.md`](./docs/agents/rsi.md) and [`rsi-roadmap.md`](./docs/agents/rsi-roadmap.md) (R1–R13 closed).
+
+## Built-in packages
+
+Bundled at first run into the Pi data directory: `superpowers` (workflow skills), `pi-provider-all` (five-in-one provider extension for Kimi, Doubao, Qwen, DeepSeek and WorkBuddy, with in-app login), and `pi-web-access` (web-access skill + extension).
+
+## Base app capabilities (from Pi / pi-web)
+
+The RSI layer runs on a full-featured Pi desktop:
 
 - Browse and resume past Pi sessions by project, without digging through terminal history or `.jsonl` files.
-- Talk to the agent in real time inside a desktop window, with thinking, tool calls, context usage, cost, and compaction state all visible.
-- Continue from any earlier message as a branch, or fork the conversation into an independent session.
-- Manage models, OAuth/API keys, custom model configuration, skills, and plugins.
-- Switch Git worktrees from the sidebar and browse project files.
-- Scheduled tasks: run a saved prompt in a new session on a schedule (hourly, daily, weekly, a custom cron expression, or once). They run while the app is open, even with its window hidden, default to read-only tools, catch up once after a sleep, and notify you when a run succeeds or fails.
-- Preview source code, diffs, Markdown, images, audio, PDF, and DOCX files.
-- Dark mode, automatic session naming, a completion sound, and restored run state.
-- A weekly check of the latest stable `pi-agent-desktop` GitHub Release, with an in-app notice only when the installed app is older.
-- One upgrade button installs a complete, signed new build of Pi Agent and restarts automatically.
+- Talk to the agent in real time in a desktop window — thinking, tool calls, context usage, cost and compaction all visible; branch from any message or fork into a new session.
+- Manage models, OAuth/API keys, custom models, skills and plugins.
+- Switch Git worktrees from the sidebar; preview source, diffs, Markdown, images, audio, PDF and DOCX.
+- Preview inline HTML/SVG/React artifacts with a sandboxed runtime.
+- Scheduled tasks on a schedule (hourly, daily, weekly, cron or once), running while the app is open.
+- Dark mode, automatic session naming, completion sound, restored run state, and in-app signed upgrades.
 
 ![Pi Agent light mode](./docs/screenshots/pi-agent-light.webp)
 
@@ -31,212 +115,95 @@ Repository: [abcwyc/pi-agent-desktop](https://github.com/abcwyc/pi-agent-desktop
 
 Builds are available from [GitHub Releases](https://github.com/abcwyc/pi-agent-desktop/releases):
 
-- Mac: download the `aarch64.dmg` on Apple Silicon or the `x64.dmg` on an Intel Mac, open it, and drag the app into `Applications`. Intel builds start with 0.8.5; earlier releases are Apple Silicon only.
-- Mac with [Homebrew](https://brew.sh): install from this repository's tap. The tap is added from the repo URL, so the first command is needed once:
+- Mac: `aarch64.dmg` on Apple Silicon or `x64.dmg` on Intel; open it and drag the app into `Applications`. Intel builds start at 0.8.5.
+- Mac with [Homebrew](https://brew.sh) (once to add the tap):
 
   ```bash
   brew tap abcwyc/pi-agent-desktop https://github.com/abcwyc/pi-agent-desktop
   brew install --cask pi-agent
   ```
 
-  The app upgrades itself from Settings, so `brew upgrade` leaves it alone unless you pass `--greedy`. `brew uninstall --cask --zap pi-agent` removes the app and its window state but never `~/.pi`, which the pi CLI shares.
-- Linux x64: download the `.deb` package and install it with your distribution's package manager. A community-maintained Flatpak is also available at [flatpark.org](https://flatpark.org/apps/io.github.abcwyc.pi-agent-desktop/) — not an official release, but Flatpak works across most distributions and handles updates for you.
+  The app upgrades itself from Settings, so `brew upgrade` leaves it alone unless `--greedy`. `brew uninstall --cask --zap pi-agent` keeps `~/.pi`.
+- Linux x64: install the `.deb` with your package manager; a community Flatpak exists at [flatpark.org](https://flatpark.org/apps/io.github.abcwyc.pi-agent-desktop/).
+- Windows x64: run the `x64-setup.exe` installer (it installs WebView2 if missing).
 
-- Windows x64: download the installer whose name ends in `x64-setup.exe` and run it. The installer pulls in Microsoft WebView2 when it is missing.
+Official releases support macOS 11+ (Apple Silicon / Intel), Windows 10/11 x64, and Linux x64 with WebKitGTK 4.1 + GTK 3. The package bundles the Next.js server, Node.js runtime and Pi SDK, so no separate terminal or Node.js install is needed.
 
-Official releases support Macs (Apple Silicon or Intel) running macOS 11 or later, Windows 10/11 x64, and Linux x64 distributions with WebKitGTK 4.1 and GTK 3. The desktop package bundles the Next.js server, the Node.js runtime, and the current Pi SDK, so the local server starts with the app — no separate terminal, Node.js installation, or manually started web server is required.
+> Installing Pi Agent gives you the agent inside the app but does not install a global `pi` command; see the [pi project](https://github.com/earendil-works/pi) to install the CLI separately.
 
-> Installing Pi Agent gives you the agent inside the app, but it does not install a global `pi` command. If you also want the Pi CLI in your terminal, install it separately by following the [pi project](https://github.com/earendil-works/pi) instructions.
-
-> **macOS blocks the first launch**: the macOS build is not yet signed with an Apple Developer ID or notarized, so Gatekeeper may say the developer cannot be verified or that the app "is damaged and can't be opened" (Homebrew installs included). Click "Open Anyway" in System Settings › Privacy & Security, or run:
->
-> ```bash
-> xattr -dr com.apple.quarantine "/Applications/Pi Agent.app"
-> ```
-
-Before signed auto-updates can be used for the first time, an older build without the updater has to be replaced by manually installing a signed one. Upgrades then happen from Settings.
+> **macOS blocks the first launch** (unsigned/unnotarized): click "Open Anyway" in System Settings › Privacy & Security, or run `xattr -dr com.apple.quarantine "/Applications/Pi Agent.app"`.
 
 ### Use Existing Pi Data
 
-Pi Agent reads Pi's local data directory by default:
+Pi Agent reads Pi's local data directory `~/.pi/agent/`; sessions live under `~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl`. Existing sessions, models and authentication are picked up automatically. Set `PI_CODING_AGENT_DIR` to use another directory. Keys and session data stay on your machine; the file-browsing API is restricted to the current session, selected project and explicitly authorized directories.
 
-```text
-~/.pi/agent/
-```
+## Configuration (`PI_RSI_*` highlights)
 
-Sessions normally live under:
+- Data/model: `PI_RSI_DIR`, `PI_RSI_MODEL`, `PI_RSI_SKILL`, `PI_RSI_PI_BIN`.
+- Experience loop: `PI_RSI_AUTO_EXTRACT` (`off|signal|always`, default `signal`), `PI_RSI_MAX_ACTIVE`, `PI_RSI_MERGE_THRESHOLD`, `maintenance.autoRetryPending`.
+- Eval/improve: `PI_RSI_EVAL_RUNS`, `PI_RSI_EVAL_MAX_CALLS`, `PI_RSI_IMPROVE_MAX_EXPERIENCES`.
+- Credibility: `PI_RSI_EVAL_CONTROL_RUNS` (noise baseline, default `0`).
+- Gate: `PI_RSI_GATE_MIN_CASES`, `PI_RSI_GATE_MIN_GAIN`, `PI_RSI_GATE_MIN_WIN_FRACTION`, `PI_RSI_GATE_MAX_REGRESSIONS`.
 
-```text
-~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl
-```
-
-If you have used Pi on this machine before, the app picks up your existing sessions, models, and authentication after installation. Set `PI_CODING_AGENT_DIR` to point at a different Pi agent data directory.
-
-Model keys and session data stay on your machine. The file-browsing API only allows access to the current session, the selected project, and explicitly authorized working directories.
-
-## Update Checks And Upgrades
-
-Pi Agent checks the latest stable release of `abcwyc/pi-agent-desktop` at most once every seven days:
-
-- `abcwyc/pi-agent-desktop`
-- `earendil-works/pi`
-- `agegr/pi-web`
-
-The versioning and upgrade rules are:
-
-1. The latest stable `pi-agent-desktop` release is the only source used for update reminders.
-2. The upgrade button in Settings becomes enabled only when the installed desktop app version is older.
-3. When several components need updating, the release automation syncs and verifies them in the order `pi → pi-web → pi-agent-desktop`.
-4. Nothing patches an individual JavaScript package inside an installed app. The app downloads one complete signed build containing all three components at their latest versions.
-5. The app restarts after installation, so all three components land in the same verified release state at once.
-
-This keeps the components in a desktop install consistent, and avoids the runtime incompatibilities that come from swapping `pi` or `pi-web` on their own.
-
-If a new upstream version has been detected but the signed `pi-agent-desktop` release containing it is not published yet, Settings says that no signed complete build is installable for now. The app never falls back to downloading unsigned files or partially overwriting dependencies.
-
-The full sync, signing, and release configuration is described in [Desktop updates and releases](./docs/desktop-updates.md).
+All settings are editable in **Settings › RSI** (file values in `rsi-config.json` override env vars).
 
 ## HTTP Proxy
 
-Turn on **Settings › General › Network proxy** and enter an address such as `http://127.0.0.1:7890` to send this app's outbound requests through an HTTP(S) proxy: model APIs, model lists, sign-in, update checks, and commands the agent or a terminal starts afterwards. Other apps keep their direct connection, so no TUN mode is needed. The change applies immediately; `localhost` and `127.0.0.1` always bypass the proxy, and **Test connection** reports whether the proxy works. The setting is stored in `~/.pi/agent/pi-web/settings.json` (`networkProxy`).
-
-When the switch is off, the standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables still apply, then `httpProxy` from pi's `settings.json`. For example, when starting the dev server from a terminal:
-
-```bash
-HTTP_PROXY=http://127.0.0.1:7890 \
-HTTPS_PROXY=http://127.0.0.1:7890 \
-NO_PROXY=localhost,127.0.0.1 \
-npm run dev
-```
+Enable **Settings › General › Network proxy** and enter e.g. `http://127.0.0.1:7890` to route this app's outbound requests through an HTTP(S) proxy; other apps keep their direct connection. `localhost`/`127.0.0.1` always bypass it, and **Test connection** verifies it. Stored in `~/.pi/agent/pi-web/settings.json` (`networkProxy`). When off, the standard `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` variables and pi's `httpProxy` still apply.
 
 ## Local Development
 
-### Requirements
-
-- macOS 11+ (Apple Silicon or Intel), Windows 10/11 x64, or Linux x64 with WebKitGTK 4.1 and GTK 3
-- Node.js 22 (recommended)
-- npm
-- Rust 1.85+
-- macOS: Xcode Command Line Tools
-- Windows: Microsoft C++ Build Tools and WebView2
-- Linux: GTK/WebKitGTK development packages
-
-### Start The Web Dev Server
+Requirements: macOS 11+, Windows 10/11 x64, or Linux x64 (WebKitGTK 4.1 + GTK 3); Node.js 22; npm; Rust 1.85+ (plus the platform's native build tools).
 
 ```bash
-npm install
-npm run dev
+npm install && npm run dev          # dev server at http://localhost:30141
+npm run desktop:dev                 # open in a native Tauri window
+npm test && npm run lint            # tests (incl. RSI + components) and lint (incl. rsi:sync:check, lint:rsi)
 ```
 
-The dev server runs at [http://localhost:30141](http://localhost:30141) and does not open a browser. `npm run web` starts the same loopback server and opens `http://127.0.0.1:30141` in the desktop browser after it is ready. From WSL that is the Windows browser. See [Web profile](./docs/web-profile.md).
-
-Do not run `next build` or `npm run build` during normal development. They write into `.next/` and can disrupt a running dev server; production builds are done by the desktop preparation script or by CI.
-
-### Network Exposure (LAN)
-
-`npm run dev` and `npm start` listen on `127.0.0.1` only. `npm run dev:lan`, `npm run start:lan` and `pi-web -H 0.0.0.0` listen on every interface. Pi Agent can run shell commands (the terminal tab and the agent's own tools) and read files as you, so **anyone who can reach the port gets the same access**. Before using a LAN mode, set a password:
+`npm run dev` / `npm start` bind to `127.0.0.1` only. LAN modes (`dev:lan`, `start:lan`) listen on all interfaces — **set `PI_WEB_PASSWORD` first**, as anyone who can reach the port gets your shell/file access. See [Web profile](./docs/web-profile.md).
 
 ```bash
-PI_WEB_PASSWORD='choose-a-long-passphrase' npm run dev:lan
+npm run desktop:build               # .app/.dmg, NSIS -setup.exe, or .deb
 ```
 
-With `PI_WEB_PASSWORD` set, the browser asks for it on first visit and failed attempts are throttled. The connection is still plain HTTP, so put it behind HTTPS or a trusted VPN, and use `PI_WEB_ALLOWED_HOSTS` (comma-separated) to allow a DNS name other than an IP address. Without a password the launcher refuses to listen beyond loopback; on a network you trust, `PI_WEB_ALLOW_UNAUTHENTICATED=1` starts it anyway with a warning. The packaged desktop app is unaffected: it binds to loopback and authenticates the WebView with a per-process token.
+Local builds do not register the production updater. Official releases inject the updater key through GitHub Actions and sign the build.
 
-### Start Desktop Dev Mode
+## Update Checks And Upgrades
 
-```bash
-npm run desktop:dev
-```
-
-This starts the existing Next.js dev server and opens it in a native Tauri window, without producing an installer.
-
-### Common Checks
-
-```bash
-# Node tests (identical to the CI sync gate, including components/ tests)
-npm test
-
-# TypeScript
-node_modules/.bin/tsc --noEmit
-
-# ESLint and the branding protection test
-npm run lint
-
-# Divergence from pi-web upstream, split into "styling" and "structural" changes
-npm run drift
-
-# Rust/Tauri
-cargo fmt --check --manifest-path src-tauri/Cargo.toml
-cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
-
-# Verify the bundled components match the latest stable releases
-npm run release:verify
-```
-
-`release:verify` reaches GitHub and requires the bundled `pi` and `pi-web` to match their latest stable releases exactly, while also checking the component manifest against the actual dependencies.
-
-## Desktop Packaging
-
-```bash
-npm run desktop:build
-```
-
-The desktop build:
-
-1. Generates the Next.js standalone server in an isolated directory.
-2. Bundles the Node.js runtime for the current architecture.
-3. Places the server and runtime into the app as Tauri resources.
-4. Produces `.app`, `.dmg`, and updater artifacts for Apple Silicon and Intel Macs; an NSIS `-setup.exe` plus updater artifacts on Windows x64; and a `.deb` package on Linux x64.
-
-On Linux, the package requires a WebKitGTK 4.1 runtime and GTK 3. It includes the Node.js runtime, so users do not need to install Node.js separately.
-
-Local builds do not register the production updater and cannot accept official updates. Official releases must inject the updater public key through GitHub Actions and sign with the matching private key.
+The app checks the latest stable `pi-agent-desktop` release at most once every seven days; the upgrade button enables only when the installed version is older. Upgrades download one complete signed build (not individual JS packages) and restart, keeping `pi → pi-web → pi-agent-desktop` consistent. Details: [Desktop updates and releases](./docs/desktop-updates.md).
 
 ## Upstream Sync And Releases
 
-The repository contains two chained automation workflows:
+Automation in `.github/workflows/`:
 
-- [`component-updates.yml`](./.github/workflows/component-updates.yml): checks the stable releases of `pi` and `pi-web` daily. When a new version appears, it **first** intersects the incoming upstream changeset with the "upstream files this fork has modified" recorded in [`scripts/fork-ownership.json`](./scripts/fork-ownership.json), then merges the tag, updates dependencies and the component manifest, and runs the full gate (`npm test`, `tsc`, `lint`, a real standalone build).
-  - Empty intersection → commits to `main` and triggers a release.
-  - High or medium risk files hit → pushes a `sync/pi-web-<tag>` branch and opens a PR with the boundary report, and does **not** trigger a release. Merging that PR is what ships a version.
-- [`release.yml`](./.github/workflows/release.yml): after an explicit trigger from the component sync workflow, serially builds the Apple Silicon (`aarch64`) DMG, the Intel Mac (`x64`) DMG (cross-compiled on the Apple Silicon runner with an x64 Node), the Linux x64 `.deb`, and the Windows x64 NSIS `-setup.exe`. The release stays a draft until the updater signature files, `latest.json`, and the component manifest for all platforms are uploaded — the `manifest` job depends on the **entire** build matrix, so a failure on any platform keeps it from being published. Build failures create or update a `release-failure` issue.
+- `component-updates.yml` — daily checks of `pi` and `pi-web`; intersects incoming changes with fork-owned files (`scripts/fork-ownership.json`) before merging and running the full gate. High-risk overlap opens a PR instead of auto-releasing.
+- `release.yml` — serial signed builds for Apple Silicon, Intel Mac, Linux x64 and Windows x64; the release stays a draft until signatures, `latest.json` and the component manifest are uploaded.
 
-Upstream sync uses a Git merge, so this fork's Pi Agent branding, settings entry points, and upgrade logic survive as local modifications. Merge conflicts stop the workflow, which is the safe failure mode. The genuinely dangerous case is a **conflict-free but semantically wrong** merge: upstream changed a region this fork also changed, Git merged it cleanly, and the tests still pass. The boundary intersection above exists for exactly that case; the rules are in [Ownership boundaries](./docs/ownership-boundaries.md).
-
-A failed sync creates or updates a `component-sync-failure` issue, so nothing piles up silently.
-
-An official release additionally requires:
-
-- Tauri updater key pair.
-- Apple Developer ID signing and notarization for distribution to external users.
-- Authenticode code signing is recommended for Windows distribution to external users; an unsigned `.exe` can trigger SmartScreen warnings.
+An official release also needs a Tauri updater key pair, Apple Developer ID signing/notarization, and (recommended) Windows Authenticode signing. See [Ownership boundaries](./docs/ownership-boundaries.md).
 
 ## Project Structure
 
 ```text
-app/
-  api/                  Next.js APIs: agent, sessions, models, files, update checks
-components/             Pages, chat, sidebar, settings, and version notices
-hooks/                  Client state: session streams, audio, drag and drop, theme
-lib/                    AgentSession, HTTP proxy, session reading, file security, upgrade logic
-scripts/                Desktop packaging, component version sync, release verification
-src-tauri/
-  capabilities/         Tauri permission configuration
-  resources/            Desktop resources and the component version manifest
-  src/                  Desktop window, local server, and updater registration
-.github/workflows/      Daily component sync and desktop release automation
-instrumentation.ts     Next.js server-side HTTP proxy initialization
+lib/pi-rsi/          vendored RSI engine (extension, extract/credit/score/consolidate/merge, improve/*)
+lib/rsi-*.ts         fork glue: config, API, jobs, UI, guardrail, genealogy, sealed-lock, recursion, …
+app/api/rsi/**       RSI HTTP APIs: status, config, evals, improvements, observe, export/import, lineage
+components/Rsi*.tsx  Settings › RSI panel and its sub-sections
+lib/scheduled-tasks/ scheduled tasks incl. headless rsi-runner.ts
+app/api/             Pi APIs: agent, sessions, models, files, updates
+components/          Pages, chat, sidebar, settings, version notices
+src-tauri/           Desktop window, local server, updater, resources
+.github/workflows/   Component sync and desktop release automation
 ```
 
 ## Related Documents
 
-- [Ownership boundaries](./docs/ownership-boundaries.md) — the split with `pi-web` upstream, the rules for editing shared files, and how the automated sync decides
-- [Desktop updates and releases](./docs/desktop-updates.md)
-- [Git worktrees](./docs/worktrees.md)
+- [RSI design & as-built record](./docs/agents/rsi.md) · [RSI roadmap (R1–R13)](./docs/agents/rsi-roadmap.md)
+- [Ownership boundaries](./docs/ownership-boundaries.md) · [Desktop updates](./docs/desktop-updates.md) · [Git worktrees](./docs/worktrees.md)
 - [Pi session and project architecture](./AGENTS.md)
 
 ## Credits And License
 
-The desktop integration of Pi Agent is provided by `pi-agent-desktop`; the core capabilities and the web interface come from [earendil-works/pi](https://github.com/earendil-works/pi) and [agegr/pi-web](https://github.com/agegr/pi-web) respectively. Thanks to those projects and their contributors.
+RSI/RRSI is a fork-layer addition to `pi-agent-desktop`. The core agent and web interface come from [earendil-works/pi](https://github.com/earendil-works/pi) and [agegr/pi-web](https://github.com/agegr/pi-web); the desktop integration from `pi-agent-desktop`. The recursive-harness mechanisms are inspired by the *Harness2* paper. Thanks to all these projects and their contributors.
 
-Code in the root of this repository is under the MIT License in [`LICENSE`](./LICENSE). The code and dependencies of the three component projects remain subject to the licenses of their own repositories; keep the corresponding copyright and license notices when copying, modifying, or redistributing.
+Code in the repository root is under the MIT License ([`LICENSE`](./LICENSE)); bundled component code and dependencies keep the licenses of their own repositories.

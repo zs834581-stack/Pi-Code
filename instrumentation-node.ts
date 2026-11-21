@@ -4,6 +4,7 @@ import { closeAllAgentEventStreams } from "@/lib/agent-event-stream";
 import { startScheduler } from "@/lib/scheduled-tasks";
 import { restartRelayFromConfig } from "@/lib/relay/runtime";
 import { applyCodemodeWorkerDefault } from "@/lib/codemode-workers";
+import { seedBundledResources } from "@/lib/bundled-resources";
 
 export function registerNodeInstrumentation(): void {
   // Before any session can run a codemode script (lib/codemode-workers.ts).
@@ -22,6 +23,11 @@ export function registerNodeInstrumentation(): void {
   // configured. Without it the built-in five minutes aborts a provider stream
   // that stays quiet for longer, which a CLI session tolerates.
   configureHttpDispatcher(readHttpIdleTimeoutMs());
+
+  // Stage built-in skills/plugins before any SDK resource loader reads the
+  // agent dir. A missing or unreadable bundle only produces a warning.
+  const bundled = seedBundledResources();
+  if (bundled.error !== undefined) console.error("[bundled] staging failed:", bundled.error);
 
   // Scheduled tasks must fire without anyone having opened a page, and the
   // packaged app keeps this server alive while its window is hidden in the tray.

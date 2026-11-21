@@ -26,6 +26,7 @@ import { notifySessionEvent } from "./web-push";
 import type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 export type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 import { isVerboseLogging } from "../bin/pi-web-options.js";
+import { hasOrchestrationRootMeta } from "./orchestration-root-meta";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
 import { IDLE_SESSION_CAP_GRACE_MS, selectIdleSessionsToEvict, type IdleSessionCandidate, type IdleSessionCapLimits } from "./idle-session-cap";
 import type { AgentSession, LoadExtensionsResult, SlashCommandInfo } from "@earendil-works/pi-coding-agent";
@@ -78,8 +79,10 @@ import { isAutoTitleEnabled } from "./session-title-settings";
 import { resolveShellTools } from "./powershell-settings";
 import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
+import { createAdaptiveResourcesExtension } from "./adaptive-resources-extension";
 import { createArtifactGuideExtension } from "./artifact-guide-extension";
 import { createPiWebBuiltinExtensions, createSubagentCodemodeExtension, createSubagentMcpExtensions } from "./builtin-extensions";
+import { createPiWebRsiExtension } from "./rsi-extension";
 import type { McpHost } from "./mcp-host";
 import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
@@ -1318,6 +1321,34 @@ export class AgentSessionWrapper {
         console.error("[pi-web] failed to shut down idle session:", error instanceof Error ? error.message : error);
       });
     }, timeoutMs);
+  }
+
+  /**
+   * Append a user message without starting a model turn.
+   *
+   * The orchestration root session needs a persisted session file so subagents can
+   * attach to it as their parent. Sending a prompt would also wake the main agent,
+   * which then re-decomposes the goal and dispatches a *second* set of subagents
+   * (duplicate work, wasted quota, doubled group members). Writing the message
+   * through the session manager persists the file and keeps the user's goal in the
+   * transcript without any model call.
+   */
+  seedUserMessage(text: string): void {
+    const message = text.trim();
+    if (!message) return;
+    this.inner.sessionManager.appendMessage({
+      role: "user",
+      content: message,
+      timestamp: Date.now(),
+    });
+  }
+
+  /**
+   * Mark this session as an orchestration container: subagents attach to it, but it
+   * never carries a conversation, so the session list hides it.
+   */
+  markOrchestrationRoot(): void {
+    this.inner.sessionManager.appendCustomEntry("pi-web:orchestration-root", { version: 1 });
   }
 
   private persistBashOnlySession(): void {
@@ -3030,6 +3061,18 @@ const SUBAGENT_CONTROLLER = createSubagentController({
   isBuiltInSubagentsEnabled,
 });
 
+import type { StartSubagentRequest, SubagentExecution } from "./subagent-extension.ts";
+
+/**
+ * Orchestrator-only dispatch entry. Starts a subagent from a parent session that
+ * is already registered and persisted (typically a dedicated orchestration root
+ * session created via startRpcSession). Kept as a thin wrapper so the controller
+ * interface and the Agent tool remain untouched.
+ */
+export function dispatchSubagentFromOrchestrator(request: StartSubagentRequest): Promise<SubagentExecution> {
+  return SUBAGENT_CONTROLLER.extensionRuntime.start(request);
+}
+
 export function getSubagentRun(sessionId: string) {
   return SUBAGENT_CONTROLLER.get(sessionId);
 }
@@ -3357,6 +3400,7 @@ export function getRpcSessionInfos(options: { includeTransient?: boolean } = {})
     const persisted = Boolean(sessionFile && existsSync(sessionFile));
     const subagent = readSubagentRun(entries as unknown as SessionEntry[], header?.id ?? session.sessionId, sessionFile ?? "");
     const side = subagent ? null : readSideRelation(entries as unknown as SessionEntry[]);
+    const orchestrationRoot = hasOrchestrationRootMeta(entries as unknown as SessionEntry[]);
 
     // An ensure_session call creates an idle, empty runtime while the composer
     // loads commands. Show submitted prompts even before the SDK records them.
@@ -3396,6 +3440,7 @@ export function getRpcSessionInfos(options: { includeTransient?: boolean } = {})
         parentSessionId: side.parentSessionId,
         relation: { kind: "side" as const, ...side },
       } : {}),
+      ...(orchestrationRoot ? { orchestrationRoot: true as const } : {}),
       transient: !persisted,
     });
   }
@@ -3864,6 +3909,8 @@ export async function startRpcSession(
             extensionFactories: [
               llamaCppExtension,
               ...(builtins?.extensions ?? []),
+              createAdaptiveResourcesExtension(),
+              createPiWebRsiExtension(),
               createReadOnlyMcpPolicyExtension(),
               createArtifactGuideExtension(),
               createProjectCommandBashExtension({

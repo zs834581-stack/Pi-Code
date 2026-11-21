@@ -1,0 +1,167 @@
+import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
+import type { RsiImproveResponse } from "./api-types";
+
+/**
+ * Runs one improvement in the background so the settings panel can poll it.
+ *
+ * `runImprovement` writes its report only when it finishes, so the honest
+ * progress signal is elapsed time plus a running/done state, not a task
+ * counter. Jobs live in this process: the desktop app serves one Node process,
+ * and a reload loses only the banner, never the improvement records on disk.
+ */
+
+export type RsiJobStatus = "running" | "done" | "error";
+
+export interface RsiJobInfo {
+  id: string;
+  cwd: string;
+  status: RsiJobStatus;
+  startedAt: string;
+  finishedAt?: string;
+  elapsedMs: number;
+  result?: RsiImproveResponse;
+}
+
+interface JobRecord {
+  id: string;
+  cwd: string;
+  status: RsiJobStatus;
+  startedAt: string;
+  startedMs: number;
+  finishedAt?: string;
+  finishedMs?: number;
+  result?: RsiImproveResponse;
+}
+
+const JOB_TTL_MS = 10 * 60 * 1000;
+/** A running job that never settles must not block its project forever. */
+const JOB_MAX_RUNNING_MS = 2 * 60 * 60 * 1000 + 5 * 60 * 1000;
+const jobs = new Map<string, JobRecord>();
+
+/**
+ * One improvement round per project, across every entry point: the UI job, the
+ * scheduled task, auto-learn and the synchronous route. The job registry alone
+ * only covers the background route, so two callers could still write the same
+ * components at once (the second backup overwrote the first).
+ */
+const runningCwds = new Set<string>();
+
+function cwdKey(cwd: string): string {
+	const resolved = resolve(cwd.length === 0 ? "." : cwd);
+	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/** Returns a release function, or undefined when a round is already running. */
+export function tryClaimImprovementCwd(cwd: string): (() => void) | undefined {
+	const key = cwdKey(cwd);
+	if (runningCwds.has(key)) return undefined;
+	runningCwds.add(key);
+	let released = false;
+	return () => {
+		if (released) return;
+		released = true;
+		runningCwds.delete(key);
+	};
+}
+
+function toInfo(job: JobRecord, now: number): RsiJobInfo {
+  return {
+    id: job.id,
+    cwd: job.cwd,
+    status: job.status,
+    startedAt: job.startedAt,
+    ...(job.finishedAt === undefined ? {} : { finishedAt: job.finishedAt }),
+    elapsedMs: Math.max(0, (job.finishedMs ?? now) - job.startedMs),
+    ...(job.result === undefined ? {} : { result: job.result }),
+  };
+}
+
+/** Finished jobs stay readable for ten minutes; running jobs never expire. */
+export function pruneRsiJobs(now: number = Date.now()): void {
+  for (const [id, job] of jobs) {
+    if (job.status === "running") {
+      // A hung runner keeps the project's "running" slot forever, so the next
+      // Improve click would just reuse a job that never finishes.
+      if (now - job.startedMs > JOB_MAX_RUNNING_MS) {
+        job.status = "error";
+        job.result = {
+          ok: false,
+          status: "error",
+          message: "improvement job exceeded the 2h hard cap without finishing",
+        };
+        job.finishedMs = now;
+        job.finishedAt = new Date(now).toISOString();
+      }
+      continue;
+    }
+    if (now - (job.finishedMs ?? job.startedMs) > JOB_TTL_MS) jobs.delete(id);
+  }
+}
+
+/** Start (or return) the running job for a project. */
+export function startRsiJob(
+  cwd: string,
+  run: () => Promise<RsiImproveResponse>,
+  now: () => number = Date.now,
+): RsiJobInfo {
+  pruneRsiJobs(now());
+  for (const job of jobs.values()) {
+    if (job.status === "running" && job.cwd === cwd) return toInfo(job, now());
+  }
+
+  const startedMs = now();
+  const job: JobRecord = {
+    id: randomUUID(),
+    cwd,
+    status: "running",
+    startedAt: new Date(startedMs).toISOString(),
+    startedMs,
+  };
+  jobs.set(job.id, job);
+
+  void Promise.resolve()
+    .then(run)
+    .then(
+      (result) => {
+        job.status = result.ok ? "done" : "error";
+        job.result = result;
+        job.finishedMs = now();
+        job.finishedAt = new Date(job.finishedMs).toISOString();
+      },
+      (error: unknown) => {
+        job.status = "error";
+        job.result = {
+          ok: false,
+          status: "error",
+          message: error instanceof Error ? error.message : String(error),
+        };
+        job.finishedMs = now();
+        job.finishedAt = new Date(job.finishedMs).toISOString();
+      },
+    );
+
+  return toInfo(job, startedMs);
+}
+
+export function readRsiJob(id: string, now: number = Date.now()): RsiJobInfo | undefined {
+  pruneRsiJobs(now);
+  const job = jobs.get(id);
+  return job === undefined ? undefined : toInfo(job, now);
+}
+
+/** Test hook: forget every job. */
+export function resetRsiJobs(): void {
+  jobs.clear();
+}
+
+/** Wait until a job is no longer running. Test hook; the UI polls instead. */
+export async function waitForRsiJob(id: string, timeoutMs = 10_000): Promise<RsiJobInfo | undefined> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const job = readRsiJob(id);
+    if (job === undefined || job.status !== "running") return job;
+    if (Date.now() > deadline) return job;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

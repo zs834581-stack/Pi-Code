@@ -26,6 +26,7 @@ import { LazyTerminalPanel as TerminalPanel, preloadTerminalPanel } from "./Lazy
 const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer), { ssr: false });
 const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => m.FileExplorer), { ssr: false });
 const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => m.TasksView), { ssr: false });
+const AgentConsoleView = dynamic(() => import("./agent-console/AgentConsoleView").then((m) => m.AgentConsoleView), { ssr: false });
 const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView), { ssr: false });
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
 import { SettingsPanel } from "./SettingsPanel";
@@ -118,10 +119,10 @@ import { getProjectDisplayName } from "@/lib/project-display";
 
 type SessionCopyField = "file" | "id" | "projectDir" | "gitBranch" | "gitWorktree";
 /** A page covering the chat area, named by `?view=`. */
-type WorkspaceView = "tasks" | "scheduled" | "artifacts" | null;
+type WorkspaceView = "tasks" | "mission-control" | "group-chat" | "scheduled" | "artifacts" | null;
 
 function parseWorkspaceView(value: string | null | undefined): WorkspaceView {
-  return value === "tasks" || value === "scheduled" || value === "artifacts" ? value : null;
+  return value === "tasks" || value === "mission-control" || value === "group-chat" || value === "scheduled" || value === "artifacts" ? value : null;
 }
 type AutoNameStatus =
   | { kind: "idle" }
@@ -207,6 +208,8 @@ export function AppShell() {
   // it, so the open session keeps its state. At most one is open (`?view=`).
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>(() => parseWorkspaceView(searchParams?.get("view")));
   const tasksOpen = workspaceView === "tasks";
+  const missionControlOpen = workspaceView === "mission-control";
+  const groupChatOpen = workspaceView === "group-chat";
   const scheduledOpen = workspaceView === "scheduled";
   const artifactsOpen = workspaceView === "artifacts";
   const pageOpen = workspaceView !== null;
@@ -1424,6 +1427,7 @@ export function AppShell() {
     }
   }, [isMobile, router]);
   const handleOpenTasks = useCallback(() => openWorkspaceView("tasks"), [openWorkspaceView]);
+  const handleOpenMissionControl = useCallback(() => openWorkspaceView("mission-control"), [openWorkspaceView]);
   // The task the Scheduled page opens on; null opens its list. Bumped per open so
   // picking the same task again from the Tasks calendar still remounts on it.
   const [scheduledFocus, setScheduledFocus] = useState<{ taskId: string; seq: number } | null>(null);
@@ -2023,6 +2027,8 @@ export function AppShell() {
   const activeCwdName = visibleProjectCwd ? getFileName(visibleProjectCwd) || visibleProjectCwd : null;
   const topBarTitle = tasksOpen
     ? translate("tasks.title")
+    : missionControlOpen
+    ? translate("missionControl.title")
     : scheduledOpen
     ? translate("scheduled.title")
     : artifactsOpen
@@ -2096,6 +2102,8 @@ export function AppShell() {
         onSessionsChange={handleSessionsChange}
         onOpenTasks={handleOpenTasks}
         tasksOpen={tasksOpen}
+        onOpenMissionControl={handleOpenMissionControl}
+        missionControlOpen={missionControlOpen || groupChatOpen}
         onOpenScheduled={handleOpenScheduled}
         scheduledOpen={scheduledOpen}
         onOpenArtifacts={handleOpenArtifacts}
@@ -3088,6 +3096,23 @@ export function AppShell() {
             runningSessionIds={runningSessionIds}
             onOpenSession={(sessionId, entryId) => void handleOpenSession(sessionId, entryId)}
             onOpenScheduledTask={handleOpenScheduledTask}
+          />
+        )}
+        {(missionControlOpen || groupChatOpen) && (
+          <AgentConsoleView
+            tab={groupChatOpen ? "chat" : "board"}
+            onTabChange={(next) => openWorkspaceView(next === "chat" ? "group-chat" : "mission-control")}
+            onOpenSession={(sessionId) => void handleOpenSession(sessionId)}
+            runningSessionIds={runningSessionIds}
+            defaultCwd={workbenchCwd}
+            modelsRefreshKey={modelsRefreshKey}
+            onAgentEnd={() => setRefreshKey((key) => key + 1)}
+            onOpenFile={handleOpenLinkedFile}
+            onOpenSettings={openSettingsSection}
+            quoteSelectionEnabled={quoteSelectionEnabled}
+            soundEnabled={soundEnabled}
+            playDoneSound={playDoneSound}
+            unlockAudio={unlockAudio}
           />
         )}
         {scheduledOpen && (

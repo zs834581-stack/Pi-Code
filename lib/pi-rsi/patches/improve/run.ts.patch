@@ -1,0 +1,354 @@
+diff --git "a\\improve\\run.ts" "b\\improve\\run.ts"
+index 22c562a..0e68ad0 100644
+--- "a\\improve\\run.ts"
++++ "b\\improve\\run.ts"
+@@ -20,6 +20,10 @@ import { renderBlockBody, selectProposalItems } from "./proposal.ts";
+ import { hashText, replaceManagedBlock, resolveSkill } from "./skill-block.ts";
+ import type {
+ 	EvalTask,
++	GuardrailContext,
++	GuardrailResult,
++	ImprovementControl,
++	ImprovementIdentity,
+ 	ImprovementReport,
+ 	ImprovementSummary,
+ 	ImprovementTaskResult,
+@@ -31,6 +35,12 @@ export interface ImproveDeps {
+ 	runner: ReplayRunner;
+ 	judge: Judge;
+ 	now: () => Date;
++	/**
++	 * R12 — injected guardrail (CheckSurface + Novelty). The engine defines the
++	 * hook; the fork layer supplies the implementation, keeping the vendored tree
++	 * self-contained. Optional so proposal-only / smoke callers stay unchanged.
++	 */
++	guardrail?: (context: GuardrailContext) => Promise<GuardrailResult> | GuardrailResult;
+ }
+ 
+ export interface ImproveRequest {
+@@ -45,6 +55,10 @@ export interface ImproveRequest {
+ 	force?: boolean;
+ 	runs?: number;
+ 	modelAvailable: boolean;
++	/** R11 — full skill text of a chosen parent version to branch the proposal from. */
++	parentBaselineText?: string;
++	/** R11 — parent improvement id, recorded in the report for genealogy. */
++	parentImprovementId?: string;
+ }
+ 
+ export interface ImproveOutcome {
+@@ -89,6 +103,133 @@ export function clampImprovementRuns(value: number | undefined, fallback: number
+ 	return Math.min(5, Math.max(1, raw));
+ }
+ 
++/**
++ * Aggregate pass counts into an `ImprovementSummary`. Split out so the feedback
++ * (train + gate) and held-out (sealed) sets can be summarised independently from
++ * the same `details` rows — the sealed set is reported, never gated.
++ */
++function summarize(
++	details: readonly ImprovementTaskResult[],
++	runCount: number,
++	totalTasks: number,
++	judged: number,
++	complete: boolean,
++): ImprovementSummary {
++	const threshold = Math.ceil(runCount / 2);
++	let baselineTotal = 0;
++	let candidateTotal = 0;
++	for (const detail of details) {
++		detail.win = detail.candidatePasses - detail.baselinePasses >= threshold;
++		detail.regression = detail.baselinePasses - detail.candidatePasses >= threshold;
++		baselineTotal += detail.baselinePasses;
++		candidateTotal += detail.candidatePasses;
++	}
++	const totalExpected = totalTasks * runCount;
++	const expectedChecks = totalExpected * 2;
++	return {
++		tasks: totalTasks,
++		runs: runCount,
++		baselinePassRate: totalExpected === 0 ? 0 : baselineTotal / totalExpected,
++		candidatePassRate: totalExpected === 0 ? 0 : candidateTotal / totalExpected,
++		wins: details.filter((detail) => detail.win).length,
++		regressions: details.filter((detail) => detail.regression).length,
++		complete,
++		missingRuns: Math.max(0, expectedChecks - judged),
++	};
++}
++
++function controlRunsFromEnv(): number {
++	const raw = process.env.PI_RSI_EVAL_CONTROL_RUNS;
++	if (raw === undefined) return 0;
++	const value = Number.parseInt(raw, 10);
++	if (!Number.isFinite(value)) return 0;
++	return Math.min(20, Math.max(0, value));
++}
++
++/** Stable label for the replay runner, used in run provenance (identity). */
++function runtimeLabel(): string {
++	const bin = process.env.PI_RSI_PI_BIN ?? "";
++	return bin.length > 0 && bin !== "pi" ? "in-process" : "pi-cli";
++}
++
++/**
++ * Provenance bundle: enough to decide whether two runs are comparable. Two runs
++ * measured under a different eval corpus, gate policy, judge model or runtime
++ * must never be compared as if they were the same experiment.
++ */
++function computeIdentity(
++	tasks: readonly EvalTask[],
++	config: ImproveConfig,
++	judgeModel: string | undefined,
++	runtime: string,
++	createdAt: string,
++): ImprovementIdentity {
++	const corpus = tasks
++		.map((task) => `${task.id}|${task.prompt}|${task.check.type}|${task.split ?? "train"}`)
++		.sort()
++		.join("\n");
++	const gatePolicy = JSON.stringify(config.gate);
++	return {
++		evalSetHash: hashText(corpus),
++		gateConfigHash: hashText(gatePolicy),
++		judgeModel,
++		runtime,
++		createdAt,
++	};
++}
++
++/**
++ * Noise baseline: run the *unmodified* baseline skill `runCount` times over the
++ * feedback tasks and return the distribution of baseline pass rate. A candidate
++ * gain below a few standard deviations of this is run-to-run noise, not a real
++ * improvement. Opt-in via `PI_RSI_EVAL_CONTROL_RUNS`; costs `runCount * tasks`
++ * extra baseline evaluations.
++ */
++async function measureControlRuns(
++	feedbackTasks: readonly EvalTask[],
++	runCount: number,
++	paths: ReturnType<typeof improvementPaths>,
++	runner: ReplayRunner,
++	judge: Judge,
++	deadline: number,
++	errors: string[],
++	model: string | undefined,
++): Promise<ImprovementControl> {
++	const rates: number[] = [];
++	for (let round = 0; round < runCount; round += 1) {
++		let passes = 0;
++		let total = 0;
++		for (const task of feedbackTasks) {
++			if (Date.now() > deadline) {
++				errors.push(`control run ${round + 1}/${runCount} hit total timeout`);
++				break;
++			}
++			const cwd = task.cwd ?? (await mkdtemp(join(tmpdir(), "pi-rsi-ctrl-")));
++			const timeoutMs = Math.max(1, Math.min(task.timeoutMs ?? 120_000, Math.max(1, deadline - Date.now())));
++			try {
++				const outcome = await runner.run({
++					prompt: task.prompt,
++					skillPath: paths.baselinePath,
++					cwd,
++					timeoutMs,
++					...(model === undefined ? {} : { model }),
++				});
++				const verdict = await judge.judge({ task, stdout: outcome.stdout, exitCode: outcome.exitCode, timedOut: outcome.timedOut });
++				total += 1;
++				if (verdict.pass) passes += 1;
++			} catch (error) {
++				errors.push(`control ${task.id}: ${messageOf(error)}`.slice(0, 300));
++			} finally {
++				if (task.cwd === undefined) await rm(cwd, { recursive: true, force: true });
++			}
++		}
++		rates.push(total === 0 ? 0 : passes / total);
++	}
++	const mean = rates.reduce((sum, value) => sum + value, 0) / (rates.length || 1);
++	const variance = rates.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (rates.length || 1);
++	return { runs: runCount, mean, stddev: Math.sqrt(variance) };
++}
++
+ function errorOutcome(message: string): ImproveOutcome {
+ 	return { ok: false, status: "error", message };
+ }
+@@ -150,6 +291,11 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+ 	}
+ 	if (tasks.length === 0) return errorOutcome("no eval tasks in .pi/rsi/evals");
+ 
++	// Provenance split: `sealed` tasks are held out (measured, never gated). The
++	// feedback set (train + gate) is what the gate actually decides on.
++	const feedbackTasks = tasks.filter((task) => task.split !== "sealed");
++	const sealedTasks = tasks.filter((task) => task.split === "sealed");
++
+ 	let experiences: Experience[];
+ 	try {
+ 		experiences = await loadExperiences(experienceFilePath(request.rsiDir));
+@@ -158,13 +304,19 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+ 	}
+ 	const items = selectProposalItems(experiences, tasks, request.config.maxExperiences);
+ 	if (items.length === 0) return errorOutcome("no experiences relevant to the eval corpus");
+-	const candidateText = replaceManagedBlock(resolved.text, renderBlockBody(items));
++	// R11 — a selected parent version supplies the skill skeleton the candidate is
++	// built from. `baseHash` still hashes the on-disk skill (applyCandidate's race
++	// guard); `baselineText` becomes baseline.md and the candidate's frame. With
++	// no parent this is exactly the previous behaviour (resolved.text).
++	const baselineText = request.parentBaselineText ?? resolved.text;
++	const candidateText = replaceManagedBlock(baselineText, renderBlockBody(items));
+ 	const baseHash = hashText(resolved.text);
++	const baselineHash = hashText(baselineText);
+ 	const candidateHash = hashText(candidateText);
+ 	const id = newImprovementId(createdAtDate);
+ 	const paths = improvementPaths(request.rsiDir, id);
+ 	try {
+-		await prepareImprovement(paths, resolved.text, candidateText);
++		await prepareImprovement(paths, baselineText, candidateText);
+ 	} catch (error) {
+ 		return errorOutcome(`cannot prepare improvement workspace: ${messageOf(error)}`);
+ 	}
+@@ -176,13 +328,14 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+ 	const details: ImprovementTaskResult[] = tasks.map((task) => ({
+ 		id: task.id,
+ 		check: task.check.type,
++		split: task.split,
+ 		baselinePasses: 0,
+ 		candidatePasses: 0,
+ 		win: false,
+ 		regression: false,
+ 		failureReasons: [],
+ 	}));
+-	const summary: ImprovementSummary = {
++	let summary: ImprovementSummary = {
+ 		tasks: tasks.length,
+ 		runs: runCount,
+ 		baselinePassRate: 0,
+@@ -192,6 +345,13 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+ 		complete: false,
+ 		missingRuns: tasks.length * runCount * 2,
+ 	};
++	// Cheap, computed once so even a proposal-only report carries provenance.
++	const identity = computeIdentity(tasks, request.config, request.config.model, runtimeLabel(), createdAt);
++	let sealedSummary: ImprovementSummary | undefined;
++	let sealedDetail: ImprovementTaskResult[] | undefined;
++	let control: ImprovementControl | undefined;
++	// R12 — computed immediately before the gate decision; reported on the run.
++	let guardrail: GuardrailResult | undefined;
+ 
+ 	const build = (
+ 		status: ImprovementReport["status"],
+@@ -216,6 +376,13 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+ 		durationMs: Date.now() - started,
+ 		tasksDetail: details,
+ 		summary,
++		sealedSummary,
++		sealedDetail,
++		identity,
++		control,
++		guardrail,
++		...(request.parentImprovementId === undefined ? {} : { parentId: request.parentImprovementId }),
++		...(baselineText === resolved.text ? {} : { baselineHash }),
+ 		gate,
+ 		errors,
+ 	});
+@@ -262,6 +429,7 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+ 
+ 	const deadline = started + request.config.totalTimeoutMs;
+ 	let judged = 0;
++	let sealedJudged = 0;
+ 	let fatal: string | undefined;
+ 	let totalTimedOut = false;
+ 	let budgetExceeded = false;
+@@ -280,6 +448,27 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+ 		},
+ 	};
+ 
++	// Noise baseline: measure the unmodified skill's pass-rate variance so a small
++	// candidate gain can be judged against run-to-run noise, not just against zero.
++	// Opt-in via PI_RSI_EVAL_CONTROL_RUNS; off by default to avoid the extra cost.
++	const controlRuns = controlRunsFromEnv();
++	if (controlRuns > 0 && request.modelAvailable && feedbackTasks.length > 0) {
++		try {
++			control = await measureControlRuns(
++				feedbackTasks,
++				controlRuns,
++				paths,
++				request.deps.runner,
++				budgetedJudge,
++				deadline,
++				errors,
++				request.config.model,
++			);
++		} catch (error) {
++			errors.push(`control measurement failed: ${messageOf(error)}`.slice(0, 300));
++		}
++	}
++
+ 	const runArm = async (
+ 		task: EvalTask,
+ 		detail: ImprovementTaskResult,
+@@ -310,6 +499,7 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+ 			}
+ 			const verdict = await evaluateCheck(task, outcome, budgetedJudge);
+ 			judged += 1;
++			if (task.split === "sealed") sealedJudged += 1;
+ 			if (verdict.pass) {
+ 				if (arm === "baseline") detail.baselinePasses += 1;
+ 				else detail.candidatePasses += 1;
+@@ -348,25 +538,40 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+ 		}
+ 	}
+ 
+-	const threshold = Math.ceil(runCount / 2);
+-	let baselineTotal = 0;
+-	let candidateTotal = 0;
+-	for (const detail of details) {
+-		detail.win = detail.candidatePasses - detail.baselinePasses >= threshold;
+-		detail.regression = detail.baselinePasses - detail.candidatePasses >= threshold;
+-		baselineTotal += detail.baselinePasses;
+-		candidateTotal += detail.candidatePasses;
++	// Summarise the feedback set (train + gate) and the held-out set (sealed)
++	// independently. Only the feedback summary gates promotion; the sealed summary
++	// is reported for honesty about generalisation.
++	const feedbackDetails = details.filter((detail) => detail.split !== "sealed");
++	const sealedDetails = details.filter((detail) => detail.split === "sealed");
++	const feedbackJudged = judged - sealedJudged;
++	const feedbackComplete =
++		fatal === undefined && !totalTimedOut && !budgetExceeded && feedbackJudged === feedbackTasks.length * runCount * 2;
++	const sealedComplete =
++		sealedTasks.length === 0 ||
++		(fatal === undefined && !totalTimedOut && !budgetExceeded && sealedJudged === sealedTasks.length * runCount * 2);
++
++	summary = summarize(feedbackDetails, runCount, feedbackTasks.length, feedbackJudged, feedbackComplete);
++	sealedSummary =
++		sealedTasks.length === 0 ? undefined : summarize(sealedDetails, runCount, sealedTasks.length, sealedJudged, sealedComplete);
++	sealedDetail = sealedTasks.length === 0 ? undefined : sealedDetails;
++
++	// R12 — run the injected guardrail (declared surface + novelty) before the
++	// gate. The callback may read recent candidates from rsiDir; a thrown error is
++	// recorded as a rejection rather than silently bypassing the check.
++	if (request.deps.guardrail !== undefined) {
++		try {
++			guardrail = await request.deps.guardrail({
++				baselineText,
++				candidateText,
++				rsiDir: request.rsiDir,
++				improvementId: id,
++			});
++		} catch (error) {
++			guardrail = { ok: false, reason: `guardrail error: ${messageOf(error)}` };
++		}
+ 	}
+-	const totalExpected = tasks.length * runCount;
+-	const expectedChecks = totalExpected * 2;
+-	summary.baselinePassRate = totalExpected === 0 ? 0 : baselineTotal / totalExpected;
+-	summary.candidatePassRate = totalExpected === 0 ? 0 : candidateTotal / totalExpected;
+-	summary.wins = details.filter((detail) => detail.win).length;
+-	summary.regressions = details.filter((detail) => detail.regression).length;
+-	summary.complete = fatal === undefined && !totalTimedOut && !budgetExceeded && judged === expectedChecks;
+-	summary.missingRuns = Math.max(0, expectedChecks - judged);
+-
+-	const gate = decideImprovement(summary, request.config.gate, { force: request.force });
++
++	const gate = decideImprovement(summary, request.config.gate, { force: request.force, control, guardrail });
+ 	let status: ImprovementReport["status"] = request.dryRun === true ? "dry-run" : "rejected";
+ 	let appliedHash: string | undefined;
+ 	if (gate.promote && request.dryRun !== true) {

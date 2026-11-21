@@ -78,6 +78,15 @@ jobs:
           TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
         run: node scripts/configure-updater-public-key.mjs
 
+      # tauri.conf.json ships `version: "pi-agent-desktop-package.json"` (a path
+      # to the desktop package manifest) so the build stays in sync with the
+      # Cargo/package versions. Tauri is supposed to resolve that path to a
+      # semver string, but the resolution is not reliable across runner
+      # environments, so resolve it explicitly here before `tauri build` parses
+      # the config (an unresolved path fails config validation).
+      - name: Resolve Tauri version from package manifest
+        run: node scripts/set-tauri-version.mjs
+
       # The window controls are drawn by the AppKit the binary links, not the
       # one it runs on: an SDK 15 build shows the legacy traffic lights even on
       # macOS 26+, and with different button geometry (0.7.1 shipped from a

@@ -12,6 +12,7 @@ import { createInterface } from "node:readline";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { attachmentAwareTitle } from "./chat-attachments";
+import { ORCHESTRATION_ROOT_META_TYPE } from "./orchestration-root-meta.ts";
 import { userImageDisplayText, userMessageImageCount } from "./user-image-display";
 
 export interface ScannedSessionInfo {
@@ -28,6 +29,8 @@ export interface ScannedSessionInfo {
 	parentSessionPath?: string;
 	/** True when only header/stat metadata was available for this listing. */
 	detailsPending?: boolean;
+	/** Coordination container created by an orchestration mission (hidden from the sidebar). */
+	orchestrationRoot?: boolean;
 }
 
 interface Fingerprint {
@@ -172,6 +175,7 @@ export async function scanSessionFileInfo(
 		let compactionCount = 0;
 		let firstMessage = "";
 		let lastActivityTime: number | undefined;
+		let orchestrationRoot = false;
 
 		const rl = createInterface({
 			input: createReadStream(filePath, { encoding: "utf8" }),
@@ -193,6 +197,9 @@ export async function scanSessionFileInfo(
 					typeof entry.name === "string" && entry.name.trim()
 						? entry.name.trim()
 						: undefined;
+			}
+			if (entry.type === "custom" && entry.customType === ORCHESTRATION_ROOT_META_TYPE) {
+				orchestrationRoot = true;
 			}
 			if (entry.type === "compaction") compactionCount++;
 			if (entry.type !== "message") continue;
@@ -247,6 +254,7 @@ export async function scanSessionFileInfo(
 			modified,
 			messageCount,
 			...(compactionCount > 0 ? { compactionCount } : {}),
+			...(orchestrationRoot ? { orchestrationRoot: true } : {}),
 			firstMessage: firstMessage || "(no messages)",
 		};
 	} catch {

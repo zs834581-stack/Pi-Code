@@ -1,0 +1,45 @@
+{
+  "name": "pi-provider-all",
+  "version": "0.1.0",
+  "description": "Pi extension bundle: WorkBuddy (CN+Global), Kimi, DeepSeek, Qwen, Doubao — one package, five independently-loaded provider extensions",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "pi-package",
+    "pi",
+    "workbuddy",
+    "kimi",
+    "deepseek",
+    "qwen",
+    "doubao",
+    "provider"
+  ],
+  "pi": {
+    "extensions": [
+      "./providers/workbuddy/src/index.ts",
+      "./providers/kimi/src/index.ts",
+      "./providers/deepseek/src/index.ts",
+      "./providers/qwen/src/index.ts",
+      "./providers/doubao/src/index.ts"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node ./scripts/build.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.65.1"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^1.4.0",
+    "@earendil-works/pi-coding-agent": "^1.4.0",
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.28.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}

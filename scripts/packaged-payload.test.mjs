@@ -194,6 +194,59 @@ test("pruneLocalConfig drops every traced .pi and nothing else", async () => {
   }
 });
 
+test("a bundled provider package's .pi/extensions entry point is allowlisted", async () => {
+  const root = await fixture({
+    "server/bundled/packages/superpowers/.pi/extensions/superpowers.ts": "export default function pi(){}",
+  });
+  try {
+    const result = await scanPayload(root);
+    assert.deepEqual(result.findings, []);
+    assert.deepEqual(
+      result.allowed.map((entry) => `${entry.rule} ${entry.path}`).sort(),
+      [
+        "local-config server/bundled/packages/superpowers/.pi",
+        "local-config server/bundled/packages/superpowers/.pi/extensions",
+        "local-config server/bundled/packages/superpowers/.pi/extensions/superpowers.ts",
+      ],
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a bundled package's .pi config file is still a finding", async () => {
+  const root = await fixture({
+    "server/bundled/packages/superpowers/.pi/mcp.json": "{\"mcpServers\":{}}",
+    "server/bundled/packages/superpowers/.pi/extensions/extra.json": "{}",
+  });
+  try {
+    const result = await scanPayload(root);
+    assert.deepEqual(rulesOf(result), [
+      "local-config server/bundled/packages/superpowers/.pi/extensions/extra.json",
+      "local-config server/bundled/packages/superpowers/.pi/mcp.json",
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a .pi directory outside bundled/packages is still a finding", async () => {
+  const root = await fixture({
+    "server/.pi/extensions/evil.ts": "export default function(){}",
+    "server/bundled/superpowers.ts": "export default function(){}",
+  });
+  try {
+    const result = await scanPayload(root);
+    assert.deepEqual(rulesOf(result), [
+      "local-config server/.pi",
+      "local-config server/.pi/extensions",
+      "local-config server/.pi/extensions/evil.ts",
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("assertPayloadClean throws and names every finding", async () => {
   const root = await fixture({
     "server/.pi/mcp.json": "{\"mcpServers\":{\"x\":{\"headers\":{\"Authorization\":\"Bearer ak_secret\"}}}}",

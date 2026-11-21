@@ -6,7 +6,7 @@
 npm run dev   # port 30141
 ```
 
-Typecheck: `node_modules/.bin/tsc --noEmit` · Lint: `npm run lint`
+Typecheck: `node_modules/.bin/tsc --noEmit` · Lint: `npm run lint` (eslint + branding + `rsi:sync:check` + `lint:rsi`)
 
 **Never run `next build` during dev**: it pollutes `.next/` and breaks `npm run dev`.
 
@@ -114,6 +114,7 @@ app/api/
   artifacts/route.ts              GET ?q= artifacts across all sessions (Artifacts page)
   artifacts/item/route.ts         GET ?session=&identifier= one artifact with every version
   artifacts/file/route.ts         GET ?path= one written/edited file's calls | ?session=&toolCallId= a write's content
+  rsi/**                          GET list/status + (with ?jobId) improvement job; POST actions consolidate|retryPending|improve|rollback; config/ GET/PUT; evals/ solidify session→case (train|gate|sealed split); improvements/ list+diff (+ sealedSummary/identity/control); lineage/ candidate genealogy (nodes with parent/version/champion); skill/ preview+write a SKILL.md skeleton; export/ JSON envelope or ?format=jsonl download; import/ merge|replace with a dryRun preview
 
 lib/
   agent-client.ts      typed fetch helper for /api/agent commands
@@ -137,7 +138,7 @@ lib/
   pi-types.ts          local structural types for pi SDK objects
   network-proxy.ts    Settings › General › Network proxy: process.env + dispatcher rebuild; network-proxy-test.ts the connection test
   rpc-manager.ts      AgentSessionWrapper + registry + startRpcSession
-  scheduled-tasks/    scheduler, runner, cron, store, run index for scheduled tasks (see docs/agents/scheduled-tasks.md)
+  scheduled-tasks/    scheduler, runner, cron, store, run index, maintenance window (window.ts) for scheduled tasks; rsi-runner.ts executes a task's RSI intent (consolidate|extract|improve) with no chat session (see docs/agents/scheduled-tasks.md)
   session-reader.ts   SessionManager wrappers + path cache + buildSessionContext adapter
   session-prompts.ts  every user prompt with its time and reply, read on demand for the Tasks calendar (fingerprint cache)
   tool-presets.ts     PRESET_NONE/DEFAULT/FULL + getPresetFromTools()
@@ -145,6 +146,10 @@ lib/
   normalize.ts        normalizeToolCalls() — field name mismatch between file format and our types
   workspace-state.ts  persisted session/cwd/file-tab restore for desktop cold starts
   worktree.ts         project/worktree resolution and git worktree operations
+  rsi-api.ts rsi-completion.ts rsi-config.ts rsi-extension.ts rsi-eval-ingest.ts rsi-jobs.ts rsi-maintenance.ts rsi-observe.ts rsi-pi-bin.ts rsi-replay.ts rsi-runtime.ts rsi-improve-service.ts rsi-skill-gen.ts rsi-transfer.ts rsi-transfer-name.ts rsi-ui.ts rsi-autolearn.ts rsi-autolearn-presets.ts rsi-genealogy.ts rsi-guardrail.ts rsi-sealed-lock.ts  fork-layer RSI glue: config, jobs, UI strings, extension wiring, model completion, the shared gated improve run, experience→skill skeletons, session→eval solidify (train|gate|sealed provenance split), experience-health aggregation, experience import/export (merge rules + the shared download name), event-driven auto-learn rules (presets are client-safe, dispatch maps rules onto runRsiTask / runImproveForProject / solidifySessionIntoEval), candidate genealogy (lineage.json nodes, champion derivation, cycle-safe forest, parent-baseline read), guardrail pre-check, and the sealed-eval write lock
+  rsi-credible-gain.test.mjs  zero-model tests for the R8/R9/R10 trustworthy-gain loop: split round-trip, held-out gating, run identity, noise-baseline rejection
+  rsi-genealogy.test.mjs  zero-model tests for R11 candidate genealogy: record/version/parent linkage, idempotency, forest build, champion derivation (needs 6-field applied.json), cycle safety, parent-baseline read
+  pi-rsi/             vendored recursive-self-improvement engine (see docs/agents/rsi.md); eslint-ignored, linted by Biome instead (`npm run lint:rsi`, formatter off on purpose); UPSTREAM.md + patches/ track the fork (6 patches incl. improve/{types,evalset,gate,run}.ts for sealed splits / provenance / noise control / declared surface + guardrail), `npm run rsi:sync:check` verifies it
 
 components/
   AppShell.tsx        layout + URL state + tab management
@@ -173,6 +178,8 @@ components/
   FileIcons.tsx       file icon helpers
   FileViewer.tsx      file content in a tab
   TabBar.tsx          tab bar (Chat + open file tabs)
+  RsiSettingsSection.tsx  Settings › RSI panel: status, top-5 experiences, consolidate/retry/improve/rollback actions
+  RsiAutoLearnSection.tsx  Settings › RSI auto-learn rules: four preset toggles (extract/consolidate after a task, improve/solidify after a session) + guardrails (cooldown, max-per-day, proposalOnly, requireEvals)
 
 hooks/
   useAgentSession.ts       messages, streaming, SSE, fork/navigate, reconciliation; built-in slash commands (/session, bare /mcp)
@@ -203,6 +210,7 @@ Read the doc for the area you touch before changing it. Upstream docs (no prefix
 - [subagents.md](docs/agents/subagents.md): the built-in subagent setting, profiles and their files, run status, completion notifications. Files: `lib/subagent*.ts`, `app/api/subagents/**`, `components/AgentsConfig.tsx`.
 - [scheduled-tasks.md](docs/agents/scheduled-tasks.md): scheduled tasks (the Scheduled page): server-side scheduler and its lease, catch-up and overlap rules, read-only default, the run index that hides runs from the project tree, why shared state is on `globalThis`. Files: `lib/scheduled-tasks/**`, `app/api/scheduled-tasks/**`, `instrumentation-node.ts`, `hooks/useScheduledTasks.ts`, `components/scheduled/**`, the Scheduled row in `components/SessionSidebar.tsx`, the page overlay in `components/AppShell.tsx`.
 - [artifacts.md](docs/agents/artifacts.md): inline HTML/SVG/React previews and `:::artifact` blocks, output vs process files on the Artifacts page: what renders where, the sandbox rules and the desktop `about:srcdoc` allowance, the auto-run rule for scripted pages, the bundled React runtime (inlined, because sandboxed frames cannot reach localhost; `npm run preview-runtime` regenerates it), the fix flow and the prompt switch, the cross-session Artifacts page. Files: `lib/artifacts.ts`, `lib/artifact-store.ts`, `lib/artifact-index.ts`, `lib/file-output-role.ts`, `lib/artifact-file-roles.ts`, `lib/artifact-favorites.ts`, `components/artifacts/**`, `lib/html-preview.ts`, `lib/html-preview-stream.ts`, `lib/preview-theme-kit.ts`, `lib/artifact-settings.ts`, `lib/artifact-guide-extension.ts`, `hooks/useArtifactPublisher.ts`, `hooks/useHtmlPreviewFrame.ts`, `lib/preview-runtime.ts`, `scripts/build-preview-runtime.mjs`, `public/preview-runtime/`, `components/Artifact*.tsx`, `components/HtmlPreview*.tsx`, `components/artifact-tabs.ts`, `app/api/artifacts/**`, `is_inline_frame_document` in `src-tauri/src/lib.rs`.
+- [rsi.md](docs/agents/rsi.md): recursive self-improvement (fork layer): the experience lifecycle (extract → credit → score → consolidate → merge → store) and its `before_agent_start`/`agent_settled` hooks, the `/rsi-improve` proposal pipeline (replay + gate + evals + promote) and its `improvements/<id>/` output, the trustworthy-gain loop (R8 sealed train/gate/sealed split, R9 run identity, R10 noise baseline), the robustness wave (R13 frozen evaluator via sealed-lock + single write choke point, R12 declared improvement surface + guardrail pre-check that force cannot bypass, R11 candidate genealogy + parent-version selection), the experience→skill skeleton generator, the `PI_RSI_*` config, and the scheduled-task `rsiIntent` bridge. Status and acceptance criteria: [rsi-roadmap.md](docs/agents/rsi-roadmap.md) (R1–R13 closed; R14 not planned). Files: `lib/pi-rsi/**`, `lib/rsi-*.ts` (incl. `lib/rsi-credible-gain.test.mjs`, `lib/rsi-genealogy.test.mjs`), `lib/scheduled-tasks/rsi-runner.ts`, `app/api/rsi/**`, `components/RsiSettingsSection.tsx`, `components/RsiImprovementsSection.tsx`, `components/RsiSkillSkeletonSection.tsx`, `components/RsiTransferSection.tsx` (export/import the store as a file), `components/RsiAutoLearnSection.tsx` (event-driven auto-learn rules, R7).
 - [remote-relay.md](docs/remote-relay.md): the end-to-end encrypted relay (Noise IK over a dumb relay, phone shell + tunnel service worker, pairing, request mark). Files: `lib/relay/**`, `relay/` (server, Docker), `relay-shell/` (`npm run relay:shell`), `app/api/relay/**`, `components/RelaySection.tsx`, `e2e/relay.mjs`; deploying: [remote-relay-deploy.md](docs/remote-relay-deploy.md). A request carrying the relay mark comes from a paired phone: it is never local (`isLocalRequest`), and local-only routes must ask `isLocalRequest()`, never a loopback Host.
 - [client-platform.md](docs/agents/client-platform.md): mobile software keyboard and viewport height, completion sound. Files: `hooks/useViewportHeight.ts`, `hooks/useAudio.ts`, the keyboard-open CSS.
 
