@@ -6,6 +6,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import type { ExternalAgentsResponse } from "@/lib/api-types";
 import { displayPathWithin, shortenPath } from "@/lib/display-path";
 import type { ExternalAgentConfig, ExternalAgentEntry, ExternalAgentScope } from "@/lib/external-agents";
+import { EXTERNAL_AGENT_PRESETS, presetToDraft } from "@/lib/external-agent-presets";
 import { AppSelect } from "./AppSelect";
 import { ConfirmDangerButton } from "./ConfirmDangerButton";
 import {
@@ -38,56 +39,6 @@ const OUTPUT_OPTIONS = [
   { value: "text", label: "text" },
   { value: "json", label: "json (NDJSON)" },
 ] as const;
-
-/** 一键填入的常见 CLI 模板；deepseek / kimi 走模型参数，不需要独立 CLI。 */
-const PRESETS: Array<{ key: string; patch: Partial<ExternalAgentConfig> }> = [
-  {
-    key: "opencode",
-    patch: {
-      name: "opencode",
-      displayName: "OpenCode",
-      command: "opencode",
-      args: ["run", "--format", "json", "--auto", "{task}"],
-      output: "json",
-      timeoutMs: 1800000,
-    },
-  },
-  {
-    key: "codex",
-    patch: {
-      name: "codex",
-      displayName: "Codex",
-      command: "auto:codex",
-      args: ["exec", "--skip-git-repo-check", "{task}"],
-      output: "text",
-      timeoutMs: 1800000,
-    },
-  },
-  {
-    key: "deepseek",
-    patch: {
-      name: "deepseek",
-      displayName: "DeepSeek (via OpenCode)",
-      command: "opencode",
-      args: ["run", "--format", "json", "--auto", "--model", "deepseek/deepseek-chat", "{task}"],
-      output: "json",
-      model: "deepseek/deepseek-chat",
-      timeoutMs: 1800000,
-    },
-  },
-  {
-    key: "kimi",
-    patch: {
-      name: "kimi",
-      displayName: "Kimi (via OpenCode)",
-      command: "opencode",
-      args: ["run", "--format", "json", "--auto", "--model", "moonshot/kimi-k2", "{task}"],
-      output: "json",
-      model: "moonshot/kimi-k2",
-      timeoutMs: 1800000,
-    },
-  },
-];
 
 const inputStyle: CSSProperties = {
   width: "100%",
@@ -207,9 +158,11 @@ export function ExternalAgentsConfig({ cwd }: { cwd: string }) {
   };
 
   const applyPreset = (key: string) => {
-    const preset = PRESETS.find((item) => item.key === key);
+    const preset = EXTERNAL_AGENT_PRESETS.find((item) => item.key === key);
     if (!preset) return;
-    setDraft((current) => ({ ...current, ...preset.patch, scope: targetScope }));
+    // 从干净默认值开始，避免残留上一条 draft 的 enabled:false/model 等字段。
+    setDraft(presetToDraft(preset, targetScope));
+    setSelectedName(null);
     setMode("create");
     setError(null);
   };
@@ -299,10 +252,12 @@ export function ExternalAgentsConfig({ cwd }: { cwd: string }) {
           <li>{t("extAgents.guide2")}</li>
           <li>{t("extAgents.guide3")}</li>
           <li>{t("extAgents.guide4")}</li>
+          <li>{t("extAgents.guide5")}</li>
+          <li>{t("extAgents.guide6")}</li>
         </ol>
         <div className="ext-agent-presets">
           <span className="ext-agent-presets-label">{t("extAgents.presets")}</span>
-          {PRESETS.map((preset) => (
+          {EXTERNAL_AGENT_PRESETS.map((preset) => (
             <ConfigButton key={preset.key} size="small" onClick={() => applyPreset(preset.key)} disabled={saving}>
               {preset.key}
             </ConfigButton>
