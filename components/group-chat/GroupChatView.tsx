@@ -14,6 +14,8 @@ import type { MissionPlan } from "@/lib/orchestrator-service.ts";
 import { parseMention } from "@/lib/group-chat-mention.ts";
 import { DispatchPlanCard } from "./DispatchPlanCard.tsx";
 import { AgentAvatar } from "./AgentAvatar.tsx";
+import { ConfirmDangerButton } from "@/components/ConfirmDangerButton";
+import { useFamilyDelete } from "@/hooks/useFamilyDelete";
 
 const REFRESH_MS = 3000;
 
@@ -41,6 +43,7 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
   const [showCreate, setShowCreate] = useState(false);
   const [newCwd, setNewCwd] = useState(defaultCwd ?? "");
   const [newGoal, setNewGoal] = useState("");
+  const { removeFamily, runningNotice, busyId: deletingId, error: deleteError, setError: setDeleteError } = useFamilyDelete();
   const bottomRef = useRef<HTMLDivElement>(null);
   // 记录当前选中的群，丢弃切换后迟到的响应，避免串群。
   const activeIdRef = useRef<string | null>(null);
@@ -190,6 +193,20 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
     }
   }, [newGoal, newCwd, loadGroups, loadDetail, t]);
 
+  const deleteGroup = useCallback(async (rootId: string) => {
+    const result = await removeFamily(rootId);
+    if (!result) return;
+    const notice = runningNotice(result);
+    if (notice) { setDeleteError(notice); return; }
+    if (activeId === rootId) {
+      setActiveId(null);
+      setDetail(null);
+      setPlan(null);
+      activeIdRef.current = null;
+    }
+    await loadGroups();
+  }, [removeFamily, runningNotice, setDeleteError, activeId, loadGroups]);
+
   const activeGroup = groups.find((g) => g.rootId === activeId) ?? null;
 
   return (
@@ -235,26 +252,39 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
             <div className="gc-muted">{t("groupChat.noGroups")}</div>
           )}
           {groups.map((group) => (
-            <button
-              type="button"
+            <div
               key={group.rootId}
               className={group.rootId === activeId ? "gc-group-item is-active" : "gc-group-item"}
-              onClick={() => setActiveId(group.rootId)}
             >
-              <AgentAvatar
-                speaker={group.members.find((member) => member.role === "commander")}
-                size={40}
-                className="gc-group-avatar"
+              <button
+                type="button"
+                className="gc-group-select"
+                onClick={() => setActiveId(group.rootId)}
+                title={group.name}
+              >
+                <AgentAvatar
+                  speaker={group.members.find((member) => member.role === "commander")}
+                  size={40}
+                  className="gc-group-avatar"
+                />
+                <span className="gc-group-text">
+                  <span className="gc-group-name">{group.name}</span>
+                  <span className="gc-group-preview">{group.lastMessage || t("groupChat.noMessages")}</span>
+                </span>
+                <span className="gc-group-meta">
+                  <span>{group.members.length}</span>
+                  {group.status === "running" && <span className="gc-live-dot" title={t("groupChat.running")} />}
+                </span>
+              </button>
+              <ConfirmDangerButton
+                label={t("consoleDelete.delete")}
+                busyLabel={t("consoleDelete.deleting")}
+                busy={deletingId === group.rootId}
+                onConfirm={() => void deleteGroup(group.rootId)}
+                className="gc-group-delete"
+                style={{ background: "transparent", padding: "4px 6px", lineHeight: 1 }}
               />
-              <span className="gc-group-text">
-                <span className="gc-group-name">{group.name}</span>
-                <span className="gc-group-preview">{group.lastMessage || t("groupChat.noMessages")}</span>
-              </span>
-              <span className="gc-group-meta">
-                <span>{group.members.length}</span>
-                {group.status === "running" && <span className="gc-live-dot" title={t("groupChat.running")} />}
-              </span>
-            </button>
+            </div>
           ))}
         </div>
       </div>
@@ -319,7 +349,7 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
             )}
 
             <div className="gc-mention-hint">{t("groupChat.mentionHint")}</div>
-            {error && <div className="gc-error">{error}</div>}
+            {(error || deleteError) && <div className="gc-error">{error || deleteError}</div>}
             <form className="gc-composer" onSubmit={(e) => void send(e)}>
               <textarea
                 className="gc-composer-input"

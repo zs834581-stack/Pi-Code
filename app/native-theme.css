@@ -12417,12 +12417,24 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .gc-primary:disabled { opacity: 0.5; cursor: default; }
 .gc-group-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 8px 12px; }
 .gc-group-item {
-  display: flex; align-items: center; gap: 10px; width: 100%;
-  padding: 9px 8px; border: 0; border-radius: var(--radius-sm); cursor: pointer;
-  background: transparent; color: var(--text); text-align: left;
+  position: relative; display: flex; align-items: center;
+  width: 100%; border-radius: var(--radius-sm); color: var(--text);
 }
 .gc-group-item:hover { background: var(--bg-hover); }
 .gc-group-item.is-active { background: var(--bg-selected); }
+.gc-group-select {
+  display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
+  padding: 9px 40px 9px 8px; border: 0; background: transparent; color: inherit;
+  text-align: left; cursor: pointer;
+}
+.gc-group-delete {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  color: var(--danger); opacity: 0; transition: opacity 0.12s;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+}
+.gc-group-item:hover .gc-group-delete,
+.gc-group-delete:focus-visible { opacity: 1; }
 .gc-avatar, .gc-group-avatar, .gc-member-avatar, .gc-bubble-avatar {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   color: #fff; font-weight: var(--fw-semibold); border-radius: 8px;

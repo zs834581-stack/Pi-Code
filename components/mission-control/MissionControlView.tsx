@@ -6,6 +6,8 @@ import { formatRelativeTime } from "@/lib/i18n/format";
 import { formatAggregatedReport, type AggregatedReport } from "@/lib/subagent-aggregation";
 import type { MissionControlData, MissionFamily, MissionSubagent } from "@/lib/mission-control";
 import { SessionChatPanel } from "@/components/SessionChatPanel";
+import { ConfirmDangerButton } from "@/components/ConfirmDangerButton";
+import { useFamilyDelete } from "@/hooks/useFamilyDelete";
 import { OrchestrationPanel } from "./OrchestrationPanel";
 
 const REFRESH_MS = 4000;
@@ -58,6 +60,7 @@ export function MissionControlView({ onOpenSession, runningSessionIds, defaultCw
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [conversation, setConversation] = useState<OpenConversation | null>(null);
+  const { removeFamily, runningNotice, busyId: deletingId, error: deleteError, setError: setDeleteError } = useFamilyDelete();
   const rootRef = useRef<HTMLElement>(null);
 
   useEffect(() => { rootRef.current?.focus({ preventScroll: true }); }, []);
@@ -100,6 +103,19 @@ export function MissionControlView({ onOpenSession, runningSessionIds, defaultCw
       await navigator.clipboard.writeText(formatAggregatedReport(family.summary));
     } catch { /* clipboard unavailable */ }
   }, []);
+
+  const deleteFamily = useCallback(async (family: MissionFamily) => {
+    const result = await removeFamily(family.rootId);
+    if (!result) return;
+    const notice = runningNotice(result);
+    if (notice) { setDeleteError(notice); return; }
+    // The root and all its subagents are gone: close any embedded chat that
+    // belonged to this family before the next poll can resurrect its state.
+    setConversation((prev) => prev && (
+      prev.sessionId === family.rootId || family.subagents.some((agent) => agent.sessionId === prev.sessionId)
+    ) ? null : prev);
+    await refresh();
+  }, [removeFamily, runningNotice, setDeleteError, refresh]);
 
   const families = (data?.families ?? []).filter((f) => filter === "all" || f.summary.status === filter);
 
@@ -146,7 +162,9 @@ export function MissionControlView({ onOpenSession, runningSessionIds, defaultCw
         </button>
       </div>
 
-      {error && <div className="mc-error">{t("missionControl.loadError")}: {error}</div>}
+      {(error || deleteError) && (
+        <div className="mc-error">{(error ? `${t("missionControl.loadError")}: ${error}` : deleteError)}</div>
+      )}
       {!data && !error && <div className="mc-empty">{t("missionControl.loading")}</div>}
       {data && families.length === 0 && (
         <div className="mc-empty">
@@ -221,6 +239,13 @@ export function MissionControlView({ onOpenSession, runningSessionIds, defaultCw
               <button type="button" className="mc-link" onClick={() => void copyReport(family)}>
                 {t("missionControl.copyReport")}
               </button>
+              <ConfirmDangerButton
+                label={t("consoleDelete.delete")}
+                busyLabel={t("consoleDelete.deleting")}
+                busy={deletingId === family.rootId}
+                onConfirm={() => void deleteFamily(family)}
+                className="mc-link mc-link-danger"
+              />
             </div>
           </article>
         ))}
