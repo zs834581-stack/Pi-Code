@@ -7,6 +7,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import type { ChatGroupDetail, ChatGroupSummary } from "@/lib/group-chat-service.ts";
 import type { ChatLine, ChatSpeaker } from "@/lib/group-chat.ts";
@@ -14,7 +15,8 @@ import type { MissionPlan } from "@/lib/orchestrator-service.ts";
 import { parseMention } from "@/lib/group-chat-mention.ts";
 import { DispatchPlanCard } from "./DispatchPlanCard.tsx";
 import { AgentAvatar } from "./AgentAvatar.tsx";
-import { ConfirmDangerButton } from "@/components/ConfirmDangerButton";
+import { ChatConfirmDialog } from "@/components/ChatConfirmDialog";
+import { ConsoleRowMenu, ConsoleRowMenuItem } from "@/components/console/ConsoleRowMenu";
 import { useFamilyDelete } from "@/hooks/useFamilyDelete";
 
 const REFRESH_MS = 3000;
@@ -43,6 +45,7 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
   const [showCreate, setShowCreate] = useState(false);
   const [newCwd, setNewCwd] = useState(defaultCwd ?? "");
   const [newGoal, setNewGoal] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<ChatGroupSummary | null>(null);
   const { removeFamily, runningNotice, busyId: deletingId, error: deleteError, setError: setDeleteError } = useFamilyDelete();
   const bottomRef = useRef<HTMLDivElement>(null);
   // 记录当前选中的群，丢弃切换后迟到的响应，避免串群。
@@ -193,23 +196,25 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
     }
   }, [newGoal, newCwd, loadGroups, loadDetail, t]);
 
-  const deleteGroup = useCallback(async (rootId: string) => {
-    const result = await removeFamily(rootId);
+  const deleteGroup = useCallback(async (group: ChatGroupSummary) => {
+    const result = await removeFamily(group.rootId);
     if (!result) return;
     const notice = runningNotice(result);
     if (notice) { setDeleteError(notice); return; }
-    if (activeId === rootId) {
+    if (activeId === group.rootId) {
       setActiveId(null);
       setDetail(null);
       setPlan(null);
       activeIdRef.current = null;
     }
+    setDeleteTarget(null);
     await loadGroups();
   }, [removeFamily, runningNotice, setDeleteError, activeId, loadGroups]);
 
   const activeGroup = groups.find((g) => g.rootId === activeId) ?? null;
 
   return (
+    <>
     <section className="gc-root" aria-label={t("groupChat.title")}>
       <div className="gc-sidebar">
         <div className="gc-sidebar-head">
@@ -276,14 +281,17 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
                   {group.status === "running" && <span className="gc-live-dot" title={t("groupChat.running")} />}
                 </span>
               </button>
-              <ConfirmDangerButton
-                label={t("consoleDelete.delete")}
-                busyLabel={t("consoleDelete.deleting")}
-                busy={deletingId === group.rootId}
-                onConfirm={() => void deleteGroup(group.rootId)}
-                className="gc-group-delete"
-                style={{ background: "transparent", padding: "4px 6px", lineHeight: 1 }}
-              />
+              <ConsoleRowMenu label={t("consoleDelete.moreActions")} className="gc-group-menu">
+                <ConsoleRowMenuItem
+                  label={t("consoleDelete.delete")}
+                  danger
+                  disabled={deletingId === group.rootId}
+                  onSelect={() => {
+                    setDeleteError(null);
+                    setDeleteTarget(group);
+                  }}
+                />
+              </ConsoleRowMenu>
             </div>
           ))}
         </div>
@@ -383,6 +391,26 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
         )}
       </div>
     </section>
+    {deleteTarget && createPortal(
+      <ChatConfirmDialog
+        title={t("consoleDelete.groupTitle")}
+        subject={deleteTarget.name}
+        body={t("consoleDelete.groupBody")}
+        confirmLabel={t("sidebar.delete")}
+        cancelLabel={t("sidebar.cancel")}
+        danger
+        busy={deletingId === deleteTarget.rootId}
+        error={deleteError}
+        onCancel={() => {
+          if (deletingId) return;
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }}
+        onConfirm={() => { void deleteGroup(deleteTarget); }}
+      />,
+      document.body,
+    )}
+    </>
   );
 }
 

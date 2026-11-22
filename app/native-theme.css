@@ -12427,14 +12427,36 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   padding: 9px 40px 9px 8px; border: 0; background: transparent; color: inherit;
   text-align: left; cursor: pointer;
 }
-.gc-group-delete {
-  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
-  color: var(--danger); opacity: 0; transition: opacity 0.12s;
-  border: 1px solid var(--border); border-radius: var(--radius-sm);
-  background: var(--bg-panel);
+.console-row-menu { position: relative; display: inline-flex; flex: none; }
+.console-row-menu-trigger {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; padding: 0;
+  border: 0; border-radius: var(--radius-sm); background: transparent;
+  color: var(--text); cursor: pointer;
 }
-.gc-group-item:hover .gc-group-delete,
-.gc-group-delete:focus-visible { opacity: 1; }
+.console-row-menu-trigger:hover { background: var(--bg-hover); }
+.console-row-menu-dots {
+  display: block; width: 4px; height: 4px; border-radius: 50%;
+  background: currentColor;
+  box-shadow: -7px 0 0 currentColor, 7px 0 0 currentColor;
+}
+.console-row-menu-popover {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: var(--z-modal);
+  min-width: 132px; padding: 4px;
+  border: var(--hairline) solid var(--border); border-radius: var(--radius-md);
+  background: var(--bg); box-shadow: var(--shadow-popover);
+}
+.console-row-menu-item {
+  display: block; width: 100%; padding: 8px 10px;
+  border: 0; border-radius: var(--radius-sm); background: transparent;
+  color: var(--text); font-size: var(--fs-small); text-align: left; cursor: pointer;
+}
+.console-row-menu-item:hover { background: var(--bg-hover); }
+.console-row-menu-item.is-danger { color: var(--danger); }
+.console-row-menu-item:disabled { opacity: 0.5; cursor: default; }
+.gc-group-menu { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); opacity: 0; transition: opacity 0.12s; }
+.gc-group-item:hover .gc-group-menu,
+.gc-group-menu:focus-within { opacity: 1; }
 .gc-avatar, .gc-group-avatar, .gc-member-avatar, .gc-bubble-avatar {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   color: #fff; font-weight: var(--fw-semibold); border-radius: 8px;

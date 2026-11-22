@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
+import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { formatRelativeTime } from "@/lib/i18n/format";
 import { formatAggregatedReport, type AggregatedReport } from "@/lib/subagent-aggregation";
 import type { MissionControlData, MissionFamily, MissionSubagent } from "@/lib/mission-control";
 import { SessionChatPanel } from "@/components/SessionChatPanel";
-import { ConfirmDangerButton } from "@/components/ConfirmDangerButton";
+import { ChatConfirmDialog } from "@/components/ChatConfirmDialog";
+import { ConsoleRowMenu, ConsoleRowMenuItem } from "@/components/console/ConsoleRowMenu";
 import { useFamilyDelete } from "@/hooks/useFamilyDelete";
 import { OrchestrationPanel } from "./OrchestrationPanel";
 
@@ -60,6 +62,7 @@ export function MissionControlView({ onOpenSession, runningSessionIds, defaultCw
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [conversation, setConversation] = useState<OpenConversation | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<MissionFamily | null>(null);
   const { removeFamily, runningNotice, busyId: deletingId, error: deleteError, setError: setDeleteError } = useFamilyDelete();
   const rootRef = useRef<HTMLElement>(null);
 
@@ -114,12 +117,14 @@ export function MissionControlView({ onOpenSession, runningSessionIds, defaultCw
     setConversation((prev) => prev && (
       prev.sessionId === family.rootId || family.subagents.some((agent) => agent.sessionId === prev.sessionId)
     ) ? null : prev);
+    setDeleteTarget(null);
     await refresh();
   }, [removeFamily, runningNotice, setDeleteError, refresh]);
 
   const families = (data?.families ?? []).filter((f) => filter === "all" || f.summary.status === filter);
 
   return (
+    <>
     <section
       ref={rootRef}
       className="mc-root"
@@ -239,18 +244,42 @@ export function MissionControlView({ onOpenSession, runningSessionIds, defaultCw
               <button type="button" className="mc-link" onClick={() => void copyReport(family)}>
                 {t("missionControl.copyReport")}
               </button>
-              <ConfirmDangerButton
-                label={t("consoleDelete.delete")}
-                busyLabel={t("consoleDelete.deleting")}
-                busy={deletingId === family.rootId}
-                onConfirm={() => void deleteFamily(family)}
-                className="mc-link mc-link-danger"
-              />
+              <ConsoleRowMenu label={t("consoleDelete.moreActions")}>
+                <ConsoleRowMenuItem
+                  label={t("consoleDelete.delete")}
+                  danger
+                  disabled={deletingId === family.rootId}
+                  onSelect={() => {
+                    setDeleteError(null);
+                    setDeleteTarget(family);
+                  }}
+                />
+              </ConsoleRowMenu>
             </div>
           </article>
         ))}
       </div>
     </section>
+    {deleteTarget && createPortal(
+      <ChatConfirmDialog
+        title={t("consoleDelete.familyTitle")}
+        subject={deleteTarget.rootName}
+        body={t("consoleDelete.familyBody")}
+        confirmLabel={t("sidebar.delete")}
+        cancelLabel={t("sidebar.cancel")}
+        danger
+        busy={deletingId === deleteTarget.rootId}
+        error={deleteError}
+        onCancel={() => {
+          if (deletingId) return;
+          setDeleteTarget(null);
+          setDeleteError(null);
+        }}
+        onConfirm={() => { void deleteFamily(deleteTarget); }}
+      />,
+      document.body,
+    )}
+    </>
   );
 }
 
