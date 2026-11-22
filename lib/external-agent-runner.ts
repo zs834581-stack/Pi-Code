@@ -16,9 +16,17 @@ import {
   DEFAULT_EXTERNAL_AGENTS,
   externalProfileName,
   extractTextOutput,
+  mergeExternalAgentLayers,
+  parseExternalAgentDocument,
+  removeExternalAgent,
   renderArgs,
   resolveExternalCommand,
+  serializeExternalAgentDocument,
+  upsertExternalAgent,
   type ExternalAgentConfig,
+  type ExternalAgentEntry,
+  type ExternalAgentScope,
+  type ExternalAgentSource,
 } from "./external-agents.ts";
 
 export type ExternalRunStatus = "queued" | "running" | "completed" | "failed" | "aborted";
@@ -150,6 +158,109 @@ function codexCandidates(): string[] {
 
 export function externalConfigPaths(cwd: string): string[] {
   return [join(getAgentDir(), "external-agents.json"), join(cwd, ".pi", "external-agents.json")];
+}
+
+/** 设置页用：可写作用域 → 实际文件路径。 */
+export function externalConfigPathForScope(cwd: string, scope: ExternalAgentScope): string {
+  return scope === "global" ? join(getAgentDir(), "external-agents.json") : join(cwd, ".pi", "external-agents.json");
+}
+
+function readScopeConfig(path: string): ExternalAgentConfig[] {
+  if (!existsSync(path)) return [];
+  try {
+    return parseExternalAgentDocument(readFileSync(path, "utf8"));
+  } catch {
+    return [];
+  }
+}
+
+/** 设置页用：按文件读取某一层的原始条目。 */
+export function readExternalAgentScope(cwd: string, scope: ExternalAgentScope): ExternalAgentConfig[] {
+  return readScopeConfig(externalConfigPathForScope(cwd, scope));
+}
+
+function writeScopeConfig(path: string, agents: readonly ExternalAgentConfig[]): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, serializeExternalAgentDocument(agents), "utf8");
+}
+
+/**
+ * 设置页用：列出全部条目（含被停用的），并标注生效来源与可执行文件是否找到。
+ * 与 `listExternalAgents` 的区别是不过滤 enabled:false —— 设置页要能重新启用它们。
+ */
+export function listExternalAgentEntries(cwd: string): ExternalAgentEntry[] {
+  const global = readScopeConfig(externalConfigPathForScope(cwd, "global"));
+  const project = readScopeConfig(externalConfigPathForScope(cwd, "project"));
+  const merged = mergeExternalAgentLayers(DEFAULT_EXTERNAL_AGENTS, global, project);
+  return merged.map((config) => {
+    const fromProject = project.some((item) => item.name === config.name);
+    const fromGlobal = global.some((item) => item.name === config.name);
+    const source: ExternalAgentSource = fromProject ? "project" : fromGlobal ? "global" : "builtin";
+    const resolvedCommand = resolveExternalCommand(config.command, pathLookup, codexCandidates);
+    return {
+      ...config,
+      source,
+      filePath: source === "builtin" ? "" : externalConfigPathForScope(cwd, source),
+      resolvedCommand,
+      found: Boolean(resolvedCommand && existsSync(resolvedCommand)),
+    };
+  });
+}
+
+/** 新增或修改一条配置：写到目标作用域文件，同名覆盖。 */
+export function saveExternalAgentEntry(
+  cwd: string,
+  scope: ExternalAgentScope,
+  config: ExternalAgentConfig,
+): ExternalAgentEntry[] {
+  const path = externalConfigPathForScope(cwd, scope);
+  const current = readScopeConfig(path);
+  writeScopeConfig(path, upsertExternalAgent(current, config));
+  return listExternalAgentEntries(cwd);
+}
+
+/**
+ * 删除一条配置。
+ * - 来自文件的条目：从 global + project 两层都清掉同名项（避免项目层删掉后全局层又冒出来）。
+ * - 内置条目：无法删除文件，改为写一条 `enabled:false` 的墓碑到目标层来隐藏它。
+ */
+export function removeExternalAgentEntry(
+  cwd: string,
+  scope: ExternalAgentScope,
+  name: string,
+): ExternalAgentEntry[] {
+  const globalPath = externalConfigPathForScope(cwd, "global");
+  const projectPath = externalConfigPathForScope(cwd, "project");
+  const isBuiltin = DEFAULT_EXTERNAL_AGENTS.some((item) => item.name === name);
+  if (isBuiltin) {
+    const base = DEFAULT_EXTERNAL_AGENTS.find((item) => item.name === name)!;
+    const path = externalConfigPathForScope(cwd, scope);
+    writeScopeConfig(path, upsertExternalAgent(readScopeConfig(path), { ...base, enabled: false }));
+  } else {
+    for (const path of [globalPath, projectPath]) {
+      if (!existsSync(path)) continue;
+      const current = readScopeConfig(path);
+      const next = removeExternalAgent(current, name);
+      if (next.length !== current.length) writeScopeConfig(path, next);
+    }
+  }
+  return listExternalAgentEntries(cwd);
+}
+
+/** 启用/停用：写一条带 enabled 的覆盖项到目标层。 */
+export function setExternalAgentEnabled(
+  cwd: string,
+  scope: ExternalAgentScope,
+  name: string,
+  enabled: boolean,
+): ExternalAgentEntry[] {
+  const entries = listExternalAgentEntries(cwd);
+  const entry = entries.find((item) => item.name === name);
+  if (!entry) return entries;
+  const { source: _source, filePath: _filePath, resolvedCommand: _resolved, found: _found, ...config } = entry;
+  const path = externalConfigPathForScope(cwd, scope);
+  writeScopeConfig(path, upsertExternalAgent(readScopeConfig(path), { ...config, enabled }));
+  return listExternalAgentEntries(cwd);
 }
 
 /** 默认清单 ← 全局配置 ← 项目配置（后者覆盖前者，按 name 合并）。 */

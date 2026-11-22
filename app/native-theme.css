@@ -12672,3 +12672,110 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 }
 .gc-plan-autocommit input { margin: 0; cursor: pointer; }
 
+/* ===== Settings: internal / external agent tabs and external agent manager ===== */
+.agents-tabs {
+  display: flex;
+  flex-shrink: 0;
+  gap: 2px;
+  padding: 8px 18px 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+
+.agents-tab {
+  padding: 7px 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  cursor: pointer;
+}
+
+.agents-tab:hover {
+  color: var(--text);
+}
+
+.agents-tab.is-active {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+
+.ext-agent-root {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.ext-agent-guide {
+  flex-shrink: 0;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  line-height: 1.55;
+}
+
+.ext-agent-guide-title {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.ext-agent-guide-list {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.ext-agent-guide-list li {
+  margin: 2px 0;
+}
+
+.ext-agent-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ext-agent-presets-label {
+  color: var(--text-dim);
+}
+
+.ext-agent-field-hint {
+  display: block;
+  margin-top: 3px;
+  color: var(--text-dim);
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+}
+
+.ext-agent-notice {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  line-height: 1.4;
+}
+
+.ext-agent-found {
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+  overflow-wrap: anywhere;
+}
+
+.ext-agent-found.is-ok {
+  border-color: var(--success);
+  color: var(--text);
+}
+
+.ext-agent-args {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+}
+

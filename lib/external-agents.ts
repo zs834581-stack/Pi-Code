@@ -190,3 +190,125 @@ export function describeExternalAgents(
     return { ...config, resolvedCommand, found: Boolean(resolvedCommand || /[\\/]/.test(config.command)) };
   });
 }
+
+/* -------------------------------------------------------------------------- */
+/* 设置页的增删改：配置文档的可测纯逻辑（文件 I/O 在 external-agent-runner.ts）  */
+/* -------------------------------------------------------------------------- */
+
+/** 可写配置文件所在的作用域；内置清单不是文件，不能写。 */
+export const EXTERNAL_AGENT_SCOPES = ["global", "project"] as const;
+export type ExternalAgentScope = (typeof EXTERNAL_AGENT_SCOPES)[number];
+export type ExternalAgentSource = "builtin" | ExternalAgentScope;
+
+export interface ExternalAgentEntry extends ExternalAgentConfig {
+  /** 生效配置来自哪一层：内置 / 全局文件 / 项目文件。 */
+  source: ExternalAgentSource;
+  /** 配置文件路径；内置项为空字符串。 */
+  filePath: string;
+  resolvedCommand: string | null;
+  found: boolean;
+}
+
+export interface ExternalAgentsResponse {
+  agents: ExternalAgentEntry[];
+  /** 两个可写作用域的实际文件路径，供 UI 显示保存位置。 */
+  paths: Record<ExternalAgentScope, string>;
+}
+
+/** 角色名必须是安全的 ASCII 标识，且不能与 `ext:` 前缀冲突。 */
+export function isValidExternalAgentName(name: string): boolean {
+  return /^[a-z][a-z0-9_-]{0,39}$/i.test(name) && !name.includes(":");
+}
+
+/** 校验一份待保存的配置；返回人类可读的错误，合法时返回 null。 */
+export function validateExternalAgentConfig(config: Partial<ExternalAgentConfig>): string | null {
+  if (typeof config.name !== "string" || !isValidExternalAgentName(config.name)) {
+    return "name must be 1-40 letters, digits, _ or - (no colon)";
+  }
+  if (typeof config.displayName !== "string" || !config.displayName.trim()) return "displayName is required";
+  if (typeof config.command !== "string" || !config.command.trim()) return "command is required";
+  if (!Array.isArray(config.args) || config.args.some((arg) => typeof arg !== "string")) {
+    return "args must be an array of strings";
+  }
+  if (config.output !== "text" && config.output !== "json") return "output must be text or json";
+  if (config.timeoutMs !== undefined && (!Number.isFinite(config.timeoutMs) || config.timeoutMs < 1000)) {
+    return "timeoutMs must be at least 1000";
+  }
+  if (config.idleTimeoutMs !== undefined && (!Number.isFinite(config.idleTimeoutMs) || config.idleTimeoutMs < 1000)) {
+    return "idleTimeoutMs must be at least 1000";
+  }
+  if (config.model !== undefined && typeof config.model !== "string") return "model must be a string";
+  return null;
+}
+
+/** 把一条配置写入列表：同名替换，否则追加。保持原顺序。 */
+export function upsertExternalAgent(
+  list: readonly ExternalAgentConfig[],
+  config: ExternalAgentConfig,
+): ExternalAgentConfig[] {
+  const index = list.findIndex((item) => item.name.toLowerCase() === config.name.toLowerCase());
+  if (index < 0) return [...list, config];
+  const next = [...list];
+  next[index] = config;
+  return next;
+}
+
+/** 从列表移除一条配置（大小写不敏感）。 */
+export function removeExternalAgent(list: readonly ExternalAgentConfig[], name: string): ExternalAgentConfig[] {
+  return list.filter((item) => item.name.toLowerCase() !== name.toLowerCase());
+}
+
+/** 解析配置文件文本；兼容裸数组与 `{ agents: [...] }`，坏数据跳过。 */
+export function parseExternalAgentDocument(text: string): ExternalAgentConfig[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return [];
+  }
+  const list = Array.isArray(data)
+    ? data
+    : data && typeof data === "object"
+      ? (data as { agents?: unknown }).agents
+      : undefined;
+  if (!Array.isArray(list)) return [];
+  return list.filter((item): item is ExternalAgentConfig => {
+    if (!item || typeof item !== "object") return false;
+    const record = item as Partial<ExternalAgentConfig>;
+    return typeof record.name === "string" && Boolean(record.name.trim());
+  });
+}
+
+/** 稳定序列化：固定字段顺序，便于 diff 和人工编辑。 */
+export function serializeExternalAgentDocument(agents: readonly ExternalAgentConfig[]): string {
+  const ordered = agents.map((agent) => ({
+    name: agent.name,
+    displayName: agent.displayName,
+    command: agent.command,
+    args: agent.args,
+    output: agent.output,
+    ...(agent.model ? { model: agent.model } : {}),
+    ...(agent.timeoutMs !== undefined ? { timeoutMs: agent.timeoutMs } : {}),
+    ...(agent.idleTimeoutMs !== undefined ? { idleTimeoutMs: agent.idleTimeoutMs } : {}),
+    ...(agent.enabled !== undefined ? { enabled: agent.enabled } : {}),
+  }));
+  return `${JSON.stringify({ agents: ordered }, null, 2)}\n`;
+}
+
+/**
+ * 合并各层配置：内置 ← 全局 ← 项目，后者按 name 覆盖前者。
+ * 停用的条目（enabled:false）保留在结果里，供设置页显示与重新启用；
+ * 执行路径用的 `loadExternalAgentConfigs` 仍会过滤掉它们。
+ */
+export function mergeExternalAgentLayers(
+  builtin: readonly ExternalAgentConfig[],
+  global: readonly ExternalAgentConfig[],
+  project: readonly ExternalAgentConfig[],
+): ExternalAgentConfig[] {
+  const byName = new Map<string, ExternalAgentConfig>();
+  for (const config of [...builtin, ...global, ...project]) {
+    const existing = byName.get(config.name);
+    byName.set(config.name, { ...(existing ?? {}), ...config, name: config.name });
+  }
+  return [...byName.values()];
+}

@@ -1,6 +1,7 @@
 import type { McpExposure, ResourceDiagnostic } from "@earendil-works/pi-coding-agent";
 import type { McpImportNote } from "./mcp-import-core";
 import type { SubagentProfile } from "./subagents";
+import type { ExternalAgentEntry, ExternalAgentScope } from "./external-agents";
 import type { RsiAutoLearnConfig } from "./rsi-autolearn-presets";
 import type { HarnessSettings, RsiHarnessConfig } from "./rsi-harness-surface";
 
@@ -18,6 +19,11 @@ export interface SubagentProfilesResponse {
 export interface SubagentSettingsResponse {
   enabled: boolean;
   maxConcurrent: number;
+}
+
+export interface ExternalAgentsResponse {
+  agents: ExternalAgentEntry[];
+  paths: Record<ExternalAgentScope, string>;
 }
 
 /** Code mode's one choice (ADR 0006): Automatic writes nothing, Always on adds `+codemode` to the global defaultTools. */
