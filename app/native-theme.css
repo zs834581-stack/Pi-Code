@@ -12214,7 +12214,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .mc-filters { display: flex; gap: 6px; flex-wrap: wrap; }
 .mc-filter, .mc-refresh {
   border: 1px solid var(--border);
-  background: var(--bg-secondary);
+  background: var(--bg-subtle);
   color: var(--text);
   border-radius: var(--radius-sm);
   padding: 5px 12px;
@@ -12234,7 +12234,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .mc-card {
   border: 1px solid var(--border);
   border-radius: var(--radius-md, 10px);
-  background: var(--bg-secondary);
+  background: var(--bg-subtle);
   padding: 18px;
   display: flex;
   flex-direction: column;
@@ -12320,7 +12320,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   margin: 16px 32px 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-md, 10px);
-  background: var(--bg-secondary);
+  background: var(--bg-subtle);
   padding: 18px;
 }
 .orch-head { margin-bottom: 12px; }
@@ -12380,7 +12380,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   flex-direction: column;
   min-height: 0;
   border-right: 1px solid var(--hairline);
-  background: var(--bg-secondary);
+  background: var(--bg-subtle);
 }
 .gc-sidebar-head {
   display: flex; align-items: center; justify-content: space-between;
@@ -12455,7 +12455,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 }
 .gc-chat-title {
   border: 0; background: none; padding: 0; cursor: pointer;
-  color: var(--text); font-size: var(--fs-base); font-weight: var(--fw-semibold);
+  color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold);
 }
 .gc-chat-title:hover { color: var(--accent); }
 .gc-chat-sub { color: var(--text-muted); font-size: var(--fs-caption); margin-top: 2px; }
@@ -12559,7 +12559,7 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 }
 .gc-plan { display: flex; flex-direction: column; min-height: 0; max-height: 100%; }
 .gc-plan-head { margin-bottom: 10px; flex: none; }
-.gc-plan-title { font-size: var(--fs-base); font-weight: var(--fw-semibold); }
+.gc-plan-title { font-size: var(--fs-body); font-weight: var(--fw-semibold); }
 .gc-plan-sub { color: var(--text-muted); font-size: var(--fs-caption); margin-top: 2px; }
 .gc-plan-tasks { display: flex; flex-direction: column; gap: 8px; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding-right: 4px; }
 .gc-plan-task { border: 1px solid var(--hairline); border-radius: var(--radius-sm); padding: 8px; background: var(--bg); }
