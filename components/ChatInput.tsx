@@ -3309,11 +3309,16 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   const maxH = Math.max(120, vh * 0.6);
                   const vw = window.innerWidth;
                   const width = Math.min(304, vw - 32);
-                  const anchorRight = toolDropdownRef.current?.getBoundingClientRect().right ?? vw - 16;
-                  const left = Math.max(16, Math.min(anchorRight - width, vw - width - 16));
+                  // absolute（相对按钮容器）+ 偏移到会话窗口右缘：fixed 会被带 transform 的
+                  // 祖先改变包含块，算出偏离按钮很远的位置。
+                  const anchor = toolDropdownRef.current?.getBoundingClientRect();
+                  const winEl = toolDropdownRef.current?.closest(".chat-window");
+                  const winRect = winEl ? winEl.getBoundingClientRect() : null;
+                  const targetRight = (winRect ? winRect.right : vw) - 8;
+                  const left = targetRight - width - (anchor ? anchor.left : 0);
                   return (
                   <div className="native-popover app-menu composer-tool-menu" role="listbox" aria-label={t("chat.changeToolPreset")} style={{
-                    position: "absolute", bottom: "calc(100% + 6px)", right: anchorRight - left - width,
+                    position: "absolute", left, bottom: "calc(100% + 6px)", width,
                     zIndex: 100, background: "var(--bg)", border: "var(--hairline) solid var(--border)",
                     borderRadius: "var(--radius-md)", boxShadow: "var(--shadow-popover)",
                     overflow: "hidden", minWidth: 120,
