@@ -7,6 +7,7 @@
  */
 
 import { NextResponse } from "next/server";
+import { getAwaitingInputRpcSessionIds, getRunningRpcSessionIds } from "@/lib/rpc-manager";
 import { getLiveSubagentStatus } from "@/lib/subagent-runtime";
 import {
   listGroupChats,
@@ -17,7 +18,17 @@ import {
 export const dynamic = "force-dynamic";
 
 function deps() {
-  return { ...productionGroupChatDeps(), getLiveStatus: getLiveSubagentStatus };
+  // 每个请求只取一次快照：主会话是否在跑、是否在等用户确认。
+  const running = new Set(getRunningRpcSessionIds());
+  const awaiting = new Set(getAwaitingInputRpcSessionIds());
+  return {
+    ...productionGroupChatDeps(),
+    getLiveStatus: getLiveSubagentStatus,
+    getRootActivity: (rootId: string) => ({
+      running: running.has(rootId),
+      awaiting: awaiting.has(rootId),
+    }),
+  };
 }
 
 export async function GET(req: Request) {

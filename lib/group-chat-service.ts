@@ -32,6 +32,8 @@ export interface ChatGroupSummary {
   cwd: string;
   modified: string;
   status: SubagentSessionStatus | "idle";
+  /** 主会话正在等用户确认（工具审批/提问）；可与 idle 同时成立。 */
+  awaiting: boolean;
   members: ChatSpeaker[];
   messageCount: number;
   /** 群里最后一条可见消息，供会话列表预览。 */
@@ -51,6 +53,8 @@ export interface GroupChatData {
 export interface GroupChatDeps {
   listSessions(): Promise<readonly SessionInfo[]>;
   readEntries(path: string): readonly SessionEntry[];
+  /** 主会话活动：是否在跑、是否在等用户确认。缺省视为不在跑。 */
+  getRootActivity?(rootId: string): { running: boolean; awaiting: boolean };
   /** 由 entries 还原该会话当前分支的消息数组；tail 限制读取条数。 */
   buildMessages(entries: readonly SessionEntry[], sessionId: string, tail?: number): readonly AgentMessage[];
   getLiveStatus?(sessionId: string): SubagentSessionStatus | undefined;
@@ -195,9 +199,11 @@ function familyCommanderId(session: SessionInfo): string {
 
 function groupStatus(
   family: SessionFamily,
-  deps: Pick<GroupChatDeps, "getLiveStatus">,
+  deps: Pick<GroupChatDeps, "getLiveStatus" | "getRootActivity">,
   externalRuns: readonly { status: string }[] = [],
 ): ChatGroupSummary["status"] {
+  // 主会话自己在生成回复时也必须算 running：否则群聊看不到主 Agent 在工作。
+  if (deps.getRootActivity?.(family.root.id)?.running) return "running";
   for (const sub of family.subagents) {
     if (sub.relation?.kind !== "subagent") continue;
     const status = deps.getLiveStatus?.(sub.id) ?? sub.relation.status;
@@ -214,7 +220,7 @@ function groupStatus(
 export function assembleGroupChat(
   family: SessionFamily,
   messagesBySession: ReadonlyMap<string, readonly AgentMessage[]>,
-  deps: Pick<GroupChatDeps, "getLiveStatus"> = {},
+  deps: Pick<GroupChatDeps, "getLiveStatus" | "getRootActivity"> = {},
   limits: { tailPerSession?: number; tailTotal?: number } = {},
   externalRuns: readonly ExternalChatRun[] = [],
 ): ChatGroupDetail {
@@ -279,6 +285,7 @@ export function assembleGroupChat(
     cwd: family.root.cwd,
     modified: family.latestModified,
     status: groupStatus(family, deps, externalRuns),
+    awaiting: deps.getRootActivity?.(family.root.id)?.awaiting ?? false,
     members: speakers,
     messageCount,
     lastMessage: last ? (last.text.length > 80 ? `${last.text.slice(0, 79)}…` : last.text) : "",
@@ -333,6 +340,7 @@ export async function listGroupChats(deps: GroupChatDeps): Promise<GroupChatData
       cwd: detail.cwd,
       modified: detail.modified,
       status: detail.status,
+      awaiting: detail.awaiting,
       members: detail.members,
       messageCount: detail.messageCount,
       lastMessage: detail.lastMessage,

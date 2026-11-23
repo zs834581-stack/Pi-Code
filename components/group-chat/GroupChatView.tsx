@@ -15,6 +15,8 @@ import type { MissionPlan } from "@/lib/orchestrator-service.ts";
 import { parseMention } from "@/lib/group-chat-mention.ts";
 import { DispatchPlanCard } from "./DispatchPlanCard.tsx";
 import { AgentAvatar } from "./AgentAvatar.tsx";
+import { useAgentActivity } from "@/hooks/useAgentActivity";
+import { isActiveActivity, type AgentActivity } from "@/lib/agent-activity";
 import { ChatConfirmDialog } from "@/components/ChatConfirmDialog";
 import { ConsoleRowMenu, ConsoleRowMenuItem } from "@/components/console/ConsoleRowMenu";
 import { useFamilyDelete } from "@/hooks/useFamilyDelete";
@@ -100,6 +102,8 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
   // 主 Agent 唯一（pi 主会话）；其余内部子 Agent 与外部 CLI 都只是成员。
   const commander = detail?.members.find((member) => member.role === "commander");
   const memberCount = detail?.members.filter((member) => member.role === "member").length ?? 0;
+  // 主会话 running 时才连 SSE；主 Agent 在生成回复但没派子任务时，status 也为 running。
+  const activity = useAgentActivity(activeId, detail?.status === "running", detail?.awaiting ?? false);
 
   const send = useCallback(async (event?: FormEvent) => {
     event?.preventDefault();
@@ -339,6 +343,9 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
                   onOpenSession={onOpenSession}
                 />
               ))}
+              {isActiveActivity(activity.state) && (
+                <ActivityBubble activity={activity} speaker={commander} t={t} />
+              )}
               <div ref={bottomRef} />
             </div>
 
@@ -438,6 +445,32 @@ function formatTime(ms: number, locale: string): string {
   } catch {
     return "";
   }
+}
+
+/** 时间线末尾的状态气泡：像微信「对方正在输入」，只显示当前在做什么。 */
+function ActivityBubble({ activity, speaker, t }: {
+  activity: { state: AgentActivity; toolName?: string };
+  speaker: ChatSpeaker | undefined;
+  t: Translator;
+}) {
+  const label = activity.state === "awaiting"
+    ? t("groupChat.activity.awaiting")
+    : activity.state === "replying"
+      ? t("groupChat.activity.replying")
+      : activity.state === "tool"
+        ? `${t("groupChat.activity.tool")}${activity.toolName ? ` ${activity.toolName}` : ""}…`
+        : t("groupChat.activity.thinking");
+  return (
+    <div className="gc-activity" role="status" aria-live="polite">
+      <AgentAvatar speaker={speaker} size={26} className="gc-bubble-avatar" />
+      <div className={activity.state === "awaiting" ? "gc-activity-bubble is-awaiting" : "gc-activity-bubble"}>
+        <span className="gc-activity-text">{label}</span>
+        {activity.state !== "awaiting" && (
+          <span className="gc-activity-dots" aria-hidden="true"><i /><i /><i /></span>
+        )}
+      </div>
+    </div>
+  );
 }
 
 function MessageBubble({ line, speaker, target, locale, t, onOpenSession }: {

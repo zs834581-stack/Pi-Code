@@ -12518,6 +12518,29 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   width: 34px; height: 34px; border-radius: 8px; font-size: 13px; cursor: pointer; border: 0;
 }
 .gc-bubble-wrap { display: flex; flex-direction: column; min-width: 0; gap: 3px; }
+.gc-activity { display: flex; align-items: flex-end; gap: 8px; padding: 2px 0 8px; }
+.gc-activity-bubble {
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: 72%; padding: 7px 12px; border-radius: var(--radius-md);
+  background: var(--bg-subtle); color: var(--text-muted);
+  font-size: var(--fs-caption);
+}
+.gc-activity-bubble.is-awaiting {
+  color: var(--warning);
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+}
+.gc-activity-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gc-activity-dots { display: inline-flex; gap: 3px; flex: none; }
+.gc-activity-dots i {
+  width: 4px; height: 4px; border-radius: 50%; background: currentColor;
+  animation: gc-activity-blink 1.2s infinite ease-in-out;
+}
+.gc-activity-dots i:nth-child(2) { animation-delay: 0.15s; }
+.gc-activity-dots i:nth-child(3) { animation-delay: 0.3s; }
+@keyframes gc-activity-blink {
+  0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-1px); }
+}
 .gc-row-mine .gc-bubble-wrap { align-items: flex-end; }
 .gc-bubble-meta { display: flex; align-items: center; gap: 8px; }
 .gc-bubble-name { font-size: var(--fs-caption); font-weight: var(--fw-medium); }
