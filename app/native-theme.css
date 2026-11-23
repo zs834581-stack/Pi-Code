@@ -12314,6 +12314,18 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   background: var(--bg);
 }
 .mc-agent-detail .mc-embedded-chat { height: 400px; }
+/* 嵌入会话的 composer 菜单向上展开会被容器裁掉（容器 overflow:hidden +
+   chat-window 的 overflow-hidden）：只在弹出层存在时放开裁切，平时保持原样。 */
+.mc-embedded-chat:has(.native-popover),
+.mc-embedded-chat .chat-window:has(.native-popover) {
+  overflow: visible;
+}
+/* 嵌入容器只有 460px 高，按视口算的 max-height 会让菜单顶出卡片：
+   在嵌入场景收紧到容器可容纳的高度，长列表改为内部滚动。 */
+.mc-embedded-chat .native-popover.composer-tool-menu,
+.mc-embedded-chat .native-popover.composer-run-menu {
+  max-height: min(320px, 50vh) !important;
+}
 
 /* Agent Orchestration 编排面板 */
 .orch-panel {
