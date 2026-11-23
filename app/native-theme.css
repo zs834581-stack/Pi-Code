@@ -12327,14 +12327,14 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .orch-title { margin: 0; font-size: 16px; font-weight: var(--fw-semibold); }
 .orch-subtitle { margin: 4px 0 0; color: var(--text-muted); font-size: var(--fs-caption); }
 .orch-form { display: flex; flex-direction: column; gap: 8px; }
-.orch-goal, .orch-cwd, .orch-tasks {
+.orch-goal, .orch-cwd, .orch-tasks, .orch-stages {
   width: 100%; box-sizing: border-box;
   border: 1px solid var(--border); border-radius: var(--radius-sm);
   background: var(--bg); color: var(--text);
   padding: 8px 10px; font-size: var(--fs-small); font-family: inherit;
   resize: vertical;
 }
-.orch-goal:focus, .orch-cwd:focus, .orch-tasks:focus { outline: none; border-color: var(--accent); }
+.orch-goal:focus, .orch-cwd:focus, .orch-tasks:focus, .orch-stages:focus { outline: none; border-color: var(--accent); }
 .orch-form-row { display: flex; gap: 8px; align-items: center; }
 .orch-cwd { flex: 1; }
 .orch-submit {
@@ -12347,6 +12347,8 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .orch-advanced { font-size: var(--fs-caption); color: var(--text-muted); }
 .orch-advanced summary { cursor: pointer; }
 .orch-advanced .orch-tasks { margin-top: 8px; }
+.orch-stages-label { display: block; margin-top: 8px; font-size: var(--fs-caption); color: var(--text-muted); }
+.orch-advanced .orch-stages { margin-top: 4px; }
 .orch-error { color: var(--danger); font-size: var(--fs-caption); }
 .orch-empty { padding: 16px 0 4px; color: var(--text-muted); font-size: var(--fs-caption); }
 .orch-missions { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
@@ -12649,6 +12651,31 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .orch-stage { font-weight: var(--fw-medium); }
 .orch-test-rounds { color: var(--text-muted); }
 .orch-commit-badge { margin-left: auto; }
+.orch-control-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.orch-paused-badge {
+  font-size: var(--fs-caption); color: var(--warning);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent);
+  border-radius: var(--radius-sm); padding: 1px 6px;
+}
+.orch-ctl {
+  font-size: var(--fs-caption); padding: 2px 8px; border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline); background: var(--bg-subtle); color: var(--text);
+  cursor: pointer;
+}
+.orch-ctl:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.orch-ctl:disabled { opacity: 0.5; cursor: not-allowed; }
+.orch-ctl.is-danger:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); }
+.orch-grill {
+  margin-top: 8px; padding: 10px; border-radius: var(--radius-sm);
+  border: 1px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  display: flex; flex-direction: column; gap: 6px;
+}
+.orch-grill-title { font-size: var(--fs-caption); font-weight: var(--fw-medium); }
+.orch-grill-questions { margin: 0; padding-left: 18px; font-size: var(--fs-caption); color: var(--text); }
+.orch-grill-questions li { margin: 2px 0; }
+.orch-grill-actions { display: flex; align-items: center; gap: 8px; }
+.orch-stalled { margin-top: 6px; font-size: var(--fs-caption); color: var(--warning); }
 .orch-test {
   margin-top: 8px; padding: 8px 10px; border-radius: var(--radius-sm);
   border: 1px solid var(--hairline); font-size: var(--fs-caption);

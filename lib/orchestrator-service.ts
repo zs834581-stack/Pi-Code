@@ -34,7 +34,17 @@ import {
   type OrchestratedTask,
   type OrchestrationMission,
   type MissionTaskState,
+  type MissionStageSpec,
 } from "./orchestrator.ts";
+import {
+  pruneMissionRecords,
+  readMissionStore,
+  reconcileAfterRestart,
+  writeMissionStore,
+} from "./orchestrator-store.ts";
+import { applyControlAction, controlState } from "./orchestrator-control.ts";
+import { buildGateTask, resolveStages } from "./orchestrator-stages.ts";
+import { GRILL_SYSTEM_PROMPT, buildGrillPrompt, parseGrillQuestions } from "./orchestrator-grill.ts";
 
 const SYSTEM_PROMPT = `You are a task decomposer for a multi-agent orchestrator.
 Split the user's goal into independent, parallelizable subtasks that different specialized agents can work on simultaneously.
@@ -62,6 +72,8 @@ export interface StartMissionRequest {
   maxTestRounds?: number;
   /** 测试通过后是否自动 git commit；false 转人工确认（默认 true）。 */
   autoCommit?: boolean;
+  /** 自定义阶段；缺省走内置 develop → test。 */
+  stages?: MissionStageSpec[];
 }
 
 /** 注入的依赖，便于测试与避免硬编码运行时。 */
@@ -94,6 +106,8 @@ export interface OrchestratorDeps {
   pollIntervalMs?: number;
   /** 整个 mission 的等待预算（毫秒），默认 60 分钟；测试可调小。 */
   missionDeadlineMs?: number;
+  /** 多久没有进展算停滞（毫秒），默认 10 分钟；测试可调小。 */
+  nudgeAfterMs?: number;
 }
 
 interface MissionRecord {
@@ -103,8 +117,56 @@ interface MissionRecord {
   settled?: boolean;
 }
 
-const missions = new Map<string, MissionRecord>();
-const MISSION_TTL_MS = 60 * 60 * 1000;
+let missionRecords: Map<string, MissionRecord> | null = null;
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+let storeDirty = false;
+const PERSIST_DEBOUNCE_MS = 500;
+
+/** 懒加载：首次访问读盘，并把上次进程没跑完的 mission 对账成 interrupted。 */
+function missionMap(): Map<string, MissionRecord> {
+  if (missionRecords) return missionRecords;
+  const { records, interrupted } = reconcileAfterRestart(readMissionStore());
+  missionRecords = new Map(records.map((record) => [record.mission.id, record]));
+  if (interrupted.length > 0) persistSoon();
+  return missionRecords;
+}
+
+function flushMissions(): void {
+  const map = missionMap();
+  const kept = pruneMissionRecords([...map.values()]);
+  const keepIds = new Set(kept.map((record) => record.mission.id));
+  for (const id of [...map.keys()]) {
+    if (!keepIds.has(id)) map.delete(id);
+  }
+  try {
+    writeMissionStore(kept);
+  } catch {
+    // 落盘失败不影响编排本身：内存状态仍然可用。
+  }
+}
+
+/** 状态变更后合并写盘，避免轮询期间频繁写。 */
+function persistSoon(): void {
+  storeDirty = true;
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    if (!storeDirty) return;
+    storeDirty = false;
+    flushMissions();
+  }, PERSIST_DEBOUNCE_MS);
+  flushTimer.unref?.();
+}
+
+/** 关键节点（mission 结束、人工确认）立即落盘。 */
+export function persistMissionsNow(): void {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  storeDirty = false;
+  flushMissions();
+}
 
 /** 生产依赖：真实会话 + 真实派发 + 真实回收。 */
 export function productionOrchestratorDeps(): OrchestratorDeps {
@@ -240,23 +302,37 @@ export async function startMission(request: StartMissionRequest, deps: Orchestra
     testRounds: 0,
     maxTestRounds: request.maxTestRounds && request.maxTestRounds > 0 ? request.maxTestRounds : 3,
     autoCommit: request.autoCommit !== false,
+    control: { state: "running", revision: 0 },
+    ...(request.stages && request.stages.length > 0 ? { stages: request.stages } : {}),
   };
-  const record: MissionRecord = { mission, parentSessionId: "" };
-  missions.set(id, record);
+  const record: MissionRecord = { mission, parentSessionId: "", settled: false };
+  missionMap().set(id, record);
+  persistSoon();
 
   // 后台推进，不阻塞 POST 返回。
   void runMission(record, request, deps).catch((error) => {
-    record.mission.status = "error";
-    record.mission.stage = "failed";
-    record.mission.error = error instanceof Error ? error.message : String(error);
+    if (error instanceof MissionStoppedError) {
+      // 手动停止：保留中断位置（stage 不动），状态如实标 stopped。
+      record.mission.status = "stopped";
+      record.mission.error = record.mission.error ?? "已手动停止";
+    } else {
+      record.mission.status = "error";
+      record.mission.stage = "failed";
+      record.mission.error = error instanceof Error ? error.message : String(error);
+    }
     record.mission.finishedAt = new Date().toISOString();
+    record.mission.summary = formatMissionSummary(record.mission);
+    record.mission.waitingGate = undefined;
     record.settled = true;
+    persistMissionsNow();
   });
 
   return mission;
 }
 
 const MISSION_DEADLINE_MS = 60 * 60 * 1000;
+/** 超过这个时长没有任何状态变化，就标记 stalled（只提醒，不自动重派）。 */
+const DEFAULT_NUDGE_MS = 10 * 60 * 1000;
 const PENDING_STATUSES: ReadonlySet<string> = new Set(["running", "queued", "starting", "not-started"]);
 
 function currentTask(record: MissionRecord, id: string): MissionTaskState | undefined {
@@ -311,6 +387,25 @@ async function refreshRuns(record: MissionRecord, deps: OrchestratorDeps, parent
   }
 }
 
+/** 用户停止时抛出：runMission 的 catch 据此标 stopped，而不是 error。 */
+export class MissionStoppedError extends Error {
+  constructor() {
+    super("编排已被手动停止");
+    this.name = "MissionStoppedError";
+  }
+}
+
+/**
+ * 控制检查点：暂停时挂起等待 resume/stop；stopping 时抛错退出。
+ * 放在每次派发与等待之前，保证暂停后不再产生新的子任务。
+ */
+async function checkpoint(record: MissionRecord, pollMs: number): Promise<void> {
+  while (controlState(record.mission) === "paused") {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, 200)));
+  }
+  if (controlState(record.mission) === "stopping") throw new MissionStoppedError();
+}
+
 /** 派发一组任务并等待它们进入终态。 */
 async function dispatchAndWait(
   record: MissionRecord,
@@ -320,6 +415,8 @@ async function dispatchAndWait(
   ids: readonly string[],
   deadline: number,
 ): Promise<void> {
+  await checkpoint(record, deps.pollIntervalMs ?? 2000);
+
   const pending = ids
     .map((id) => currentTask(record, id))
     .filter((task): task is MissionTaskState => Boolean(task));
@@ -345,8 +442,29 @@ async function dispatchAndWait(
     }
   });
 
+  let lastSignature = "";
+  let lastProgressAt = Date.now();
+  const nudgeAfterMs = deps.nudgeAfterMs ?? DEFAULT_NUDGE_MS;
+
   while (Date.now() < deadline) {
+    await checkpoint(record, deps.pollIntervalMs ?? 2000);
     await refreshRuns(record, deps, parentSessionId);
+
+    // 停滞检测：只看状态签名，不看结果文本；恢复进展时自动清除标记。
+    const signature = ids.map((id) => currentTask(record, id)?.status ?? "missing").join("|");
+    if (signature !== lastSignature) {
+      lastSignature = signature;
+      lastProgressAt = Date.now();
+      if (record.mission.stalledAt) {
+        record.mission.stalledAt = undefined;
+        persistSoon();
+      }
+    } else if (!record.mission.stalledAt && Date.now() - lastProgressAt > nudgeAfterMs) {
+      // 只标记停滞，不静默重派：同一任务跑成两份比卡住更难收拾。
+      record.mission.stalledAt = new Date().toISOString();
+      persistSoon();
+    }
+
     const allSettled = ids.every((id) => {
       const task = currentTask(record, id);
       return !task || !PENDING_STATUSES.has(task.status);
@@ -391,27 +509,38 @@ async function runCommit(cwd: string, message: string, deps: OrchestratorDeps): 
   }
 }
 
-async function runMission(
+/** 开发阶段：动态派发未开始的开发任务，直到没有剩余（可被 revise 追加）。 */
+async function runDevelopPhase(
   record: MissionRecord,
-  request: StartMissionRequest,
   deps: OrchestratorDeps,
+  parentContext: unknown,
+  parentSessionId: string,
+  deadline: number,
 ): Promise<void> {
-  const { sessionId: parentSessionId, parentContext } = await deps.createRootSession(record.mission.goal, record.mission.cwd);
-  record.parentSessionId = parentSessionId;
-  record.mission.status = "running";
-  record.mission.stage = "develop";
-  const deadline = Date.now() + (deps.missionDeadlineMs ?? MISSION_DEADLINE_MS);
-
-  // 1) 开发：并行派发所有子任务。
-  await dispatchAndWait(record, deps, parentContext, parentSessionId, record.mission.tasks.map((task) => task.id), deadline);
-
-  // 2) 测试 → 失败回派修复 → 复测，直到通过或用完轮次。
-  const profiles = [...deps.listProfiles(record.mission.cwd), ...(deps.listExternalAgents?.(record.mission.cwd) ?? []).map((name) => `ext:${name}`)];
-  const testProfile = pickTestProfile(profiles, request.testProfile);
-
   while (true) {
+    await checkpoint(record, deps.pollIntervalMs ?? 2000);
+    const pendingIds = record.mission.tasks
+      .filter((task) => (task.kind ?? "develop") === "develop" && task.status === "not-started")
+      .map((task) => task.id);
+    if (pendingIds.length === 0) return;
+    await dispatchAndWait(record, deps, parentContext, parentSessionId, pendingIds, deadline);
+  }
+}
+
+/** 测试阶段：测试 → 失败回派修复 → 复测；返回是否通过。 */
+async function runTestPhase(
+  record: MissionRecord,
+  deps: OrchestratorDeps,
+  parentContext: unknown,
+  parentSessionId: string,
+  deadline: number,
+  testProfile: string,
+): Promise<boolean> {
+  while (true) {
+    await checkpoint(record, deps.pollIntervalMs ?? 2000);
     record.mission.testRounds += 1;
     record.mission.stage = "test";
+    persistSoon();
     const round = record.mission.testRounds;
     const planTask = buildTestPlanTask(record.mission, round, testProfile);
     record.mission.testTask = {
@@ -440,19 +569,114 @@ async function runMission(
       }
       : parseTestVerdict(testState?.result ?? testState?.error ?? "", round);
     record.mission.testReport = report;
-    if (report.passed) break;
+    if (report.passed) return true;
     if (!canRetryTest(record.mission)) {
       record.mission.stage = "failed";
-      break;
+      return false;
     }
     const fixes = buildFixTasks(record.mission, round);
     if (fixes.length === 0) {
       record.mission.stage = "failed";
-      break;
+      return false;
     }
     record.mission.stage = "fix";
     record.mission.tasks.push(...fixes);
+    persistSoon();
     await dispatchAndWait(record, deps, parentContext, parentSessionId, fixes.map((task) => task.id), deadline);
+  }
+}
+
+/** 验收阶段：manual 暂停等人工确认；auto 派验收 Agent 按 doneWhen 判定。 */
+async function runGatePhase(
+  record: MissionRecord,
+  stage: MissionStageSpec,
+  deps: OrchestratorDeps,
+  parentContext: unknown,
+  parentSessionId: string,
+  deadline: number,
+  profile: string,
+): Promise<boolean> {
+  if (stage.gate === "manual") {
+    record.mission.waitingGate = stage.name;
+    record.mission.control = {
+      ...(record.mission.control ?? { revision: 0 }),
+      state: "paused",
+      pausedAt: new Date().toISOString(),
+    };
+    persistSoon();
+    // 用户点「继续」= 确认该阶段；点「停止」由 checkpoint 抛错终止整条编排。
+    await checkpoint(record, deps.pollIntervalMs ?? 2000);
+    record.mission.waitingGate = undefined;
+    persistSoon();
+    return true;
+  }
+
+  const gateTask = buildGateTask(record.mission, stage, profile);
+  record.mission.testTask = {
+    id: gateTask.id,
+    description: gateTask.description,
+    profile: gateTask.profile,
+    sessionId: null,
+    status: "not-started",
+    kind: "test",
+    task: gateTask.task,
+  };
+  persistSoon();
+  await dispatchAndWait(record, deps, parentContext, parentSessionId, [gateTask.id], deadline);
+
+  const state = record.mission.testTask;
+  const verdict = parseTestVerdict(state?.result ?? state?.error ?? "", record.mission.testRounds + 1);
+  record.mission.testReport = verdict;
+  if (!verdict.passed) record.mission.stage = "failed";
+  return verdict.passed;
+}
+
+async function runMission(
+  record: MissionRecord,
+  request: StartMissionRequest,
+  deps: OrchestratorDeps,
+): Promise<void> {
+  const { sessionId: parentSessionId, parentContext } = await deps.createRootSession(record.mission.goal, record.mission.cwd);
+  record.parentSessionId = parentSessionId;
+  record.mission.status = "running";
+  record.mission.stage = "develop";
+  persistSoon();
+  const deadline = Date.now() + (deps.missionDeadlineMs ?? MISSION_DEADLINE_MS);
+
+  const profiles = [
+    ...deps.listProfiles(record.mission.cwd),
+    ...(deps.listExternalAgents?.(record.mission.cwd) ?? []).map((name) => `ext:${name}`),
+  ];
+  const testProfile = pickTestProfile(profiles, request.testProfile);
+  const stages = resolveStages(record.mission.stages);
+  let testPassed = false;
+  let aborted = false;
+
+  // 按阶段推进：默认 develop → test；自定义阶段可以是任意 N 段 + 逐段验收。
+  for (let index = 0; index < stages.length; index += 1) {
+    const stage = stages[index];
+    record.mission.stageIndex = index;
+    if (stage.kind === "develop") {
+      record.mission.stage = "develop";
+      persistSoon();
+      await runDevelopPhase(record, deps, parentContext, parentSessionId, deadline);
+    } else if (stage.kind === "test") {
+      record.mission.stage = "test";
+      persistSoon();
+      testPassed = await runTestPhase(record, deps, parentContext, parentSessionId, deadline, testProfile);
+      if (!testPassed) {
+        aborted = true;
+        break;
+      }
+    } else {
+      record.mission.stage = "gate";
+      persistSoon();
+      const passed = await runGatePhase(record, stage, deps, parentContext, parentSessionId, deadline, testProfile);
+      if (!passed) {
+        aborted = true;
+        break;
+      }
+    }
   }
 
   // 3) 提交：只有"测试通过且没有开发任务失败"才算完成，避免提交半成品。
@@ -460,8 +684,10 @@ async function runMission(
     (task.kind ?? "develop") === "develop"
     && (task.status === "failed" || task.status === "aborted" || task.status === "interrupted")
   ));
-  if (record.mission.testReport?.passed && !developFailed) {
+  if (!aborted && testPassed && record.mission.testReport?.passed && !developFailed) {
+    await checkpoint(record, deps.pollIntervalMs ?? 2000);
     record.mission.stage = "commit";
+    persistSoon();
     const message = buildCommitMessage(record.mission);
     record.mission.commit = request.autoCommit === false
       ? { status: "pending", message }
@@ -470,18 +696,20 @@ async function runMission(
     // 只有"提交失败"才是 partial；pending（等人工确认）与 skipped（无可提交）都算完成。
     record.mission.status = record.mission.commit.status === "failed" ? "partial" : "complete";
   } else {
-    record.mission.stage = "failed";
+    // 有失败（阶段未通过或开发任务失败）才算 failed；仅"没有 test 阶段"只算未验证。
+    record.mission.stage = aborted || developFailed ? "failed" : "done";
     record.mission.status = "partial";
   }
 
   record.mission.summary = formatMissionSummary(record.mission);
   record.mission.finishedAt = new Date().toISOString();
   record.settled = true;
+  persistMissionsNow();
 }
 
 /** 人工确认后执行待提交的 mission。 */
 export async function confirmMissionCommit(id: string, deps: OrchestratorDeps): Promise<OrchestrationMission | null> {
-  const record = missions.get(id);
+  const record = missionMap().get(id);
   if (!record) return null;
   const commit = record.mission.commit;
   if (!commit || commit.status !== "pending") return record.mission;
@@ -491,29 +719,108 @@ export async function confirmMissionCommit(id: string, deps: OrchestratorDeps): 
   record.mission.summary = formatMissionSummary(record.mission);
   record.mission.finishedAt = new Date().toISOString();
   record.settled = true;
+  persistMissionsNow();
   return record.mission;
 }
 
 /** 查询编排任务（同时刷新一次回收状态，避免进程内信号丢失）。 */
 export async function getMission(id: string, deps?: OrchestratorDeps): Promise<OrchestrationMission | null> {
-  const record = missions.get(id);
+  const record = missionMap().get(id);
   if (!record) return null;
   if (!record.settled && deps && record.parentSessionId) {
     // 只刷新运行状态；阶段推进与最终状态由 runMission 决定，避免这里抢先 settle。
     await refreshRuns(record, deps, record.parentSessionId);
+    persistSoon();
   }
   return record.mission;
 }
 
-/** 列出所有编排任务（最新在前），清理过期项。 */
+/** 列出所有编排任务（最新在前），按 TTL 清理过期项。 */
 export function listMissions(): OrchestrationMission[] {
-  const now = Date.now();
-  for (const [id, record] of missions) {
-    if (record.settled && record.mission.finishedAt && now - Date.parse(record.mission.finishedAt) > MISSION_TTL_MS) {
-      missions.delete(id);
-    }
+  const map = missionMap();
+  const kept = pruneMissionRecords([...map.values()]);
+  const keepIds = new Set(kept.map((record) => record.mission.id));
+  for (const id of [...map.keys()]) {
+    if (!keepIds.has(id)) map.delete(id);
   }
-  return [...missions.values()]
-    .map((record) => record.mission)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return kept.map((record) => record.mission);
+}
+
+/** 暂停/继续/停止：只改控制状态，runMission 在检查点响应。 */
+export function setMissionControl(
+  id: string,
+  action: "pause" | "resume" | "stop",
+): { mission: OrchestrationMission } | { error: string } {
+  const record = missionMap().get(id);
+  if (!record) return { error: "mission_not_found" };
+  const result = applyControlAction(record.mission, action);
+  if (!result.changed) return { error: result.error ?? "control_failed" };
+  if (action === "stop") {
+    record.mission.error = record.mission.error ?? "已手动停止，不再派发新任务";
+    record.mission.summary = formatMissionSummary(record.mission);
+  }
+  persistSoon();
+  return { mission: record.mission };
+}
+
+/** 改目标：必须已暂停且无在跑任务；保留已完成任务，其余按新目标重新规划。 */
+export async function reviseMission(
+  id: string,
+  goal: string,
+  deps: OrchestratorDeps,
+): Promise<{ mission: OrchestrationMission } | { error: string }> {
+  const record = missionMap().get(id);
+  if (!record) return { error: "mission_not_found" };
+  const nextGoal = goal?.trim();
+  if (!nextGoal) return { error: "goal_required" };
+  const allowed = applyControlAction(record.mission, "revise");
+  if (!allowed.changed) return { error: allowed.error ?? "revise_failed" };
+
+  const plan = await planMission({ goal: nextGoal, cwd: record.mission.cwd }, deps);
+  const done = record.mission.tasks.filter((task) => task.status === "completed");
+  const revision = (record.mission.control?.revision ?? 0) + 1;
+  const fresh: MissionTaskState[] = plan.tasks.map((task, index) => ({
+    id: `${record.mission.id}-r${revision}-t${index + 1}`,
+    description: task.description,
+    profile: task.profile,
+    sessionId: null,
+    status: "not-started",
+    task: task.task,
+  }));
+  record.mission.goal = nextGoal;
+  record.mission.tasks = [...done, ...fresh];
+  record.mission.decomposition = plan.decomposition;
+  record.mission.control = {
+    ...(record.mission.control ?? { state: "paused", revision: 0 }),
+    revision,
+  };
+  record.mission.summary = "";
+  persistSoon();
+  return { mission: record.mission };
+}
+
+/** 拆解前澄清：返回需要用户补充的关键决策；模型不可用或目标已清晰时返回空。 */
+export async function grillGoal(
+  goal: string,
+  cwd: string,
+  model: string | undefined,
+  deps: OrchestratorDeps,
+): Promise<{ questions: string[] }> {
+  const trimmed = goal?.trim();
+  if (!trimmed) return { questions: [] };
+  const completion = await openRsiCompletion(model).catch(() => undefined);
+  if (!completion) return { questions: [] };
+
+  const profiles = [
+    ...deps.listProfiles(cwd),
+    ...(deps.listExternalAgents?.(cwd) ?? []).map((name) => `ext:${name}`),
+  ];
+  const text = await completion
+    .complete({
+      systemPrompt: GRILL_SYSTEM_PROMPT,
+      prompt: buildGrillPrompt(trimmed, profiles),
+      signal: new AbortController().signal,
+    })
+    .catch(() => "");
+  return { questions: parseGrillQuestions(text) };
 }

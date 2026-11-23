@@ -24,8 +24,19 @@ export interface OrchestratedTask {
   profile: string;
 }
 
-/** 编排任务的状态。 */
-export type MissionStatus = "planning" | "running" | "complete" | "partial" | "error";
+/** 编排任务的状态。interrupted = 服务重启导致中断；stopped = 用户手动停止。 */
+export type MissionStatus = "planning" | "running" | "complete" | "partial" | "error" | "interrupted" | "stopped";
+
+/** 用户对 mission 的控制状态；暂停只冻结后续推进，不中断已派发的子 Agent。 */
+export type MissionControlState = "running" | "paused" | "stopping";
+
+export interface MissionControl {
+  state: MissionControlState;
+  /** 最近一次暂停时间。 */
+  pausedAt?: string;
+  /** 目标修订（revise）次数。 */
+  revision: number;
+}
 
 /** 一个子任务的运行记录（对应一次 subagent run）。 */
 export interface MissionTaskState {
@@ -44,8 +55,23 @@ export interface MissionTaskState {
   task?: string;
 }
 
-/** 编排阶段：开发 → 测试 → 修复 → 再测 → 提交/完成。 */
-export type MissionStage = "planning" | "develop" | "test" | "fix" | "commit" | "done" | "failed";
+/** 编排阶段：开发 → 测试 → 修复 → 再测 → 提交/完成；gate 是自定义验收阶段。 */
+export type MissionStage = "planning" | "develop" | "test" | "fix" | "gate" | "commit" | "done" | "failed";
+
+/** 自定义阶段的类型：派发开发、跑测试修复、或按验收标准检查。 */
+export type MissionStageKind = "develop" | "test" | "gate";
+
+/** 一个用户定义的阶段；不传 stages 时使用内置的两阶段默认值。 */
+export interface MissionStageSpec {
+  id: string;
+  /** 展示名，用户可自定义。 */
+  name: string;
+  kind: MissionStageKind;
+  /** 验收标准（gate / test 阶段使用）。 */
+  doneWhen?: string;
+  /** gate 的验收方式：auto 由 Agent 判定，manual 等人工确认。 */
+  gate?: "auto" | "manual";
+}
 
 /** 测试发现的一条问题。 */
 export interface TestIssue {
@@ -96,6 +122,16 @@ export interface OrchestrationMission {
   /** 测试通过后是否自动提交；false 时转人工确认。 */
   autoCommit: boolean;
   commit?: MissionCommit;
+  /** 用户控制状态；旧记录缺省视为 running。 */
+  control?: MissionControl;
+  /** 自定义阶段；缺省走内置 develop → test。 */
+  stages?: MissionStageSpec[];
+  /** 当前阶段索引，配合 stages 展示进度。 */
+  stageIndex?: number;
+  /** 正在等待人工确认的 gate 阶段名。 */
+  waitingGate?: string;
+  /** 长时间没有进展时的时间戳；恢复进展后清除。 */
+  stalledAt?: string;
 }
 
 /** 拆解来源：用户显式列表优先，其次 LLM，最后机械降级。 */

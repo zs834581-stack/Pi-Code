@@ -17,6 +17,7 @@ import {
   startMission,
   type StartMissionRequest,
 } from "@/lib/orchestrator-service";
+import { parseStageSpecs } from "@/lib/orchestrator-stages";
 
 export const dynamic = "force-dynamic";
 
@@ -86,6 +87,8 @@ export async function POST(req: Request) {
 
   const maxTasks = clampInt(body.maxTasks, 1, MAX_TASKS_LIMIT);
   const maxTestRounds = clampInt(body.maxTestRounds, 1, MAX_TEST_ROUNDS_LIMIT);
+  // 自定义阶段：UI 传文本（每行 名称 | 类型 | 验收标准 | manual），后端解析成结构化阶段。
+  const stages = parseStageSpecs(typeof body.stageText === "string" ? body.stageText : "");
 
   const request: StartMissionRequest = {
     goal,
@@ -96,6 +99,7 @@ export async function POST(req: Request) {
     ...(typeof body.testProfile === "string" ? { testProfile: body.testProfile } : {}),
     ...(maxTestRounds !== undefined ? { maxTestRounds } : {}),
     ...(typeof body.autoCommit === "boolean" ? { autoCommit: body.autoCommit } : {}),
+    ...(stages ? { stages } : {}),
   };
 
   try {
