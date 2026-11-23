@@ -2,9 +2,15 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-A local AI agent desktop app for macOS and Windows — with **recursive self-improvement (RSI/RRSI)** built in. It packages [pi](https://github.com/earendil-works/pi) into an installable application and adds a fork-layer subsystem that lets the agent **learn from its own sessions and improve its own skills**, with a gated, auditable, rollback-able evidence regime.
+A local AI agent desktop app for macOS, Windows and Linux — with **recursive self-improvement (RSI/RRSI)** built in. It packages [pi](https://github.com/earendil-works/pi) into an installable application and adds three fork-layer subsystems:
 
-> This is the RSI fork: the agent does not just run tasks — it accumulates experience, distills it into skills, and proposes self-modifications that are replayed against eval tasks and promoted only when the gain is provable.
+| Layer | What it adds |
+|---|---|
+| **RSI / RRSI** | The agent learns from its own sessions, distils lessons into skills, and proposes self-modifications that are replayed against eval tasks and promoted only when the gain is provable — gated, auditable and rollback-able. |
+| **Agent console** | A first-class view for multi-agent work: a gated mission board plus a group chat where a lead agent dispatches to subagents and external CLI agents, with shared memory and controls. |
+| **Native capabilities** | A native desktop shell, real PTY terminal, safe file workspace, MCP, subagent profiles, notifications, scheduled tasks and a platform-native theme — on top of Pi's session and model management. |
+
+> This is the RSI fork: the agent does not just run tasks — it accumulates experience, improves its own skills, and coordinates other agents to carry out work, all inside a local desktop app.
 
 ## Why this fork: RSI / RRSI
 
@@ -85,35 +91,81 @@ Everything is under `PI_RSI_DIR` (default `~/.pi/agent/rsi`): `experience.jsonl`
 
 The complete design record is in [`docs/agents/rsi.md`](./docs/agents/rsi.md) and [`rsi-roadmap.md`](./docs/agents/rsi-roadmap.md) (R1–R13 closed).
 
+## Agent console: orchestration and group chat
+
+The **Agent console** is the fork's multi-agent workspace. Open it from the sidebar; it has two tabs over the same mission/session-family data:
+
+- **Board** — a gated mission pipeline with stages, tests and commits.
+- **Group chat** — one conversation that merges the lead agent, subagents and external CLI agents, with activity bubbles while they work.
+
+### How a mission runs
+
+```text
+clarify → decompose → stages (develop → test, or custom) → gate → commit
+                     ↑                                  │
+                     └──── fix task ← failing test ─────┘
+```
+
+1. **Clarify before dispatch.** The goal is grilled for up to three questions; answers are merged back into the goal. Both the board and the group-chat `Plan dispatch` button use this step.
+2. **Decompose.** Explicit tasks beat an LLM split, which beats a mechanical fallback. Each task carries a profile; `ext:<name>` routes it to an external CLI agent.
+3. **Review the plan.** The dispatch card lets you edit descriptions, change roles, add/remove tasks and choose custom stages in `name | type | done-when | manual` form. A `manual` stage waits for your confirmation before the mission continues.
+4. **Run with control.** Pause, resume, stop or revise a running mission. `revise` changes the goal while keeping finished tasks. A mission with no progress is marked stalled (default: 10 minutes of no change after a 60-minute budget) instead of being silently retried.
+5. **Test → fix → retest.** A failed test spawns fix tasks for the responsible profile, then retests, up to three rounds. A test that never ran is treated differently from a product defect. Commits are manual by default, or automatic after tests pass if you opt in.
+
+Missions are persisted in `~/.pi/agent/orchestrator/missions.json` (override with `PI_WEB_ORCHESTRATOR_DIR`): atomic writes, a 7-day / 200-mission cap, and restart reconciliation that marks interrupted runs. The board is a live view of this store — restart the app and the missions are still there.
+
+### Group chat
+
+- One message goes to the lead agent; `@profile` assigns or steers a specific member. The lead decomposes the goal and dispatches the plan itself.
+- Every member has an identity in the flow: root/lead agent, subagents and `ext:<name>` external agents. Activity bubbles show thinking / tool use as they work.
+- **Member continuity:** when a profile has exactly one task in a batch, that task resumes the member's last session, so the member remembers previous work. Parallel tasks and test tasks still start fresh.
+- **Group memory:** each group keeps `~/.pi/agent/groups/<id>/MEMORY.md` (override with `PI_WEB_GROUPS_DIR`). Completed goals append a short summary; new dispatches inject up to 2,000 characters so members know what the group already did.
+- **Quote a conversation:** attach the last few lines of another group/session to a message as context, without switching away. Quote lookup failures never block sending.
+
+### External CLI agents
+
+Local CLI agents can join a mission as `ext:<name>` profiles. Presets cover opencode, codex, deepseek, kimi, claude, qwen, doubao, grok, workbuddy and desktop-bridge; custom commands use `{task}`, `{cwd}` and `{model}` placeholders with JSON/NDJSON output. Configure them globally (`~/.pi/agent/external-agents.json`) or per project (`<cwd>/.pi/external-agents.json`) in **Settings › Agents › External agents**; run history is kept in `~/.pi/agent/external-runs.json`.
+
+The console is backed by HTTP APIs (`/api/mission-control`, `/api/orchestrate`, `/api/orchestrate/{grill,control,commit}`, `/api/group-chat`, `/api/group-chat/{plan,action}`, `/api/external-agents`), so the same data is available to scripts as well as the UI.
+
+## Native capabilities
+
+The fork runs Pi in a Tauri desktop shell and keeps a local-first boundary around it.
+
+- **Desktop shell:** native window state, tray, autostart, native dialogs, clipboard, external-link opening, notifications, and signed in-app upgrades. Local builds do not register the production updater.
+- **Real terminal:** an embedded PTY terminal (node-pty + xterm.js) with configurable default shell, terminal themes, tabs and extra keys — not just a chat input.
+- **File workspace:** browse the project tree, switch Git worktrees, and preview source, diffs, Markdown, images, audio, PDF and DOCX. Inline HTML/SVG/React artifacts run in a sandboxed preview.
+- **MCP:** connect MCP servers from `~/.pi/agent/mcp.json` or the project's `.pi/mcp.json`, with project-trust gating and in-app sign-in flows. Subagent profiles can opt into MCP and Code mode independently.
+- **Subagents:** built-in `general-purpose` / `explore` / `plan` profiles and custom profiles with tool, skill and extension scoping; a switcher shows the whole agent family with time, token and cost totals, and each child can be opened in a side tab.
+- **Scheduled tasks:** hourly, daily, weekly, five-field cron with timezone, or once; missed runs are caught up once, and runs can execute headlessly (including RSI jobs) while the app is open.
+- **Native theme and languages:** auto / light / dark theme with system accent colour, platform-shaped Settings (macOS toolbar, Windows Fluent, Linux GNOME), custom installed fonts, and en / zh-CN / zh-TW UI. All fork CSS lives in `app/native-theme.css`; the upstream CSS files stay byte-identical and are hash-checked on every test run.
+- **Security:** local data by default; file APIs restricted to the current session, selected project and explicitly authorized roots, with `..` / symlink escape checks. The desktop API uses token and loopback checks, LAN modes require `PI_WEB_PASSWORD`, and the Tauri shell applies a CSP and capability allowlist.
+- **Bundled web access:** the `pi-web-access` skill and extension give the agent web access from inside the app.
+
 ## Built-in packages
 
 Bundled at first run into the Pi data directory: `superpowers` (workflow skills), `pi-provider-all` (five-in-one provider extension for Kimi, Doubao, Qwen, DeepSeek and WorkBuddy, with in-app login), and `pi-web-access` (web-access skill + extension).
 
-## Base app capabilities (from Pi / pi-web)
+## Base session experience (from Pi / pi-web)
 
-The RSI layer runs on a full-featured Pi desktop:
+Under the fork layers is the normal Pi desktop experience:
 
 - Browse and resume past Pi sessions by project, without digging through terminal history or `.jsonl` files.
-- Talk to the agent in real time in a desktop window — thinking, tool calls, context usage, cost and compaction all visible; branch from any message or fork into a new session.
+- Talk to the agent in real time — thinking, tool calls, context usage, cost and compaction are visible; branch from any message or fork into a new session.
 - Manage models, OAuth/API keys, custom models, skills and plugins.
-- Switch Git worktrees from the sidebar; preview source, diffs, Markdown, images, audio, PDF and DOCX.
-- Preview inline HTML/SVG/React artifacts with a sandboxed runtime.
-- Scheduled tasks on a schedule (hourly, daily, weekly, cron or once), running while the app is open.
-- Dark mode, automatic session naming, completion sound, restored run state, and in-app signed upgrades.
+- Dark mode, automatic session naming, completion sound, restored run state and in-app signed upgrades.
 
 ![Pi Agent light mode](./docs/screenshots/pi-agent-light.webp)
 
 ![Pi Agent dark mode](./docs/screenshots/pi-agent-dark.webp)
 
-**[⬇️ Download Pi Agent (macOS / Windows)](https://github.com/abcwyc/pi-agent-desktop/releases)**
-
-Repository: [abcwyc/pi-agent-desktop](https://github.com/abcwyc/pi-agent-desktop)
+**This fork's source:** [`zs834581-stack/pi-agent-desktop-rsi`](https://github.com/zs834581-stack/pi-agent-desktop-rsi) · current branch [`v0.8.7`](https://github.com/zs834581-stack/pi-agent-desktop-rsi/tree/v0.8.7). The fork's updater is wired to this repository, not to the upstream app. The upstream installer below installs the **base app** and does not contain the RSI layers or the Agent console; to get those, build this repository locally (or use a fork release when one is available).
 
 ## Installation And Usage
 
 ### Install The Desktop App
 
-Builds are available from [GitHub Releases](https://github.com/abcwyc/pi-agent-desktop/releases):
+Upstream base-app builds are available from [GitHub Releases](https://github.com/abcwyc/pi-agent-desktop/releases) (they do not include this fork's RSI / console features). To build this fork with all features, use [Local Development](#local-development) below; a local build matches the `v0.8.7` source branch.
 
 - Mac: `aarch64.dmg` on Apple Silicon or `x64.dmg` on Intel; open it and drag the app into `Applications`. Intel builds start at 0.8.5.
 - Mac with [Homebrew](https://brew.sh) (once to add the tap):
@@ -144,8 +196,9 @@ Pi Agent reads Pi's local data directory `~/.pi/agent/`; sessions live under `~/
 - Eval/improve: `PI_RSI_EVAL_RUNS`, `PI_RSI_EVAL_MAX_CALLS`, `PI_RSI_IMPROVE_MAX_EXPERIENCES`.
 - Credibility: `PI_RSI_EVAL_CONTROL_RUNS` (noise baseline, default `0`).
 - Gate: `PI_RSI_GATE_MIN_CASES`, `PI_RSI_GATE_MIN_GAIN`, `PI_RSI_GATE_MIN_WIN_FRACTION`, `PI_RSI_GATE_MAX_REGRESSIONS`.
+- Agent console data: `PI_WEB_ORCHESTRATOR_DIR` (missions), `PI_WEB_GROUPS_DIR` (group memory); both default to subdirectories of `~/.pi/agent/`.
 
-All settings are editable in **Settings › RSI** (file values in `rsi-config.json` override env vars).
+RSI settings are editable in **Settings › RSI** (file values in `rsi-config.json` override env vars).
 
 ## HTTP Proxy
 
@@ -171,7 +224,7 @@ Local builds do not register the production updater. Official releases inject th
 
 ## Update Checks And Upgrades
 
-The app checks the latest stable `pi-agent-desktop` release at most once every seven days; the upgrade button enables only when the installed version is older. Upgrades download one complete signed build (not individual JS packages) and restart, keeping `pi → pi-web → pi-agent-desktop` consistent. Details: [Desktop updates and releases](./docs/desktop-updates.md).
+The app checks the latest release of **this fork's** repository (`zs834581-stack/pi-agent-desktop-rsi`) at most once every seven days; the upgrade button enables only when the installed version is older. Upgrades download one complete signed build (not individual JS packages) and restart, keeping `pi → pi-web → pi-agent-desktop` consistent. Details: [Desktop updates and releases](./docs/desktop-updates.md).
 
 ## Upstream Sync And Releases
 
@@ -187,9 +240,20 @@ An official release also needs a Tauri updater key pair, Apple Developer ID sign
 ```text
 lib/pi-rsi/          vendored RSI engine (extension, extract/credit/score/consolidate/merge, improve/*)
 lib/rsi-*.ts         fork glue: config, API, jobs, UI, guardrail, genealogy, sealed-lock, recursion, …
-app/api/rsi/**       RSI HTTP APIs: status, config, evals, improvements, observe, export/import, lineage
-components/Rsi*.tsx  Settings › RSI panel and its sub-sections
+lib/orchestrator*.ts mission pipeline: decomposition, stages/gates, control, grill, persistence
+lib/group-*.ts       group chat, group memory and role resolution
+lib/session-quote.ts conversation quoting
+lib/external-agent*.ts external CLI agent presets, config and runner
+lib/mcp-*.ts         MCP host/config/import and trust gating
+lib/terminal-*.ts    PTY terminal, shell/theme settings
 lib/scheduled-tasks/ scheduled tasks incl. headless rsi-runner.ts
+app/api/rsi/**       RSI HTTP APIs: status, config, evals, improvements, observe, export/import, lineage
+app/api/orchestrate/** mission control, grill, control, commit
+app/api/group-chat/** group plan, action and history
+components/Rsi*.tsx            Settings › RSI panel and its sub-sections
+components/agent-console/      Agent console (board + group chat tabs)
+components/mission-control/    mission board and orchestration panel
+components/group-chat/         group chat, dispatch plan card, activity bubbles
 app/api/             Pi APIs: agent, sessions, models, files, updates
 components/          Pages, chat, sidebar, settings, version notices
 src-tauri/           Desktop window, local server, updater, resources
@@ -199,11 +263,12 @@ src-tauri/           Desktop window, local server, updater, resources
 ## Related Documents
 
 - [RSI design & as-built record](./docs/agents/rsi.md) · [RSI roadmap (R1–R13)](./docs/agents/rsi-roadmap.md)
-- [Ownership boundaries](./docs/ownership-boundaries.md) · [Desktop updates](./docs/desktop-updates.md) · [Git worktrees](./docs/worktrees.md)
+- [Native theme and visual layer](./docs/native-theme.md) · [Ownership boundaries](./docs/ownership-boundaries.md)
+- [Desktop updates](./docs/desktop-updates.md) · [Git worktrees](./docs/worktrees.md) · [Web profile](./docs/web-profile.md)
 - [Pi session and project architecture](./AGENTS.md)
 
 ## Credits And License
 
-RSI/RRSI is a fork-layer addition to `pi-agent-desktop`. The core agent and web interface come from [earendil-works/pi](https://github.com/earendil-works/pi) and [agegr/pi-web](https://github.com/agegr/pi-web); the desktop integration from `pi-agent-desktop`. The recursive-harness mechanisms are inspired by the *Harness2* paper. Thanks to all these projects and their contributors.
+RSI/RRSI, the Agent console (orchestration, group chat, external agents) and the native desktop/theme layer are fork additions to `pi-agent-desktop`. The core agent and web interface come from [earendil-works/pi](https://github.com/earendil-works/pi) and [agegr/pi-web](https://github.com/agegr/pi-web); the desktop integration from `pi-agent-desktop`. The recursive-harness mechanisms are inspired by the *Harness2* paper. Thanks to all these projects and their contributors.
 
 Code in the repository root is under the MIT License ([`LICENSE`](./LICENSE)); bundled component code and dependencies keep the licenses of their own repositories.

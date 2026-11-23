@@ -2,9 +2,15 @@
 
 [English](./README.md) | **简体中文**
 
-一个面向 macOS 和 Windows 的本地 AI Agent 桌面应用——**内置递归自我改进（RSI/RRSI）能力**。它把 [pi](https://github.com/earendil-works/pi) 封装成可独立安装的 App，并在其之上加入一层 fork 子系统，让 Agent 能够**从自己的会话中学习、改进自己的技能**，整个过程有门控、可审计、可回滚。
+一个面向 macOS、Windows 和 Linux 的本地 AI Agent 桌面应用——**内置递归自我改进（RSI/RRSI）能力**。它把 [pi](https://github.com/earendil-works/pi) 封装成可独立安装的 App，并在其之上加入三层 fork 子系统：
 
-> 这是 RSI 分支：Agent 不只是执行任务——它积累经验、把经验蒸馏成技能，并提出自我修改；这些修改只有在评测任务上回放并证明有收益后才会被采纳。
+| 层 | 能力 |
+|---|---|
+| **RSI / RRSI** | Agent 从自己的会话中学习，把经验蒸馏成技能，并提出自我修改；这些修改只有在评测任务上回放并证明有收益后才会被采纳——全过程有门控、可审计、可回滚。 |
+| **Agent 指挥台** | 多 Agent 工作区：带阶段门控的任务看板，以及由主 Agent 向子 Agent、外部 CLI Agent 派活的群聊，二者共享记忆与运行状态。 |
+| **原生能力** | 原生桌面外壳、真实 PTY 终端、安全文件工作区、MCP、子 Agent 配置、通知、定时任务和平台原生主题——构建在 Pi 的会话与模型管理之上。 |
+
+> 这是 RSI 分支：Agent 不只是执行任务——它积累经验、改进自己的技能，还能调度其他 Agent 协作完成工作，全部在本地桌面应用内完成。
 
 ## 为什么是这个分支：RSI / RRSI
 
@@ -85,35 +91,81 @@ propose → replay → gate → promote   （每一步都可回滚）
 
 完整设计记录见 [`docs/agents/rsi.md`](./docs/agents/rsi.md) 与 [`rsi-roadmap.md`](./docs/agents/rsi-roadmap.md)（R1–R13 已全部完成）。
 
+## Agent 指挥台：编排与群聊
+
+**Agent 指挥台**是本分支的多 Agent 工作区，从侧栏进入，两个 tab 共享同一份 mission / 会话家族数据：
+
+- **看板**：带阶段、测试与提交门控的任务流水线。
+- **群聊**：把主 Agent、子 Agent 和外部 CLI Agent 合并在一条消息流里，工作时显示活动气泡。
+
+### 一次任务如何运行
+
+```text
+澄清 → 拆解 → 阶段（develop → test，或自定义阶段） → 门控 → 提交
+             ↑                                  │
+             └──── 测试失败 → 修复任务 ──────────┘
+```
+
+1. **派发前澄清**：先把目标提炼为最多 3 个问题，回答合并回目标。看板和群聊的「规划派发」都走这一步。
+2. **拆解**：显式任务优先，其次是 LLM 拆解，最后是机械降级。每个任务带一个角色；`ext:<名称>` 会派给外部 CLI Agent。
+3. **审阅计划**：派发卡片可修改描述、切换角色、增删任务、填写自定义阶段，格式为 `名称 | 类型 | 完成标准 | manual`。`manual` 阶段会暂停等待你确认后再继续。
+4. **过程可控**：可暂停、继续、停止或修改目标；`修改目标` 会保留已完成任务。长时间无进展的任务会被标记为停滞（默认：60 分钟预算内连续 10 分钟无变化），而不是静默重试。
+5. **测试 → 修复 → 复测**：测试失败会按责任角色生成修复任务并复测，最多 3 轮；"测试没跑成"和"产品缺陷"分开处理。提交默认需手动确认，也可勾选测试通过后自动提交。
+
+mission 持久化在 `~/.pi/agent/orchestrator/missions.json`（可用 `PI_WEB_ORCHESTRATOR_DIR` 覆盖）：原子写、保留 7 天 / 最多 200 条，重启时把中断的运行对账为 interrupted。看板是这份存储的实时视图——重启 App 后任务仍在。
+
+### 群聊
+
+- 普通消息发给主 Agent；`@角色` 则把任务指派给指定成员，或续聊该成员。主 Agent 自己拆解目标并派发计划。
+- 消息流合并主 Agent、子 Agent 和外部 Agent 的发言；成员思考、调用工具时显示活动气泡。
+- **成员连续性**：同一批任务里某角色只有一件事时，会续聊该成员上次会话，成员记得之前做过什么。并行任务和测试任务仍各自新建。
+- **群级记忆**：每个群保留 `~/.pi/agent/groups/<id>/MEMORY.md`（可用 `PI_WEB_GROUPS_DIR` 覆盖）。完成的 mission 会追加简短摘要；新派发时注入最多 2,000 字符，让成员知道这个群之前做过什么。
+- **引用对话**：可把另一群/会话的最近几条消息作为上下文附在当前消息上，不必切走；引用读取失败不会阻断发送。
+
+### 外部 CLI Agent
+
+本地 CLI Agent 可作为 `ext:<名称>` 角色参与任务。内置预设覆盖 opencode、codex、deepseek、kimi、claude、qwen、doubao、grok、workbuddy 和 desktop-bridge；自定义命令支持 `{task}`、`{cwd}`、`{model}` 占位符与 JSON/NDJSON 输出。可在全局（`~/.pi/agent/external-agents.json`）或项目（`<cwd>/.pi/external-agents.json`）配置，入口在**设置 › Agents › 外部 Agent**；运行记录保存在 `~/.pi/agent/external-runs.json`。
+
+指挥台由 HTTP API 支撑（`/api/mission-control`、`/api/orchestrate`、`/api/orchestrate/{grill,control,commit}`、`/api/group-chat`、`/api/group-chat/{plan,action}`、`/api/external-agents`），脚本和 UI 访问的是同一份数据。
+
+## 原生能力
+
+本分支把 Pi 放进 Tauri 桌面外壳，并在周围保持本地优先的边界。
+
+- **桌面外壳**：原生窗口状态、系统托盘、开机自启、原生对话框、剪贴板、外部链接打开、通知和签名升级。本地构建不注册正式更新器。
+- **真实终端**：内置 PTY 终端（node-pty + xterm.js），可配置默认 shell、终端主题、tab 和扩展按键——不只是聊天输入框。
+- **文件工作区**：浏览项目树、切换 Git worktree，预览源码、Diff、Markdown、图片、音频、PDF 和 DOCX；内联 HTML/SVG/React 工件在沙箱运行时里预览。
+- **MCP**：可从 `~/.pi/agent/mcp.json` 或项目 `.pi/mcp.json` 接入 MCP Server，带项目信任门控与应用内登录流程；子 Agent 角色可独立选择是否启用 MCP 和 Code 模式。
+- **子 Agent**：内置 `general-purpose` / `explore` / `plan` 角色和自定义角色，可限定工具、技能和扩展；切换器展示整个 Agent 家族的耗时、token 和成本，子 Agent 可在侧边 tab 打开。
+- **定时任务**：每小时、每天、每周、五段 cron + 时区或仅一次；错过的运行补跑一次，可在 App 开启期间无界面执行（包括 RSI 任务）。
+- **原生主题与语言**：跟随系统 / 浅色 / 深色三态主题 + 系统强调色，按平台呈现设置面板（macOS 工具栏、Windows Fluent、Linux GNOME），支持本机安装字体与 en / zh-CN / zh-TW 三种界面语言。所有 fork 样式集中在 `app/native-theme.css`，上游 CSS 保持逐字节一致并在每次测试时校验哈希。
+- **安全**：数据默认留在本地；文件 API 仅限当前会话、所选项目和显式授权目录，并阻止 `..` 与符号链接逃逸。桌面 API 有 token 与回环校验，LAN 模式要求 `PI_WEB_PASSWORD`，Tauri 外壳启用 CSP 与 capability 白名单。
+- **内置网页访问**：`pi-web-access` 技能与扩展让 Agent 在 App 内访问网页。
+
 ## 内置包
 
 首次运行时内置到 Pi 数据目录：`superpowers`（工作流技能）、`pi-provider-all`（Kimi、Doubao、Qwen、DeepSeek、WorkBuddy 五合一 Provider 扩展，支持应用内登录）、`pi-web-access`（网页访问技能 + 扩展）。
 
-## 基础 App 能力（来自 Pi / pi-web）
+## 基础会话体验（来自 Pi / pi-web）
 
-RSI 层运行在一个功能完整的 Pi 桌面之上：
+fork 层之下是原本的 Pi 桌面体验：
 
 - 按项目浏览和继续历史 Pi 会话，无需查找终端历史或 `.jsonl` 文件。
-- 在桌面窗口中与 Agent 实时对话，查看思考、工具调用、上下文用量、成本和压缩状态；可从任意历史消息继续分支或 Fork 成新会话。
+- 与 Agent 实时对话，查看思考、工具调用、上下文用量、成本和压缩状态；可从任意历史消息继续分支或 Fork 成新会话。
 - 管理模型、OAuth/API Key、自定义模型、Skills 和 Plugins。
-- 在侧边栏切换 Git worktree；预览源码、Diff、Markdown、图片、音频、PDF 和 DOCX。
-- 在沙箱运行时中预览内联 HTML/SVG/React 工件。
-- 定时任务：按每小时、每天、每周、cron 或仅一次运行；App 开启期间（窗口隐藏也算）会执行。
-- 深色模式、会话自动命名、完成提示音、运行状态恢复，以及应用内签名升级。
+- 深色模式、会话自动命名、完成提示音、运行状态恢复和应用内签名升级。
 
 ![Pi Agent 浅色模式界面](./docs/screenshots/pi-agent-light.webp)
 
 ![Pi Agent 深色模式界面](./docs/screenshots/pi-agent-dark.webp)
 
-**[⬇️ 下载 Pi Agent（macOS / Windows）](https://github.com/abcwyc/pi-agent-desktop/releases)**
-
-项目仓库：[abcwyc/pi-agent-desktop](https://github.com/abcwyc/pi-agent-desktop)
+**本分支源码：** [`zs834581-stack/pi-agent-desktop-rsi`](https://github.com/zs834581-stack/pi-agent-desktop-rsi) · 当前分支 [`v0.8.7`](https://github.com/zs834581-stack/pi-agent-desktop-rsi/tree/v0.8.7)。本分支的更新源指向这个仓库，而非上游 App。下面的上游安装包只提供**基础 App**，不含 RSI 层和 Agent 指挥台；要获得这些能力，请在本地构建本仓库（或等分支发布 Release）。
 
 ## 安装与使用
 
 ### 安装桌面 App
 
-发布版本可从 [GitHub Releases](https://github.com/abcwyc/pi-agent-desktop/releases) 下载：
+上游基础 App 的构建可从 [GitHub Releases](https://github.com/abcwyc/pi-agent-desktop/releases) 下载（不含本分支的 RSI / 指挥台能力）。要构建包含全部能力的本分支，请使用下方的[本地开发](#本地开发)；本地构建对应 `v0.8.7` 源码分支。
 
 - Mac：Apple Silicon 下载 `aarch64.dmg`，Intel 芯片下载 `x64.dmg`，打开后拖入 `Applications`。Intel 版从 0.8.5 起提供。
 - 使用 [Homebrew](https://brew.sh) 的 Mac（首次需添加 tap）：
@@ -144,8 +196,9 @@ Pi Agent 默认读取 `~/.pi/agent/`，会话位于 `~/.pi/agent/sessions/<encod
 - 评测/改进：`PI_RSI_EVAL_RUNS`、`PI_RSI_EVAL_MAX_CALLS`、`PI_RSI_IMPROVE_MAX_EXPERIENCES`。
 - 可信度：`PI_RSI_EVAL_CONTROL_RUNS`（噪声基线，默认 `0`）。
 - 门控：`PI_RSI_GATE_MIN_CASES`、`PI_RSI_GATE_MIN_GAIN`、`PI_RSI_GATE_MIN_WIN_FRACTION`、`PI_RSI_GATE_MAX_REGRESSIONS`。
+- 指挥台数据：`PI_WEB_ORCHESTRATOR_DIR`（mission）、`PI_WEB_GROUPS_DIR`（群记忆）；默认都在 `~/.pi/agent/` 下。
 
-全部配置可在**设置 › RSI** 中编辑（`rsi-config.json` 文件值优先于环境变量）。
+RSI 配置可在**设置 › RSI** 中编辑（`rsi-config.json` 文件值优先于环境变量）。
 
 ## HTTP 代理
 
@@ -171,7 +224,7 @@ npm run desktop:build               # .app/.dmg、NSIS -setup.exe 或 .deb
 
 ## 版本检查与升级
 
-App 最多每七天检查一次 `pi-agent-desktop` 最新稳定 Release，仅当安装版本落后时升级按钮才启用。升级下载一个完整的签名包（而非逐个替换 JS 包）并重启，保证 `pi → pi-web → pi-agent-desktop` 版本一致。详见 [桌面更新与发布](./docs/desktop-updates.md)。
+App 最多每七天检查一次**本分支仓库**（`zs834581-stack/pi-agent-desktop-rsi`）的最新 Release，仅当安装版本落后时升级按钮才启用。升级下载一个完整的签名包（而非逐个替换 JS 包）并重启，保证 `pi → pi-web → pi-agent-desktop` 版本一致。详见 [桌面更新与发布](./docs/desktop-updates.md)。
 
 ## 上游同步与发布
 
@@ -185,25 +238,37 @@ App 最多每七天检查一次 `pi-agent-desktop` 最新稳定 Release，仅当
 ## 项目结构
 
 ```text
-lib/pi-rsi/          vendored RSI 引擎（extension、extract/credit/score/consolidate/merge、improve/*）
-lib/rsi-*.ts         fork 层：config、API、jobs、UI、guardrail、genealogy、sealed-lock、recursion 等
-app/api/rsi/**       RSI HTTP API：status、config、evals、improvements、observe、export/import、lineage
-components/Rsi*.tsx  设置 › RSI 面板及其子区块
-lib/scheduled-tasks/ 定时任务，含无界面 rsi-runner.ts
-app/api/             Pi API：agent、sessions、models、files、updates
-components/          页面、聊天、侧边栏、设置、版本提示
-src-tauri/           桌面窗口、本地服务、更新器、资源
-.github/workflows/   组件同步与桌面发布自动化
+lib/pi-rsi/            vendored RSI 引擎（extension、extract/credit/score/consolidate/merge、improve/*）
+lib/rsi-*.ts           fork 层：config、API、jobs、UI、guardrail、genealogy、sealed-lock、recursion 等
+lib/orchestrator*.ts   mission 流水线：拆解、阶段/门控、控制、澄清、持久化
+lib/group-*.ts         群聊、群记忆与角色解析
+lib/session-quote.ts   对话引用
+lib/external-agent*.ts 外部 CLI Agent 预设、配置与运行器
+lib/mcp-*.ts           MCP host/配置/导入与信任门控
+lib/terminal-*.ts      PTY 终端、shell/主题设置
+lib/scheduled-tasks/   定时任务，含无界面 rsi-runner.ts
+app/api/rsi/**         RSI HTTP API：status、config、evals、improvements、observe、export/import、lineage
+app/api/orchestrate/** mission control、澄清、控制、提交
+app/api/group-chat/**  群计划、动作与历史
+components/Rsi*.tsx             设置 › RSI 面板及其子区块
+components/agent-console/       Agent 指挥台（看板 + 群聊 tab）
+components/mission-control/     mission 看板与编排面板
+components/group-chat/          群聊、派发计划卡片、活动气泡
+app/api/                Pi API：agent、sessions、models、files、updates
+components/             页面、聊天、侧边栏、设置、版本提示
+src-tauri/              桌面窗口、本地服务、更新器、资源
+.github/workflows/      组件同步与桌面发布自动化
 ```
 
 ## 相关文档
 
 - [RSI 设计与实现记录](./docs/agents/rsi.md) · [RSI 路线图（R1–R13）](./docs/agents/rsi-roadmap.md)
-- [所有权边界](./docs/ownership-boundaries.md) · [桌面更新](./docs/desktop-updates.md) · [Git worktrees](./docs/worktrees.md)
+- [原生主题与视觉层](./docs/native-theme.zh-CN.md) · [所有权边界](./docs/ownership-boundaries.md)
+- [桌面更新](./docs/desktop-updates.md) · [Git worktrees](./docs/worktrees.zh-CN.md) · [Web profile](./docs/web-profile.md)
 - [Pi 会话与项目架构](./AGENTS.md)
 
 ## 致谢与许可
 
-RSI/RRSI 是 `pi-agent-desktop` 之上的 fork 层新增能力。核心 Agent 与 Web 界面来自 [earendil-works/pi](https://github.com/earendil-works/pi) 和 [agegr/pi-web](https://github.com/agegr/pi-web)，桌面集成来自 `pi-agent-desktop`；递归 harness 机制受 *Harness2* 论文启发。感谢这些项目及其贡献者。
+RSI/RRSI、Agent 指挥台（编排、群聊、外部 Agent）以及原生桌面/主题层都是 `pi-agent-desktop` 之上的 fork 新增能力。核心 Agent 与 Web 界面来自 [earendil-works/pi](https://github.com/earendil-works/pi) 和 [agegr/pi-web](https://github.com/agegr/pi-web)，桌面集成来自 `pi-agent-desktop`；递归 harness 机制受 *Harness2* 论文启发。感谢这些项目及其贡献者。
 
 仓库根目录下的代码采用 MIT 许可（[`LICENSE`](./LICENSE)）；内置的组件代码与依赖仍遵循各自仓库的许可。
