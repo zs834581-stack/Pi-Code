@@ -3314,7 +3314,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   const anchor = toolDropdownRef.current?.getBoundingClientRect();
                   const winEl = toolDropdownRef.current?.closest(".chat-window");
                   const winRect = winEl ? winEl.getBoundingClientRect() : null;
-                  const targetRight = (winRect ? winRect.right : vw) - 8;
+                  // 右缘取「按钮右」与「窗口右」较小者；若这样会让左缘溢出窗口，
+                  // 则让右缘退到「窗口左 + 菜单宽」（窄容器里仍然完整可见）。
+                  const winLeft = winRect ? winRect.left : 0;
+                  const winRight = (winRect ? winRect.right : vw) - 8;
+                  const minRight = winLeft + 8 + width;
+                  const targetRight = Math.min(
+                    Math.max(anchor ? anchor.right : winRight, minRight),
+                    winRight,
+                  );
                   const left = targetRight - width - (anchor ? anchor.left : 0);
                   return (
                   <div className="native-popover app-menu composer-tool-menu" role="listbox" aria-label={t("chat.changeToolPreset")} style={{
