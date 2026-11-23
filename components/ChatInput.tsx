@@ -3164,13 +3164,29 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 {thinkingDropdownOpen && (() => {
                   const vh = typeof window !== "undefined" ? window.visualViewport?.height ?? window.innerHeight : 800;
                   const maxH = Math.max(120, vh * 0.6);
+                  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+                  // 与工具菜单同一套约束：菜单右对齐按钮，但不能越过所在会话窗口的左右边缘。
+                  // 嵌入在指挥台卡片里的会话很窄，按视口/按钮右对齐会把左半边推到卡片外并被侧栏盖住。
+                  const anchor = thinkingDropdownRef.current?.getBoundingClientRect();
+                  const winEl = thinkingDropdownRef.current?.closest(".chat-window");
+                  const winRect = winEl ? winEl.getBoundingClientRect() : null;
+                  const width = Math.min(300, Math.max(0, (winRect ? winRect.width : vw) - 16));
+                  const winLeft = winRect ? winRect.left : 0;
+                  const winRight = (winRect ? winRect.right : vw) - 8;
+                  const minLeft = winLeft + 8;
+                  const maxLeft = Math.max(minLeft, winRight - width);
+                  const preferred = isMobile ? minLeft : (anchor ? anchor.right - width : maxLeft);
+                  const left = anchor
+                    ? Math.min(Math.max(preferred, minLeft), maxLeft) - anchor.left
+                    : isMobile ? 0 : undefined;
                   return (
                   <div className="native-popover app-menu composer-run-menu" role="listbox" style={{
                     position: "absolute",
                     bottom: "calc(100% + 6px)",
-                    ...(isMobile ? { left: 0 } : { right: 0 }),
+                    left,
+                    ...(left === undefined ? { right: 0 } : {}),
                     zIndex: 100,
-                    overflow: "hidden", minWidth: 240,
+                    overflow: "hidden", width,
                     maxHeight: maxH, display: "flex", flexDirection: "column",
                   }}>
                     <div className="app-menu-list">
