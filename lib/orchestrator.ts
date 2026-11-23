@@ -132,6 +132,10 @@ export interface OrchestrationMission {
   waitingGate?: string;
   /** 长时间没有进展时的时间戳；恢复进展后清除。 */
   stalledAt?: string;
+  /** 每个 profile 最近一次使用的会话；同批只有一个任务时优先续聊，保持成员连续性。 */
+  memberSessions?: Record<string, string>;
+  /** 所属群（root 会话 id）；用于群级记忆。 */
+  groupId?: string;
 }
 
 /** 拆解来源：用户显式列表优先，其次 LLM，最后机械降级。 */

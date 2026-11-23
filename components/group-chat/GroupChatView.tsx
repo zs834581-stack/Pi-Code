@@ -12,6 +12,8 @@ import { useI18n } from "@/hooks/useI18n";
 import type { ChatGroupDetail, ChatGroupSummary } from "@/lib/group-chat-service.ts";
 import type { ChatLine, ChatSpeaker } from "@/lib/group-chat.ts";
 import type { MissionPlan } from "@/lib/orchestrator-service.ts";
+import { mergeGrillAnswers } from "@/lib/orchestrator-grill";
+import { formatSessionQuote } from "@/lib/session-quote";
 import { parseMention } from "@/lib/group-chat-mention.ts";
 import { DispatchPlanCard } from "./DispatchPlanCard.tsx";
 import { AgentAvatar } from "./AgentAvatar.tsx";
@@ -44,6 +46,11 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
   const [plan, setPlan] = useState<MissionPlan | null>(null);
   const [planSeq, setPlanSeq] = useState(0);
   const [planning, setPlanning] = useState(false);
+  const [grillQuestions, setGrillQuestions] = useState<string[]>([]);
+  const [grillAnswers, setGrillAnswers] = useState("");
+  const [grillGoal, setGrillGoal] = useState("");
+  const [quote, setQuote] = useState<{ rootId: string; name: string } | null>(null);
+  const [quoteOpen, setQuoteOpen] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [newCwd, setNewCwd] = useState(defaultCwd ?? "");
   const [newGoal, setNewGoal] = useState("");
@@ -114,10 +121,26 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
     const isSubagentTarget = mention.targetId
       && mention.targetId !== activeId
       && (detail?.members.some((m) => m.id === mention.targetId && m.role === "member") ?? false);
-    const message = isSubagentTarget ? mention.cleanMessage : raw;
+    let message = isSubagentTarget ? mention.cleanMessage : raw;
     if (!message) {
       setError(t("groupChat.emptyMention"));
       return;
+    }
+    // 引用另一段对话：把它的最近几条附在消息前，让接收方有上下文。
+    if (quote) {
+      try {
+        const res = await fetch(`/api/group-chat?id=${encodeURIComponent(quote.rootId)}`, { cache: "no-store" });
+        const data = await res.json().catch(() => ({})) as {
+          chat?: { name?: string; lines?: Array<{ authorId: string; text: string; kind: string }> };
+        };
+        const lines = (data.chat?.lines ?? [])
+          .filter((line) => line.kind === "message")
+          .map((line) => ({ author: line.authorId, text: line.text }));
+        const prefix = formatSessionQuote(data.chat?.name ?? quote.name, lines);
+        if (prefix) message = prefix + message;
+      } catch {
+        // 引用失败不阻断发送。
+      }
     }
     setSending(true);
     setError(null);
@@ -134,33 +157,47 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
       const data = await res.json().catch(() => ({})) as { error?: string };
       if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`);
       setDraft("");
+      setQuote(null);
       await loadDetail(activeId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
     }
-  }, [draft, activeId, sending, detail, loadDetail, t]);
+  }, [draft, activeId, sending, detail, loadDetail, t, quote]);
 
   const makePlan = useCallback(async () => {
     const lastMine = (detail?.lines ?? [])
       .filter((line) => line.authorId === "me" && line.kind === "message")
       .at(-1)?.text;
-    const goal = draft.trim() || lastMine || "";
-    if (!goal) {
+    const baseGoal = grillGoal || draft.trim() || lastMine || "";
+    if (!baseGoal) {
       setError(t("groupChat.planNeedGoal"));
       return;
     }
+    // 有澄清问题时说明这是"用户补充后继续"，不再重复追问。
+    const answering = grillQuestions.length > 0;
+    const goal = answering ? mergeGrillAnswers(baseGoal, grillAnswers) : baseGoal;
     setPlanning(true);
     setError(null);
     try {
       const res = await fetch("/api/group-chat/plan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ goal, cwd: detail?.cwd ?? "" }),
+        body: JSON.stringify({ goal, cwd: detail?.cwd ?? "", ...(answering ? {} : { grill: true }) }),
       });
-      const data = await res.json().catch(() => ({})) as { plan?: MissionPlan; error?: string };
-      if (!res.ok || !data.plan) throw new Error(data.error ?? `HTTP ${res.status}`);
+      const data = await res.json().catch(() => ({})) as { plan?: MissionPlan; questions?: string[]; error?: string };
+      if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
+      if (Array.isArray(data.questions) && data.questions.length > 0) {
+        // 先对齐再拆解：把问题摆出来，用户补充后再生成计划。
+        setGrillQuestions(data.questions);
+        setGrillGoal(baseGoal);
+        return;
+      }
+      if (!data.plan) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setGrillQuestions([]);
+      setGrillAnswers("");
+      setGrillGoal("");
       setPlan(data.plan);
       // 每次生成新计划都递增：卡片用它做 key，避免复用上一次的本地编辑状态。
       setPlanSeq((seq) => seq + 1);
@@ -169,7 +206,7 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
     } finally {
       setPlanning(false);
     }
-  }, [draft, detail, t]);
+  }, [draft, detail, t, grillGoal, grillQuestions, grillAnswers]);
 
   const createGroup = useCallback(async (event: FormEvent) => {
     event.preventDefault();
@@ -349,11 +386,46 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
               <div ref={bottomRef} />
             </div>
 
+            {grillQuestions.length > 0 && (
+              <div className="gc-plan-host">
+                <div className="orch-grill">
+                  <div className="orch-grill-title">{t("groupChat.grillTitle")}</div>
+                  <ul className="orch-grill-questions">
+                    {grillQuestions.map((question, index) => <li key={index}>{question}</li>)}
+                  </ul>
+                  <textarea
+                    className="orch-stages"
+                    value={grillAnswers}
+                    onChange={(e) => setGrillAnswers(e.target.value)}
+                    placeholder={t("groupChat.grillPlaceholder")}
+                    rows={3}
+                  />
+                  <div className="orch-grill-actions">
+                    <button type="button" className="gc-plan-btn" onClick={() => void makePlan()} disabled={planning}>
+                      {planning ? "…" : t("groupChat.grillContinue")}
+                    </button>
+                    <button
+                      type="button"
+                      className="gc-plan-cancel"
+                      onClick={() => {
+                        setGrillQuestions([]);
+                        setGrillAnswers("");
+                        setGrillGoal("");
+                      }}
+                    >
+                      {t("groupChat.grillCancel")}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {plan && (
               <div className="gc-plan-host">
                 <DispatchPlanCard
                   key={planSeq}
                   plan={plan}
+                  groupId={activeId ?? undefined}
                   onDone={() => {
                     setPlan(null);
                     void loadDetail(activeId);
@@ -363,6 +435,35 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
               </div>
             )}
 
+            {quote && (
+              <div className="gc-quote-chip">
+                <span>{t("groupChat.quoteChip")}: {quote.name}</span>
+                <button type="button" className="gc-quote-remove" onClick={() => setQuote(null)} title={t("groupChat.quoteRemove")}>×</button>
+              </div>
+            )}
+            {quoteOpen && (
+              <div className="gc-quote-picker">
+                {groups
+                  .filter((group) => group.rootId !== activeId)
+                  .slice(0, 8)
+                  .map((group) => (
+                    <button
+                      key={group.rootId}
+                      type="button"
+                      className="gc-quote-option"
+                      onClick={() => {
+                        setQuote({ rootId: group.rootId, name: group.name });
+                        setQuoteOpen(false);
+                      }}
+                    >
+                      {group.name}
+                    </button>
+                  ))}
+                {groups.filter((group) => group.rootId !== activeId).length === 0 && (
+                  <div className="gc-muted">{t("groupChat.quoteEmpty")}</div>
+                )}
+              </div>
+            )}
             <div className="gc-mention-hint">{t("groupChat.mentionHint")}</div>
             {(error || deleteError) && <div className="gc-error">{error || deleteError}</div>}
             <form className="gc-composer" onSubmit={(e) => void send(e)}>
@@ -380,6 +481,14 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
                 rows={2}
               />
               <div className="gc-composer-buttons">
+                <button
+                  type="button"
+                  className="gc-plan-btn"
+                  onClick={() => setQuoteOpen((v) => !v)}
+                  title={t("groupChat.quoteHint")}
+                >
+                  {t("groupChat.quote")}
+                </button>
                 <button
                   type="button"
                   className="gc-plan-btn"

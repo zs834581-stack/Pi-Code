@@ -8,7 +8,8 @@
 
 import { NextResponse } from "next/server";
 import { isCwdAllowed } from "@/lib/file-access";
-import { planMission, productionOrchestratorDeps } from "@/lib/orchestrator-service.ts";
+import { grillGoal, planMission, productionOrchestratorDeps } from "@/lib/orchestrator-service.ts";
+import { parseStageSpecs } from "@/lib/orchestrator-stages.ts";
 
 export const dynamic = "force-dynamic";
 
@@ -34,13 +35,24 @@ export async function POST(req: Request) {
     ? Math.min(12, Math.max(1, Math.floor(record.maxTasks)))
     : undefined;
 
+  const deps = productionOrchestratorDeps();
+  const model = typeof record.model === "string" && record.model.trim() ? record.model.trim() : undefined;
+
   try {
+    // 澄清优先：有问题先不拆解，返回问题让用户在群里补充后再生成计划。
+    if (record.grill === true) {
+      const { questions } = await grillGoal(goal, cwd, model, deps);
+      if (questions.length > 0) return NextResponse.json({ questions });
+    }
+
+    const stages = parseStageSpecs(typeof record.stageText === "string" ? record.stageText : "");
     const plan = await planMission({
       goal,
       cwd,
-      ...(typeof record.model === "string" && record.model.trim() ? { model: record.model.trim() } : {}),
+      ...(model ? { model } : {}),
       ...(maxTasks !== undefined ? { maxTasks } : {}),
-    }, productionOrchestratorDeps());
+      ...(stages ? { stages } : {}),
+    }, deps);
     return NextResponse.json({ plan });
   } catch (error) {
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });

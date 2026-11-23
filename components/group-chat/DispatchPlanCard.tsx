@@ -8,6 +8,7 @@
 import { useCallback, useState, type FormEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { MissionPlan } from "@/lib/orchestrator-service.ts";
+import type { MissionStageSpec } from "@/lib/orchestrator.ts";
 import { ensureDeveloperProfile, type OrchestratedTask } from "@/lib/orchestrator.ts";
 import { externalAgentName, isExternalProfile } from "@/lib/external-agents.ts";
 import { AppSelect } from "../AppSelect";
@@ -15,13 +16,24 @@ import { AppSelect } from "../AppSelect";
 interface Props {
   plan: MissionPlan;
   onDone: () => void;
+  /** 所属群（root 会话 id）：用于群级记忆的读写。 */
+  groupId?: string;
 }
 
-export function DispatchPlanCard({ plan, onDone }: Props) {
+/** 阶段配置的可编辑文本，格式与后端 parseStageSpecs 一致。 */
+function stageSpecsToText(stages?: MissionStageSpec[]): string {
+  if (!stages?.length) return "";
+  return stages
+    .map((stage) => [stage.name, stage.kind, stage.doneWhen ?? "", stage.gate === "manual" ? "manual" : ""].join(" | "))
+    .join("\n");
+}
+
+export function DispatchPlanCard({ plan, onDone, groupId }: Props) {
   const { t } = useI18n();
   const [tasks, setTasks] = useState<OrchestratedTask[]>(plan.tasks.map((task) => ({ ...task })));
   // 群聊里"确认派发"不该默认等于"直接提交"：提交是另一个有副作用的动作，默认转人工确认。
   const [autoCommit, setAutoCommit] = useState(false);
+  const [stageText, setStageText] = useState(() => stageSpecsToText(plan.stages));
   const [dispatching, setDispatching] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,6 +75,8 @@ export function DispatchPlanCard({ plan, onDone }: Props) {
             profile: task.profile,
           })),
           autoCommit,
+          ...(stageText.trim() ? { stageText: stageText.trim() } : {}),
+          ...(groupId ? { groupId } : {}),
         }),
       });
       const data = await res.json() as { error?: string };
@@ -73,7 +87,7 @@ export function DispatchPlanCard({ plan, onDone }: Props) {
     } finally {
       setDispatching(false);
     }
-  }, [tasks, autoCommit, plan.goal, plan.cwd, onDone, t]);
+  }, [tasks, autoCommit, stageText, groupId, plan.goal, plan.cwd, onDone, t]);
 
   return (
     <form className="gc-plan" onSubmit={(e) => void dispatch(e)}>
@@ -127,6 +141,16 @@ export function DispatchPlanCard({ plan, onDone }: Props) {
         <input type="checkbox" checked={autoCommit} onChange={(e) => setAutoCommit(e.target.checked)} />
         <span>{t("groupChat.planAutoCommit")}</span>
       </label>
+      <details className="gc-plan-stages">
+        <summary>{t("groupChat.planStages")}</summary>
+        <textarea
+          className="orch-stages"
+          value={stageText}
+          onChange={(e) => setStageText(e.target.value)}
+          placeholder={t("groupChat.planStagesPlaceholder")}
+          rows={3}
+        />
+      </details>
       {error && <div className="gc-error">{error}</div>}
       <div className="gc-plan-actions">
         <button type="button" className="gc-plan-cancel" onClick={onDone}>{t("groupChat.planCancel")}</button>

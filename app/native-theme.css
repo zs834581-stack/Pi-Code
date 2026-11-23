@@ -12711,6 +12711,24 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
 .orch-grill-questions li { margin: 2px 0; }
 .orch-grill-actions { display: flex; align-items: center; gap: 8px; }
 .orch-stalled { margin-top: 6px; font-size: var(--fs-caption); color: var(--warning); }
+.gc-plan-stages { margin-top: 8px; font-size: var(--fs-caption); color: var(--text-muted); }
+.gc-plan-stages summary { cursor: pointer; margin-bottom: 6px; }
+.gc-quote-chip {
+  display: flex; align-items: center; gap: 8px; margin: 0 12px 6px;
+  padding: 4px 8px; border-radius: var(--radius-sm);
+  background: var(--bg-subtle); color: var(--text-muted); font-size: var(--fs-caption);
+}
+.gc-quote-remove { border: none; background: none; color: var(--text-dim); cursor: pointer; font-size: 14px; }
+.gc-quote-picker {
+  display: flex; flex-direction: column; gap: 2px; margin: 0 12px 6px;
+  padding: 6px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--bg); max-height: 200px; overflow-y: auto;
+}
+.gc-quote-option {
+  text-align: left; border: none; background: none; color: var(--text);
+  padding: 6px 8px; border-radius: var(--radius-sm); cursor: pointer; font-size: var(--fs-caption);
+}
+.gc-quote-option:hover { background: var(--bg-hover); }
 .orch-test {
   margin-top: 8px; padding: 8px 10px; border-radius: var(--radius-sm);
   border: 1px solid var(--hairline); font-size: var(--fs-caption);

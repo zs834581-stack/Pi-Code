@@ -100,6 +100,7 @@ export async function POST(req: Request) {
     ...(maxTestRounds !== undefined ? { maxTestRounds } : {}),
     ...(typeof body.autoCommit === "boolean" ? { autoCommit: body.autoCommit } : {}),
     ...(stages ? { stages } : {}),
+    ...(typeof body.groupId === "string" && body.groupId ? { groupId: body.groupId } : {}),
   };
 
   try {

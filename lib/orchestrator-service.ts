@@ -45,6 +45,11 @@ import {
 import { applyControlAction, controlState } from "./orchestrator-control.ts";
 import { buildGateTask, resolveStages } from "./orchestrator-stages.ts";
 import { GRILL_SYSTEM_PROMPT, buildGrillPrompt, parseGrillQuestions } from "./orchestrator-grill.ts";
+import {
+  appendGroupMemory as appendGroupMemoryFile,
+  formatMissionMemory as formatMissionMemoryText,
+  readGroupMemory as readGroupMemoryFile,
+} from "./group-memory.ts";
 
 const SYSTEM_PROMPT = `You are a task decomposer for a multi-agent orchestrator.
 Split the user's goal into independent, parallelizable subtasks that different specialized agents can work on simultaneously.
@@ -74,6 +79,8 @@ export interface StartMissionRequest {
   autoCommit?: boolean;
   /** 自定义阶段；缺省走内置 develop → test。 */
   stages?: MissionStageSpec[];
+  /** 所属群（root 会话 id）；用于读写群级记忆。 */
+  groupId?: string;
 }
 
 /** 注入的依赖，便于测试与避免硬编码运行时。 */
@@ -87,6 +94,8 @@ export interface OrchestratorDeps {
     /** 外部 Agent 需要工作目录。 */
     cwd: string;
   }): Promise<{ sessionId: string; runId?: string }>;
+  /** 续聊已有成员会话；缺省表示不支持复用（每次新建）。 */
+  resumeSession?(sessionId: string, task: string, cwd: string): Promise<{ sessionId: string } | null>;
   collect(parentSessionId: string): ReturnType<typeof collectSubagentRuns>;
   decompose?(goal: string, profiles: string[], model?: string): Promise<OrchestratedTask[] | undefined>;
   listProfiles(cwd: string): string[];
@@ -108,6 +117,10 @@ export interface OrchestratorDeps {
   missionDeadlineMs?: number;
   /** 多久没有进展算停滞（毫秒），默认 10 分钟；测试可调小。 */
   nudgeAfterMs?: number;
+  /** 群级记忆读取；缺省表示不注入。 */
+  readGroupMemory?(groupId: string): string;
+  /** 群级记忆追加；缺省表示不记录。 */
+  appendGroupMemory?(groupId: string, text: string): void;
 }
 
 interface MissionRecord {
@@ -199,6 +212,15 @@ export function productionOrchestratorDeps(): OrchestratorDeps {
       });
       return { sessionId: execution.run.sessionId };
     },
+    resumeSession: async (sessionId, task, cwd) => {
+      const { resolveSessionPath } = await import("./session-reader.ts");
+      const filePath = await resolveSessionPath(sessionId);
+      if (!filePath) return null;
+      const { startRpcSession } = await import("./rpc-manager.ts");
+      const { session } = await startRpcSession(sessionId, filePath, cwd);
+      await session.send({ type: "prompt", message: task });
+      return { sessionId };
+    },
     readExternalRun: (id) => {
       const run = getExternalRun(id);
       return run ? { id: run.id, status: run.status, output: run.output, error: run.error } : null;
@@ -206,6 +228,8 @@ export function productionOrchestratorDeps(): OrchestratorDeps {
     listExternalAgents: (cwd) => {
       return listExternalAgents(cwd).filter((agent) => agent.found).map((agent) => agent.name);
     },
+    readGroupMemory: (groupId) => readGroupMemoryFile(groupId),
+    appendGroupMemory: (groupId, text) => appendGroupMemoryFile(groupId, text),
     commit: async (cwd, message) => {
       return commitAll(cwd, message);
     },
@@ -240,6 +264,8 @@ export interface MissionPlan {
   decomposition: "llm" | "fallback" | "explicit";
   availableProfiles: string[];
   tasks: OrchestratedTask[];
+  /** 自定义阶段；群聊确认计划时原样带回 /api/orchestrate。 */
+  stages?: MissionStageSpec[];
 }
 
 /**
@@ -269,7 +295,14 @@ export async function planMission(request: StartMissionRequest, deps: Orchestrat
     llmTasks,
   );
   if (plan.tasks.length === 0) throw new Error("could not decompose the goal into any subtasks");
-  return { goal, cwd: request.cwd, decomposition: plan.source, availableProfiles: profiles, tasks: plan.tasks };
+  return {
+    goal,
+    cwd: request.cwd,
+    decomposition: plan.source,
+    availableProfiles: profiles,
+    tasks: plan.tasks,
+    ...(request.stages && request.stages.length > 0 ? { stages: request.stages } : {}),
+  };
 }
 
 /** 启动一个编排任务，立即返回 mission（状态 planning/running），后台推进。 */
@@ -304,6 +337,7 @@ export async function startMission(request: StartMissionRequest, deps: Orchestra
     autoCommit: request.autoCommit !== false,
     control: { state: "running", revision: 0 },
     ...(request.stages && request.stages.length > 0 ? { stages: request.stages } : {}),
+    ...(request.groupId ? { groupId: request.groupId } : {}),
   };
   const record: MissionRecord = { mission, parentSessionId: "", settled: false };
   missionMap().set(id, record);
@@ -421,14 +455,39 @@ async function dispatchAndWait(
     .map((id) => currentTask(record, id))
     .filter((task): task is MissionTaskState => Boolean(task));
 
-  const dispatches = await Promise.allSettled(pending.map((item, index) =>
-    deps.dispatch({
+  const memory = record.mission.groupId ? deps.readGroupMemory?.(record.mission.groupId) ?? "" : "";
+  const memoryPrefix = memory ? `【群记忆 · 这个群之前做过的事】\n${memory}\n\n---\n\n` : "";
+
+  const profileCounts = new Map<string, number>();
+  for (const item of pending) {
+    profileCounts.set(item.profile, (profileCounts.get(item.profile) ?? 0) + 1);
+  }
+
+  const dispatches = await Promise.allSettled(pending.map((item, index) => (async () => {
+    const taskText = memoryPrefix + (item.task ?? item.description);
+    const reusable = record.mission.memberSessions?.[item.profile];
+    const single = (profileCounts.get(item.profile) ?? 0) === 1;
+
+    // 同一 profile 只有这一件活时，续聊它上次的会话：成员记得之前做过什么。
+    // 多任务仍各自新建，避免并行被串行化；测试任务也保持独立（验收不该带开发上下文）。
+    if (reusable && single && deps.resumeSession && item.kind !== "test" && !item.profile.startsWith("ext:")) {
+      const resumed = await deps.resumeSession(reusable, taskText, record.mission.cwd).catch(() => null);
+      if (resumed) return resumed;
+    }
+
+    const created = await deps.dispatch({
       parentContext,
       parentSessionId,
-      task: { description: item.description, task: item.task ?? item.description, profile: item.profile },
+      task: { description: item.description, task: taskText, profile: item.profile },
       index,
       cwd: record.mission.cwd,
-    })));
+    });
+    if (created.sessionId && item.kind !== "test" && !item.profile.startsWith("ext:")) {
+      record.mission.memberSessions ??= {};
+      record.mission.memberSessions[item.profile] = created.sessionId;
+    }
+    return created;
+  })()));
 
   dispatches.forEach((result, index) => {
     const state = currentTask(record, pending[index].id);
@@ -703,6 +762,9 @@ async function runMission(
 
   record.mission.summary = formatMissionSummary(record.mission);
   record.mission.finishedAt = new Date().toISOString();
+  if (record.mission.groupId && deps.appendGroupMemory) {
+    deps.appendGroupMemory(record.mission.groupId, formatMissionMemoryText(record.mission));
+  }
   record.settled = true;
   persistMissionsNow();
 }
