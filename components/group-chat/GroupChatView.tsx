@@ -67,6 +67,8 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
   const [detail, setDetail] = useState<ChatGroupDetail | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [plan, setPlan] = useState<MissionPlan | null>(null);
@@ -93,6 +95,7 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
   const [deleteTarget, setDeleteTarget] = useState<ChatGroupSummary | null>(null);
   const { removeFamily, runningNotice, busyId: deletingId, error: deleteError, setError: setDeleteError } = useFamilyDelete();
   const bottomRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
   // 记录当前选中的群，丢弃切换后迟到的响应，避免串群。
   const activeIdRef = useRef<string | null>(null);
 
@@ -186,6 +189,8 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
     setShowAddMember(false);
     setShowMembers(false);
     setMemberTask("");
+    setMentionOpen(false);
+    setMentionIndex(0);
   }, [activeId]);
 
   useEffect(() => {
@@ -206,6 +211,26 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
   useEffect(() => { bottomRef.current?.scrollIntoView({ block: "end" }); }, [detail?.lines.length, activeId]);
 
   const speakers = useMemo(() => new Map((detail?.members ?? []).map((m) => [m.id, m])), [detail]);
+  const mentionQuery = (() => {
+    const match = /^@([^\s@]*)$/.exec(draft.trimStart());
+    return match ? match[1] : null;
+  })();
+  const mentionMatches = useMemo(() => {
+    if (mentionQuery === null) return [];
+    const query = mentionQuery.toLowerCase();
+    return (detail?.members ?? [])
+      .filter((member) => member.id !== "me" && member.name && member.name.toLowerCase().includes(query))
+      .slice(0, 8);
+  }, [detail?.members, mentionQuery]);
+  const showMentionMenu = mentionOpen && mentionQuery !== null && mentionMatches.length > 0;
+  const chooseMention = useCallback((member: ChatSpeaker) => {
+    if (mentionQuery === null) return;
+    const rest = draft.trimStart().slice(1 + mentionQuery.length).replace(/^\s*/, "");
+    setDraft(`@${member.name}${rest ? ` ${rest}` : " "}`);
+    setMentionOpen(false);
+    setMentionIndex(0);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }, [draft, mentionQuery]);
   // 主 Agent 唯一（pi 主会话）；其余内部子 Agent 与外部 CLI 都只是成员。
   const commander = detail?.members.find((member) => member.role === "commander");
   const memberCount = detail?.members.filter((member) => member.role === "member").length ?? 0;
@@ -216,6 +241,7 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
     event?.preventDefault();
     const raw = draft.trim();
     if (!raw || !activeId || sending) return;
+    setMentionOpen(false);
     const mention = parseMention(raw, detail?.members ?? []);
     // @了子成员且解析到目标 → 派活/追加指令；否则（含@群主、无@）发给主会话。
     const isSubagentTarget = mention.targetId
@@ -257,6 +283,8 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
       const data = await res.json().catch(() => ({})) as { error?: string };
       if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`);
       setDraft("");
+      setMentionOpen(false);
+      setMentionIndex(0);
       setQuote(null);
       await loadDetail(activeId);
     } catch (err) {
@@ -740,10 +768,39 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
             {(error || deleteError) && <div className="gc-error">{error || deleteError}</div>}
             <form className="gc-composer" onSubmit={(e) => void send(e)}>
               <textarea
+                ref={composerRef}
                 className="gc-composer-input"
                 value={draft}
-                onChange={(e) => setDraft(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setDraft(next);
+                  const query = /^@([^\s@]*)$/.exec(next.trimStart());
+                  setMentionOpen(query !== null);
+                  setMentionIndex(0);
+                }}
+                onBlur={() => setMentionOpen(false)}
                 onKeyDown={(e) => {
+                  if (showMentionMenu) {
+                    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                      e.preventDefault();
+                      setMentionIndex((index) => {
+                        const step = e.key === "ArrowDown" ? 1 : -1;
+                        return (index + step + mentionMatches.length) % mentionMatches.length;
+                      });
+                      return;
+                    }
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setMentionOpen(false);
+                      return;
+                    }
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      const member = mentionMatches[mentionIndex] ?? mentionMatches[0];
+                      if (member) chooseMention(member);
+                      return;
+                    }
+                  }
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     void send();
@@ -751,7 +808,37 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
                 }}
                 placeholder={t("groupChat.composerPlaceholder")}
                 rows={2}
+                role="combobox"
+                aria-expanded={showMentionMenu}
+                aria-controls={showMentionMenu ? "group-chat-mention-menu" : undefined}
+                aria-autocomplete="list"
               />
+              {showMentionMenu && (
+                <div id="group-chat-mention-menu" className="gc-mention-menu" role="listbox" aria-label={t("groupChat.mentionPick")}>
+                  {mentionMatches.map((member, index) => (
+                    <button
+                      key={member.id}
+                      type="button"
+                      role="option"
+                      aria-selected={index === mentionIndex}
+                      className={`gc-mention-option${index === mentionIndex ? " is-active" : ""}`}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        chooseMention(member);
+                      }}
+                      onMouseEnter={() => setMentionIndex(index)}
+                    >
+                      <AgentAvatar speaker={member} size={24} />
+                      <span className="gc-mention-copy">
+                        <span className="gc-mention-name">@{displayName(member, t)}</span>
+                        <span className="gc-mention-role">
+                          {member.profile ? `${roleLabel(member.role, t)} · ${member.profile}` : roleLabel(member.role, t)}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="gc-composer-buttons">
                 <button
                   type="button"
