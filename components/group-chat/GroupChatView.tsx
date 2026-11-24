@@ -767,6 +767,26 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
             <div className="gc-mention-hint">{t("groupChat.mentionHint")}</div>
             {(error || deleteError) && <div className="gc-error">{error || deleteError}</div>}
             <form className="gc-composer" onSubmit={(e) => void send(e)}>
+              <div className="gc-composer-tools">
+                <button
+                  type="button"
+                  className="gc-plan-btn"
+                  onClick={() => setQuoteOpen((v) => !v)}
+                  title={t("groupChat.quoteHint")}
+                >
+                  {t("groupChat.quote")}
+                </button>
+                <button
+                  type="button"
+                  className="gc-plan-btn"
+                  onClick={() => void makePlan()}
+                  disabled={planning || sending}
+                  title={t("groupChat.planButtonHint")}
+                >
+                  {planning ? "…" : t("groupChat.planButton")}
+                </button>
+              </div>
+              <div className="gc-composer-row">
               <textarea
                 ref={composerRef}
                 className="gc-composer-input"
@@ -839,24 +859,6 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
                   ))}
                 </div>
               )}
-              <div className="gc-composer-buttons">
-                <button
-                  type="button"
-                  className="gc-plan-btn"
-                  onClick={() => setQuoteOpen((v) => !v)}
-                  title={t("groupChat.quoteHint")}
-                >
-                  {t("groupChat.quote")}
-                </button>
-                <button
-                  type="button"
-                  className="gc-plan-btn"
-                  onClick={() => void makePlan()}
-                  disabled={planning || sending}
-                  title={t("groupChat.planButtonHint")}
-                >
-                  {planning ? "…" : t("groupChat.planButton")}
-                </button>
                 <button type="submit" className="gc-primary gc-send" disabled={sending || !draft.trim()}>
                   {sending ? "…" : t("groupChat.send")}
                 </button>
