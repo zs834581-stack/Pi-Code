@@ -83,10 +83,13 @@ test("no test file is left out of npm test", async () => {
     .filter(Boolean);
 
   const covered = tracked.filter((file) => /^(app|lib|scripts|components|hooks|relay|relay-shell|public)\//.test(file));
+  // Bundled packages are upstream snapshots with their own test scripts; they
+  // are not part of the app's node --test globs.
+  const vendored = tracked.filter((file) => /^bundled\//.test(file));
   assert.deepEqual(
-    tracked.filter((file) => !covered.includes(file)),
+    tracked.filter((file) => !covered.includes(file) && !vendored.includes(file)),
     [],
-    "a .test.mjs file lives outside app/, lib/, scripts/, components/, hooks/, relay/, relay-shell/ and public/ — extend npm test",
+    "a .test.mjs file lives outside app/, lib/, scripts/, components/, hooks/, relay/, relay-shell/ and public/ (excluding bundled vendor packages) — extend npm test",
   );
 });
 

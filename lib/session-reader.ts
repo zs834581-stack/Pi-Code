@@ -287,6 +287,7 @@ function mapScannedSession(
     transient: false,
     ...(detailsPending ? { detailsPending: true } : {}),
     ...(scanned.orchestrationRoot ? { orchestrationRoot: true } : {}),
+    ...(scanned.groupRoot ? { groupRoot: true } : {}),
   };
 }
 

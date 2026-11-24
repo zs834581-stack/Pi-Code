@@ -92,8 +92,9 @@ export function ConsoleRowMenuItem({
       role="menuitem"
       className={`console-row-menu-item${danger ? " is-danger" : ""}`}
       disabled={disabled}
-      onClick={(event) => {
-        event.stopPropagation();
+      onClick={() => {
+        // Let the click bubble to ConsoleRowMenu's popover, which closes it.
+        // The popover stops propagation there, so the row handler stays out.
         onSelect();
       }}
     >

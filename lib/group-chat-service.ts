@@ -12,6 +12,7 @@
 import { buildSessionContext, getSessionEntries } from "./session-reader.ts";
 import { listExternalRuns } from "./external-agent-runner.ts";
 import { listSessionsForPolling } from "./session-list-polling.ts";
+import { isGroupRootSession } from "./group-root-meta.ts";
 import { listSessionFamilies, type SessionFamily } from "./session-family.ts";
 import {
   colorForSpeaker,
@@ -324,13 +325,13 @@ export function productionGroupChatDeps(): GroupChatDeps {
   };
 }
 
-/** 列出所有可作为"群"的家庭（主会话 + 子 Agent）。 */
+/** 列出所有可作为"群"的家庭：有子 Agent，或由群聊 UI 创建、还没成员的根会话。 */
 export async function listGroupChats(deps: GroupChatDeps): Promise<GroupChatData> {
   const families = listSessionFamilies(await deps.listSessions());
   const groups: ChatGroupSummary[] = [];
   for (const family of families) {
     const hasSubagent = family.subagents.some((sub) => sub.relation?.kind === "subagent");
-    if (!hasSubagent) continue;
+    if (!hasSubagent && !isGroupRootSession(family.root)) continue;
     // 列表只需要预览：每个会话只读最近 3 条，总保留 3 条。
     const detail = await loadGroupChat(family.root.id, deps, families, { tailPerSession: 3, tailTotal: 3 });
     if (!detail) continue;

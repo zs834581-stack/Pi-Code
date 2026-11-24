@@ -1,7 +1,9 @@
 /**
- * POST /api/group-chat/action — 在群里 @某成员派活 / 追加指令。
+ * POST /api/group-chat/action — 在群里 @某成员派活 / 追加指令，或手动拉入新成员。
  *
- *  body: { rootId, cwd, targetId, message }
+ *  body: { rootId, cwd, targetId?, profile?, message, description?, model? }
+ *   - 带 profile、没有 targetId → 新建一个该角色的子 Agent（或以 ext: 启动外部 Agent），
+ *     挂到群主 rootId 下，成为群成员并执行 message；model 可覆盖角色默认模型。
  *   - targetId 为群主 / 空 → 交给调用方直接发根会话（此路由不处理，前端走 /api/agent/[id]）。
  *   - targetId 为子 Agent：
  *       * 运行中 → steerSubagent（追加指令，不打断当前回合）；
@@ -10,10 +12,11 @@
  * 只做会话控制，不改派发系统本身；权限用 isCwdAllowed 校验，目标必须属于 rootId 的 family。
  */
 
+import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
 import { isCwdAllowed } from "@/lib/file-access";
 import { resolveSessionPath } from "@/lib/session-reader";
-import { getSubagentRun, startRpcSession, steerSubagent } from "@/lib/rpc-manager";
+import { dispatchSubagentFromOrchestrator, getSubagentRun, startRpcSession, steerSubagent } from "@/lib/rpc-manager";
 import { startExternalRun } from "@/lib/external-agent-runner";
 import { listSessionFamilies } from "@/lib/session-family.ts";
 import { listAllSessions } from "@/lib/session-reader.ts";
@@ -38,13 +41,54 @@ export async function POST(req: Request) {
 
   const rootId = typeof body.rootId === "string" ? body.rootId.trim() : "";
   const targetId = typeof body.targetId === "string" ? body.targetId.trim() : "";
+  const profile = typeof body.profile === "string" ? body.profile.trim() : "";
   const message = typeof body.message === "string" ? body.message.trim() : "";
+  const description = typeof body.description === "string" ? body.description.trim() : "";
+  const model = typeof body.model === "string" ? body.model.trim() : "";
   const cwd = typeof body.cwd === "string" ? body.cwd : "";
-  if (!rootId || !targetId || !message) {
-    return NextResponse.json({ error: "rootId, targetId and message are required" }, { status: 400 });
+  if (!rootId || !message || (!targetId && !profile)) {
+    return NextResponse.json({ error: "rootId, message and targetId or profile are required" }, { status: 400 });
   }
   if (!cwd || !(await isCwdAllowed(cwd))) {
     return NextResponse.json({ error: "cwd is not an allowed project folder" }, { status: 403 });
+  }
+
+  // 手动拉入成员：profile 指定角色，message 是它加入后的第一条任务。
+  if (profile) {
+    const groupFamilies = listSessionFamilies(await listAllSessions());
+    const groupFamily = groupFamilies.find((item) => item.root.id === rootId);
+    if (!groupFamily) {
+      return NextResponse.json({ error: "Group not found" }, { status: 404 });
+    }
+    try {
+      if (profile.startsWith("ext:")) {
+        // 外部 CLI 的 model 由它自己的配置决定；页面上的 Pi 模型引用不适用于外部命令。
+        const run = startExternalRun({ profile, task: message, cwd, parentSessionId: rootId });
+        return NextResponse.json({ ok: true, mode: "external-join", targetId: run.id, runId: run.id });
+      }
+      // 控制器要求 parent 已注册且存活；群可能已经空闲被回收，先恢复根会话。
+      const rootFile = await resolveSessionPath(rootId);
+      if (!rootFile) {
+        return NextResponse.json({ error: "Group session not found on disk" }, { status: 404 });
+      }
+      await startRpcSession(rootId, rootFile, cwd);
+      const execution = await dispatchSubagentFromOrchestrator({
+        // 与编排根会话同样的最小 parentContext：只要求它能报告 root 会话 id。
+        parentContext: { sessionManager: { getSessionId: () => rootId } } as never,
+        parentToolCallId: `group-join-${randomUUID()}`,
+        profile,
+        task: message,
+        description: description || message.slice(0, 60),
+        runInBackground: true,
+        ...(model ? { model } : {}),
+      });
+      return NextResponse.json({ ok: true, mode: "join", targetId: execution.run.sessionId });
+    } catch (error) {
+      return NextResponse.json(
+        { error: error instanceof Error ? error.message : String(error) },
+        { status: 500 },
+      );
+    }
   }
 
   // 外部 CLI Agent（成员 id 形如 ext:opencode）：直接起一次外部运行，

@@ -26,6 +26,7 @@ import { notifySessionEvent } from "./web-push";
 import type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 export type { AgentRunOutcome, AgentTaskSnapshot } from "./types";
 import { isVerboseLogging } from "../bin/pi-web-options.js";
+import { GROUP_ROOT_META_TYPE, hasGroupRootMeta } from "./group-root-meta";
 import { hasOrchestrationRootMeta } from "./orchestration-root-meta";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
 import { IDLE_SESSION_CAP_GRACE_MS, selectIdleSessionsToEvict, type IdleSessionCandidate, type IdleSessionCapLimits } from "./idle-session-cap";
@@ -1349,6 +1350,15 @@ export class AgentSessionWrapper {
    */
   markOrchestrationRoot(): void {
     this.inner.sessionManager.appendCustomEntry("pi-web:orchestration-root", { version: 1 });
+  }
+
+  /**
+   * Mark a session created from the group-chat UI. It carries a normal
+   * conversation, so it stays in the sidebar, but the group list may show it
+   * before the first subagent joins.
+   */
+  markGroupRoot(): void {
+    this.inner.sessionManager.appendCustomEntry(GROUP_ROOT_META_TYPE, { version: 1 });
   }
 
   private persistBashOnlySession(): void {
@@ -3401,6 +3411,7 @@ export function getRpcSessionInfos(options: { includeTransient?: boolean } = {})
     const subagent = readSubagentRun(entries as unknown as SessionEntry[], header?.id ?? session.sessionId, sessionFile ?? "");
     const side = subagent ? null : readSideRelation(entries as unknown as SessionEntry[]);
     const orchestrationRoot = hasOrchestrationRootMeta(entries as unknown as SessionEntry[]);
+    const groupRoot = hasGroupRootMeta(entries as unknown as SessionEntry[]);
 
     // An ensure_session call creates an idle, empty runtime while the composer
     // loads commands. Show submitted prompts even before the SDK records them.
@@ -3441,6 +3452,7 @@ export function getRpcSessionInfos(options: { includeTransient?: boolean } = {})
         relation: { kind: "side" as const, ...side },
       } : {}),
       ...(orchestrationRoot ? { orchestrationRoot: true as const } : {}),
+      ...(groupRoot ? { groupRoot: true as const } : {}),
       transient: !persisted,
     });
   }

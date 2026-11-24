@@ -12,6 +12,7 @@ import { createInterface } from "node:readline";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 import { attachmentAwareTitle } from "./chat-attachments";
+import { GROUP_ROOT_META_TYPE } from "./group-root-meta.ts";
 import { ORCHESTRATION_ROOT_META_TYPE } from "./orchestration-root-meta.ts";
 import { userImageDisplayText, userMessageImageCount } from "./user-image-display";
 
@@ -31,6 +32,8 @@ export interface ScannedSessionInfo {
 	detailsPending?: boolean;
 	/** Coordination container created by an orchestration mission (hidden from the sidebar). */
 	orchestrationRoot?: boolean;
+	/** Root created by the group-chat UI; listed before any subagent joins. */
+	groupRoot?: boolean;
 }
 
 interface Fingerprint {
@@ -53,7 +56,8 @@ function isRecord(value: unknown): value is RawEntry {
 
 // 3: derived first-message previews omit SDK image hints. Invalidate old cached
 // metadata, not session files or user-assigned session_info names.
-const INDEX_FORMAT_VERSION = 3;
+// 4: group-chat root marker.
+const INDEX_FORMAT_VERSION = 4;
 
 declare global {
 	var __piWebScanIndex: Map<string, IndexEntry> | undefined;
@@ -176,6 +180,7 @@ export async function scanSessionFileInfo(
 		let firstMessage = "";
 		let lastActivityTime: number | undefined;
 		let orchestrationRoot = false;
+		let groupRoot = false;
 
 		const rl = createInterface({
 			input: createReadStream(filePath, { encoding: "utf8" }),
@@ -200,6 +205,9 @@ export async function scanSessionFileInfo(
 			}
 			if (entry.type === "custom" && entry.customType === ORCHESTRATION_ROOT_META_TYPE) {
 				orchestrationRoot = true;
+			}
+			if (entry.type === "custom" && entry.customType === GROUP_ROOT_META_TYPE) {
+				groupRoot = true;
 			}
 			if (entry.type === "compaction") compactionCount++;
 			if (entry.type !== "message") continue;
@@ -255,6 +263,7 @@ export async function scanSessionFileInfo(
 			messageCount,
 			...(compactionCount > 0 ? { compactionCount } : {}),
 			...(orchestrationRoot ? { orchestrationRoot: true } : {}),
+			...(groupRoot ? { groupRoot: true } : {}),
 			firstMessage: firstMessage || "(no messages)",
 		};
 	} catch {

@@ -12501,6 +12501,53 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 12px 20px; border-bottom: 1px solid var(--hairline);
 }
+.gc-chat-head-actions { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gc-add-member-btn {
+  flex: none; padding: 4px 9px; border: 1px solid var(--hairline); border-radius: 6px;
+  background: transparent; color: var(--text-muted); cursor: pointer;
+  font-size: var(--fs-caption); white-space: nowrap;
+}
+.gc-add-member-btn:hover { background: var(--bg-hover); color: var(--text); }
+.gc-chat-menu .console-row-menu-trigger { width: 28px; height: 28px; }
+.gc-members-panel {
+  flex: none; margin: 8px 20px 0; padding: 10px;
+  border: 1px solid var(--hairline); border-radius: var(--radius-sm);
+  background: var(--bg-panel); display: flex; flex-direction: column; gap: 8px;
+}
+.gc-members-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.gc-members-panel-title { font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
+.gc-members-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow-y: auto; }
+.gc-member-row {
+  width: 100%; display: flex; align-items: center; gap: 8px; padding: 5px 4px;
+  border: 0; border-radius: 5px; background: transparent; color: var(--text);
+  text-align: left; cursor: pointer; font-family: inherit;
+}
+.gc-member-row:hover:not(:disabled) { background: var(--bg-hover); }
+.gc-member-row:disabled { cursor: default; opacity: 0.8; }
+.gc-member-copy { display: flex; min-width: 0; flex-direction: column; gap: 1px; }
+.gc-member-name { font-size: var(--fs-caption); font-weight: var(--fw-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gc-member-role { color: var(--text-muted); font-size: var(--fs-micro); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gc-members-close {
+  flex: none; width: 24px; height: 24px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--text-dim); cursor: pointer; font-size: 16px; line-height: 1;
+}
+.gc-members-close:hover { background: var(--bg-hover); color: var(--text); }
+.gc-add-member {
+  flex: none; margin: 8px 20px 0; padding: 10px;
+  border: 1px solid var(--accent-border); border-radius: var(--radius-sm);
+  background: var(--bg-panel); display: flex; flex-direction: column; gap: 8px;
+}
+.gc-add-member-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.gc-add-member-head-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.gc-add-member-title { font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
+.gc-add-member-row { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.gc-add-member-profile {
+  flex: none; max-width: 180px; padding: 6px 8px; border: 1px solid var(--hairline);
+  border-radius: 5px; background: var(--bg); color: var(--text); font-size: var(--fs-caption);
+}
+.gc-add-member-model { max-width: 200px; }
+.gc-add-member-task { flex: 1 1 240px; margin-top: 0; }
+.gc-add-member-row .gc-primary { flex: none; align-self: flex-end; }
 .gc-chat-title {
   border: 0; background: none; padding: 0; cursor: pointer;
   color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold);

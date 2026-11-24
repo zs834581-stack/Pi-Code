@@ -15,6 +15,7 @@ import type { MissionPlan } from "@/lib/orchestrator-service.ts";
 import { mergeGrillAnswers } from "@/lib/orchestrator-grill";
 import { formatSessionQuote } from "@/lib/session-quote";
 import { parseMention } from "@/lib/group-chat-mention.ts";
+import { AppSelect } from "../AppSelect";
 import { DispatchPlanCard } from "./DispatchPlanCard.tsx";
 import { AgentAvatar } from "./AgentAvatar.tsx";
 import { useAgentActivity } from "@/hooks/useAgentActivity";
@@ -24,6 +25,31 @@ import { ConsoleRowMenu, ConsoleRowMenuItem } from "@/components/console/Console
 import { useFamilyDelete } from "@/hooks/useFamilyDelete";
 
 const REFRESH_MS = 3000;
+
+interface MemberProfileRow {
+  name?: string;
+  displayName?: string;
+  enabled?: boolean;
+}
+
+interface MemberProfilesResponse {
+  profiles?: MemberProfileRow[];
+}
+
+interface MemberAgentsResponse {
+  agents?: MemberProfileRow[];
+}
+
+interface MemberModelRow {
+  provider?: string;
+  id?: string;
+  name?: string;
+  providerName?: string;
+}
+
+interface MemberModelsResponse {
+  modelList?: MemberModelRow[];
+}
 
 interface Props {
   /** 打开某个源会话（主会话或子 Agent）。 */
@@ -54,6 +80,16 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
   const [showCreate, setShowCreate] = useState(false);
   const [newCwd, setNewCwd] = useState(defaultCwd ?? "");
   const [newGoal, setNewGoal] = useState("");
+  const [showAddMember, setShowAddMember] = useState(false);
+  const [showMembers, setShowMembers] = useState(false);
+  const [memberProfiles, setMemberProfiles] = useState<Array<{ value: string; label: string }>>([]);
+  const [memberProfile, setMemberProfile] = useState("");
+  const [memberModels, setMemberModels] = useState<Array<{ value: string; label: string }>>([]);
+  const [memberModel, setMemberModel] = useState("");
+  const [memberTask, setMemberTask] = useState("");
+  const [memberLoading, setMemberLoading] = useState(false);
+  const [memberModelsLoading, setMemberModelsLoading] = useState(false);
+  const [addingMember, setAddingMember] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ChatGroupSummary | null>(null);
   const { removeFamily, runningNotice, busyId: deletingId, error: deleteError, setError: setDeleteError } = useFamilyDelete();
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -87,6 +123,70 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
       setDetail((prev) => prev && prev.rootId === id && prev.lines.length > data.chat!.lines.length ? prev : data.chat!);
     } catch { /* 轮询失败保留上一帧 */ }
   }, []);
+
+  const loadMemberProfiles = useCallback(async (cwd: string) => {
+    if (!cwd) return;
+    setMemberLoading(true);
+    try {
+      const [profilesRes, agentsRes] = await Promise.all([
+        fetch(`/api/subagents/profiles?cwd=${encodeURIComponent(cwd)}`, { cache: "no-store" }),
+        fetch(`/api/external-agents?cwd=${encodeURIComponent(cwd)}`, { cache: "no-store" }),
+      ]);
+      const profilesData = await profilesRes.json().catch(() => ({})) as MemberProfilesResponse;
+      const agentsData = await agentsRes.json().catch(() => ({})) as MemberAgentsResponse;
+      const internal = (profilesData.profiles ?? [])
+        .filter((profile) => profile.enabled !== false && typeof profile.name === "string" && profile.name)
+        .map((profile) => ({ value: profile.name!, label: profile.displayName || profile.name! }));
+      const external = (agentsData.agents ?? [])
+        .filter((agent) => agent.enabled !== false && typeof agent.name === "string" && agent.name)
+        .map((agent) => ({
+          value: `ext:${agent.name}`,
+          label: `${agent.displayName || agent.name} · ${t("groupChat.externalRole")}`,
+        }));
+      const options = [...internal, ...external];
+      setMemberProfiles(options);
+      setMemberProfile((current) => options.some((option) => option.value === current) ? current : (options[0]?.value ?? ""));
+      setMemberLoading(false);
+
+      // 模型列表要初始化 SDK services，明显慢于角色列表；单独加载，别阻塞角色选择。
+      setMemberModelsLoading(true);
+      try {
+        const modelsRes = await fetch(`/api/models?cwd=${encodeURIComponent(cwd)}`, { cache: "no-store" });
+        const modelsData = await modelsRes.json().catch(() => ({})) as MemberModelsResponse;
+        const modelOptions = [
+          { value: "", label: t("groupChat.addMemberDefaultModel") },
+          ...(modelsData.modelList ?? [])
+            .filter((model) => typeof model.provider === "string" && typeof model.id === "string")
+            .map((model) => ({
+              value: `${model.provider}/${model.id}`,
+              label: `${model.name || model.id} · ${model.providerName || model.provider}`,
+            })),
+        ];
+        setMemberModels(modelOptions);
+        setMemberModel((current) => modelOptions.some((option) => option.value === current) ? current : "");
+      } finally {
+        setMemberModelsLoading(false);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMemberLoading(false);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    if (showAddMember && detail?.cwd) void loadMemberProfiles(detail.cwd);
+  }, [showAddMember, detail?.cwd, loadMemberProfiles]);
+
+  useEffect(() => {
+    if (memberProfile.startsWith("ext:")) setMemberModel("");
+  }, [memberProfile]);
+
+  useEffect(() => {
+    setShowAddMember(false);
+    setShowMembers(false);
+    setMemberTask("");
+  }, [activeId]);
 
   useEffect(() => {
     void loadGroups();
@@ -221,14 +321,18 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
       const res = await fetch("/api/agent/new", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: newCwd.trim(), type: "prompt", message: goal }),
+        body: JSON.stringify({ cwd: newCwd.trim(), type: "prompt", message: goal, groupChat: true }),
       });
       const data = await res.json() as { sessionId?: string; error?: string };
       if (!res.ok || !data.sessionId) throw new Error(data.error ?? `HTTP ${res.status}`);
       setNewGoal("");
       setShowCreate(false);
       setActiveId(data.sessionId);
+      activeIdRef.current = data.sessionId;
       await loadGroups();
+      // loadGroups 可能先把选中项落到已有群；新建群还没进缓存时也要保持选中。
+      setActiveId(data.sessionId);
+      activeIdRef.current = data.sessionId;
       await loadDetail(data.sessionId);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -236,6 +340,38 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
       setSending(false);
     }
   }, [newGoal, newCwd, loadGroups, loadDetail, t]);
+
+  const addMember = useCallback(async (event: FormEvent) => {
+    event.preventDefault();
+    const task = memberTask.trim();
+    if (!activeId || !memberProfile || !task) return;
+    setAddingMember(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/group-chat/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          rootId: activeId,
+          cwd: detail?.cwd ?? "",
+          profile: memberProfile,
+          message: task,
+          description: task.slice(0, 60),
+          ...(memberModel && !memberProfile.startsWith("ext:") ? { model: memberModel } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({})) as { error?: string };
+      if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`);
+      setMemberTask("");
+      setShowAddMember(false);
+      await loadGroups();
+      await loadDetail(activeId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAddingMember(false);
+    }
+  }, [activeId, memberProfile, memberModel, memberTask, detail?.cwd, loadGroups, loadDetail]);
 
   const deleteGroup = useCallback(async (group: ChatGroupSummary) => {
     const result = await removeFamily(group.rootId);
@@ -353,18 +489,154 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
                   {commander ? displayName(commander, t) : "pi"} · {memberCount} {t("groupChat.members")} · {detail.messageCount} {t("groupChat.messages")}
                 </div>
               </div>
-              <div className="gc-member-avatars">
-                {detail.members.map((member) => (
-                  <AgentAvatar
-                    key={member.id}
-                    speaker={member}
-                    size={28}
-                    className={member.role === "commander" ? "gc-member-avatar is-commander" : "gc-member-avatar"}
-                    title={`${displayName(member, t)} · ${roleLabel(member.role, t)}`}
+              <div className="gc-chat-head-actions">
+                <div className="gc-member-avatars">
+                  {detail.members.map((member) => (
+                    <AgentAvatar
+                      key={member.id}
+                      speaker={member}
+                      size={28}
+                      className={member.role === "commander" ? "gc-member-avatar is-commander" : "gc-member-avatar"}
+                      title={`${displayName(member, t)} · ${roleLabel(member.role, t)}`}
+                    />
+                  ))}
+                </div>
+                <ConsoleRowMenu label={t("groupChat.menu")} className="gc-chat-menu">
+                  <ConsoleRowMenuItem
+                    label={t("groupChat.membersTitle")}
+                    onSelect={() => {
+                      setShowAddMember(false);
+                      setShowMembers(true);
+                    }}
                   />
-                ))}
+                  <ConsoleRowMenuItem
+                    label={t("groupChat.addMember")}
+                    onSelect={() => {
+                      setShowMembers(false);
+                      setShowAddMember(true);
+                    }}
+                  />
+                  {onOpenAgents && (
+                    <ConsoleRowMenuItem label={t("groupChat.configAgents")} onSelect={onOpenAgents} />
+                  )}
+                </ConsoleRowMenu>
               </div>
             </header>
+
+            {showMembers && (
+              <section className="gc-members-panel" aria-label={t("groupChat.membersTitle")}>
+                <div className="gc-members-panel-head">
+                  <div>
+                    <div className="gc-members-panel-title">{t("groupChat.membersTitle")}</div>
+                    <div className="gc-muted">{t("groupChat.membersHint")}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="gc-members-close"
+                    onClick={() => setShowMembers(false)}
+                    aria-label={t("groupChat.membersClose")}
+                  >
+                    ×
+                  </button>
+                </div>
+                <div className="gc-members-list">
+                  {detail.members.filter((member) => member.role !== "user").map((member) => (
+                    <button
+                      key={member.id}
+                      type="button"
+                      className="gc-member-row"
+                      disabled={member.id.startsWith("ext:")}
+                      onClick={() => onOpenSession(member.id)}
+                      title={member.id.startsWith("ext:") ? displayName(member, t) : t("groupChat.memberOpen")}
+                    >
+                      <AgentAvatar speaker={member} size={28} />
+                      <span className="gc-member-copy">
+                        <span className="gc-member-name">{displayName(member, t)}</span>
+                        <span className="gc-member-role">
+                          {member.profile ? `${roleLabel(member.role, t)} · ${member.profile}` : roleLabel(member.role, t)}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="gc-add-member-btn"
+                  onClick={() => {
+                    setShowMembers(false);
+                    setShowAddMember(true);
+                  }}
+                >
+                  + {t("groupChat.addMember")}
+                </button>
+              </section>
+            )}
+
+            {showAddMember && (
+              <form className="gc-add-member" onSubmit={(event) => void addMember(event)}>
+                <div className="gc-add-member-head">
+                  <div className="gc-add-member-head-copy">
+                    <span className="gc-add-member-title">{t("groupChat.addMemberTitle")}</span>
+                    <span className="gc-muted">{t("groupChat.addMemberHint")}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="gc-members-close"
+                    onClick={() => {
+                      setShowAddMember(false);
+                      setMemberTask("");
+                    }}
+                    aria-label={t("groupChat.addMemberClose")}
+                  >
+                    ×
+                  </button>
+                </div>
+                <div className="gc-add-member-row">
+                  <AppSelect
+                    className="gc-add-member-profile"
+                    value={memberProfile}
+                    onValueChange={setMemberProfile}
+                    aria-label={t("groupChat.addMemberProfile")}
+                    disabled={memberLoading || memberProfiles.length === 0}
+                    placeholder={memberLoading ? "…" : t("groupChat.addMemberEmpty")}
+                    options={memberProfiles}
+                  />
+                  <AppSelect
+                    className="gc-add-member-profile gc-add-member-model"
+                    value={memberModel}
+                    onValueChange={setMemberModel}
+                    aria-label={t("groupChat.addMemberModel")}
+                    disabled={memberModelsLoading || memberModels.length === 0 || memberProfile.startsWith("ext:")}
+                    placeholder={t("groupChat.addMemberDefaultModel")}
+                    options={memberModels}
+                  />
+                  <textarea
+                    className="gc-plan-tasktext gc-add-member-task"
+                    value={memberTask}
+                    onChange={(event) => setMemberTask(event.target.value)}
+                    placeholder={t("groupChat.addMemberTaskPlaceholder")}
+                    rows={2}
+                  />
+                  <button
+                    type="submit"
+                    className="gc-primary"
+                    disabled={addingMember || memberLoading || !memberProfile || !memberTask.trim()}
+                  >
+                    {addingMember ? "…" : t("groupChat.addMemberSubmit")}
+                  </button>
+                  <button
+                    type="button"
+                    className="gc-plan-cancel"
+                    onClick={() => {
+                      setShowAddMember(false);
+                      setMemberTask("");
+                    }}
+                  >
+                    {t("groupChat.addMemberCancel")}
+                  </button>
+                </div>
+              </form>
+            )}
 
             <div className="gc-timeline" role="log" aria-live="polite">
               <div className="gc-day-divider"><span>{t("groupChat.today")}</span></div>
