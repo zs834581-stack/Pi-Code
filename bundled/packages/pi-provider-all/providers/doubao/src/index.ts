@@ -32,7 +32,7 @@ import {
 } from "./browser.js";
 import { createDoubaoStream } from "./stream.js";
 import { markLinked, unlinkFromPi, clearLinkMarker } from "../../../shared/pi-auth.js";
-import { credDir } from "./cookie.js";
+import { credDir, quotaStatus } from "./cookie.js";
 
 const PROVIDER_ID = "doubao";
 const PROVIDER_NAME = "豆包";
@@ -154,8 +154,13 @@ export default async function doubaoExtension(
         return;
       }
       const ok = credUsable(c);
+      const q = quotaStatus();
       ctx.ui.notify?.(
-        `豆包 sessionid=${c.sessionid.slice(0, 12)}... cookie=${Object.keys(c.cookies).length}项 · 登录态${ok ? "可用" : "已过期，需 /doubao.login"}`,
+        [
+          `豆包 sessionid=${c.sessionid.slice(0, 4)}... cookie=${Object.keys(c.cookies).length}项 · 登录态${ok ? "可用" : "已过期，需 /doubao.login"}`,
+          `配额: 小时 ${q.used}/${q.max} · 5分钟 ${q.shortUsed}/${q.shortMax}`,
+          `      小时窗口约 ${Math.ceil(q.resetInMs / 60000)} 分钟后重置`,
+        ].join("\n"),
         ok ? "info" : "warning"
       );
     },

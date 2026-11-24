@@ -33,6 +33,8 @@ import {
   riskPath,
   type DoubaoCredential,
   credDir,
+  consumeQuota,
+  refundQuota,
 } from "./cookie.js";
 import { isDisconnectedByPi } from "../../../shared/pi-auth.js";
 import {
@@ -121,9 +123,26 @@ function throttle(fn: () => Promise<void>): Promise<void> {
     const since = sinceLastRequestMs();
     const wait = Math.max(0, nextIntervalMs() - since);
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+
+    // 总量配额（小时 40 / 5分钟 4）——只有最小间隔不够，长时间使用仍会累积触发风控
+    const quota = consumeQuota();
+    if (!quota.ok) {
+      const msg =
+        quota.reason === "short-window"
+          ? `豆包短窗口限流：5 分钟内已发 ${quota.shortUsed}/${quota.shortMax} 次。\n约 ${Math.ceil(quota.resetInMs / 1000)} 秒后可再发。`
+          : `豆包本小时请求额度已用完（${quota.used}/${quota.max}）。\n约 ${Math.ceil(quota.resetInMs / 60000)} 分钟后重置。`;
+      throw new Error(msg);
+    }
+
     markRequest();
     lastReqAt = Date.now();
-    await fn();
+    try {
+      await fn();
+    } catch (e) {
+      // 请求失败：退还配额，避免一次失败就占满 5 分钟窗口
+      refundQuota();
+      throw e;
+    }
   });
   throttleChain = next.catch(() => {});
   return next;

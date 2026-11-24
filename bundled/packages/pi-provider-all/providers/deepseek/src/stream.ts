@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { createClient } from "./client.js";
 import { loadCredential, credUsable } from "./credential.js";
-import { markSuccess, recordFailure } from "./risk.js";
+import { markSuccess, recordFailure, refundQuota } from "./risk.js";
 import { guardRequest } from "./guard.js";
 import { isDisconnectedByPi } from "../../../shared/pi-auth.js";
 import { stateDir } from "./paths.js";
@@ -97,6 +97,7 @@ export function createDeepSeekStream(): (
     const stream = createAssistantMessageEventStream();
     void (async () => {
       let release: (() => void) | null = null;
+      let quotaConsumed = false;
       let started = false;
       let textSoFar = "";
       try {
@@ -141,6 +142,7 @@ export function createDeepSeekStream(): (
           return;
         }
         release = guard.release ?? null;
+        quotaConsumed = true; // guard 已消耗配额；失败时退还
 
         const msgs =
           (context as { messages?: Array<{ role: string; content: unknown[] }> })?.messages ?? [];
@@ -205,6 +207,8 @@ export function createDeepSeekStream(): (
         stream.end();
       } catch (err) {
         const aborted = options?.signal?.aborted === true;
+        // 请求失败：退还配额
+        if (quotaConsumed && !aborted) refundQuota();
         const raw = err instanceof Error ? err.message : String(err);
         if (!aborted) {
           const code = (err as any)?.code;

@@ -15,6 +15,7 @@ import { closeQwenBrowser, ensureQwenBrowser } from "./browser.js";
 import { profileDir, profileExists, stateDir } from "./profile.js";
 import { markLinked, unlinkFromPi, clearLinkMarker } from "../../../shared/pi-auth.js";
 import { loadSessionMap } from "./session.js";
+import { quotaStatus, cooldownRemainingMs } from "./risk.js";
 
 const PROVIDER_ID = "qwen";
 const PROVIDER_NAME = "千问";
@@ -105,6 +106,10 @@ export default async function qwenExtension(
       } catch (e) {
         lines.push(`浏览器: 未就绪（${(e as Error).message.slice(0, 120)}）`);
       }
+      const q = quotaStatus();
+      lines.push(`配额: 小时 ${q.used}/${q.max} · 5分钟 ${q.shortUsed}/${q.shortMax}`);
+      lines.push(`      小时窗口约 ${Math.ceil(q.resetInMs / 60000)} 分钟后重置`);
+      lines.push(`冷却: ${cooldownRemainingMs() > 0 ? Math.ceil(cooldownRemainingMs() / 60000) + " 分钟" : "无"}`);
       ctx.ui.notify(lines.join("\n"), "info");
     },
   });

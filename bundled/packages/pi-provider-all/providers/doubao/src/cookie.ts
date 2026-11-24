@@ -274,3 +274,132 @@ export function recoveryMultiplier(): number {
 export function isAccountBlocked(): boolean {
   return loadRiskState().accountBlocked === true;
 }
+
+// ===== 总量配额（对齐 DeepSeek：豆包只有最小间隔，缺总量上限）=====
+// 豆包风控比 DeepSeek 更严（账号级 710022004），取更保守的值。
+
+/** 每小时最多 40 次 */
+export const MAX_REQUESTS_PER_HOUR = 40;
+/** 任意 5 分钟内最多 4 次 */
+export const MAX_REQUESTS_PER_5MIN = 4;
+const SHORT_WINDOW_MS = 5 * 60 * 1000;
+
+interface QuotaState {
+  hourStart: number;
+  count: number;
+  /** 最近 5 分钟内的请求时间戳（滑动窗口） */
+  recent: number[];
+}
+
+export function quotaPath(): string {
+  return path.join(credDir(), "quota.json");
+}
+
+function loadQuota(): QuotaState {
+  try {
+    const q = JSON.parse(fs.readFileSync(quotaPath(), "utf8")) as Partial<QuotaState>;
+    const now = Date.now();
+    const hourStart = typeof q.hourStart === "number" ? q.hourStart : 0;
+    const count = typeof q.count === "number" ? q.count : 0;
+    const recent = Array.isArray(q.recent)
+      ? q.recent.filter((x): x is number => typeof x === "number" && now - x < SHORT_WINDOW_MS)
+      : [];
+    if (!hourStart || now - hourStart >= 60 * 60 * 1000) {
+      return { hourStart: now, count: 0, recent };
+    }
+    return { hourStart, count, recent };
+  } catch {
+    return { hourStart: Date.now(), count: 0, recent: [] };
+  }
+}
+
+function saveQuota(q: QuotaState): void {
+  try {
+    fs.mkdirSync(credDir(), { recursive: true });
+    fs.writeFileSync(quotaPath(), JSON.stringify(q, null, 2), "utf8");
+  } catch {
+    /* ignore */
+  }
+}
+
+export interface DoubaoQuotaResult {
+  ok: boolean;
+  reason?: "hour" | "short-window";
+  used: number;
+  max: number;
+  shortUsed: number;
+  shortMax: number;
+  /** 距离可再次请求的毫秒数 */
+  resetInMs: number;
+}
+
+/** 检查并消耗一次配额 */
+export function consumeQuota(): DoubaoQuotaResult {
+  const q = loadQuota();
+  const now = Date.now();
+
+  if (q.count >= MAX_REQUESTS_PER_HOUR) {
+    return {
+      ok: false,
+      reason: "hour",
+      used: q.count,
+      max: MAX_REQUESTS_PER_HOUR,
+      shortUsed: q.recent.length,
+      shortMax: MAX_REQUESTS_PER_5MIN,
+      resetInMs: Math.max(0, q.hourStart + 60 * 60 * 1000 - now),
+    };
+  }
+
+  if (q.recent.length >= MAX_REQUESTS_PER_5MIN) {
+    const oldest = Math.min(...q.recent);
+    return {
+      ok: false,
+      reason: "short-window",
+      used: q.count,
+      max: MAX_REQUESTS_PER_HOUR,
+      shortUsed: q.recent.length,
+      shortMax: MAX_REQUESTS_PER_5MIN,
+      resetInMs: Math.max(0, oldest + SHORT_WINDOW_MS - now),
+    };
+  }
+
+  const next: QuotaState = { hourStart: q.hourStart, count: q.count + 1, recent: [...q.recent, now] };
+  saveQuota(next);
+  return {
+    ok: true,
+    used: next.count,
+    max: MAX_REQUESTS_PER_HOUR,
+    shortUsed: next.recent.length,
+    shortMax: MAX_REQUESTS_PER_5MIN,
+    resetInMs: Math.max(0, next.hourStart + 60 * 60 * 1000 - now),
+  };
+}
+
+export function quotaStatus(): {
+  used: number;
+  max: number;
+  shortUsed: number;
+  shortMax: number;
+  resetInMs: number;
+} {
+  const q = loadQuota();
+  return {
+    used: q.count,
+    max: MAX_REQUESTS_PER_HOUR,
+    shortUsed: q.recent.length,
+    shortMax: MAX_REQUESTS_PER_5MIN,
+    resetInMs: Math.max(0, q.hourStart + 60 * 60 * 1000 - Date.now()),
+  };
+}
+
+/** 退还一次配额（请求在真正发出前失败时） */
+export function refundQuota(): void {
+  try {
+    const q = loadQuota();
+    const recent = [...q.recent];
+    if (recent.length > 0) recent.pop();
+    saveQuota({ hourStart: q.hourStart, count: Math.max(0, q.count - 1), recent });
+  } catch {
+    /* ignore */
+  }
+}

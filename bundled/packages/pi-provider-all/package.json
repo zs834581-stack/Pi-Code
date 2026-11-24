@@ -29,7 +29,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "node ./scripts/build.mjs"
+    "build": "node ./scripts/build.mjs",
+    "test": "tsx --test --test-concurrency=1 providers/*/tests/*.test.mjs"
   },
   "dependencies": {
     "playwright": "^1.65.1"

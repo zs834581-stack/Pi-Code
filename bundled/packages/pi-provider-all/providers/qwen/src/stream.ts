@@ -17,6 +17,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai/compat";
 import { ensureQwenBrowser } from "./browser.js";
+import { consumeQuota, cooldownRemainingMs, refundQuota } from "./risk.js";
 import { recordPiTurn, shouldStartNewSession } from "./session.js";
 import { isDisconnectedByPi } from "../../../shared/pi-auth.js";
 import { stateDir } from "./profile.js";
@@ -66,6 +67,7 @@ export function createQwenStream(): (
 ) => AssistantMessageEventStream {
   return (model, context, options) => {
     const stream = createAssistantMessageEventStream();
+    let quotaConsumed = false;
     void (async () => {
       try {
         // Pi 设置面板「断开连接」会删除 auth.json 条目；此处同步失效
@@ -94,6 +96,35 @@ export function createQwenStream(): (
             .map((c) => (c as { text: string }).text)
             .join("") || "";
         const text = lastUser || "你好";
+
+        // 冷却检查
+        const cool = cooldownRemainingMs();
+        if (cool > 0) {
+          stream.push({
+            type: "error", reason: "error",
+            error: placeholder(model, `千问冷却中，还需约 ${Math.ceil(cool / 60000)} 分钟（主动限流）。`, false),
+          });
+          stream.end();
+          return;
+        }
+
+        // 总量配额（小时 30 / 5分钟 3）——只有冷却不够，长时间使用仍会累积触发风控
+        const quota = consumeQuota();
+        if (!quota.ok) {
+          const msg =
+            quota.reason === "short-window"
+              ? `千问短窗口限流：5 分钟内已发 ${quota.shortUsed}/${quota.shortMax} 次。\n约 ${Math.ceil(quota.resetInMs / 1000)} 秒后可再发。`
+              : `千问本小时请求额度已用完（${quota.used}/${quota.max}）。\n约 ${Math.ceil(quota.resetInMs / 60000)} 分钟后重置。`;
+          stream.push({
+            type: "error", reason: "error",
+            error: placeholder(model, msg, false),
+          });
+          stream.end();
+          return;
+        }
+
+        // 标记配额已消耗；请求失败时要退还（避免白耗导致窗口占满）
+        quotaConsumed = true;
 
         // 会话同步：Pi 历史骤减 → 千问也新建会话；否则续聊同一千问会话
         const sessionDecision = shouldStartNewSession(msgs.length, text);
@@ -154,6 +185,8 @@ export function createQwenStream(): (
         stream.end();
       } catch (error) {
         const aborted = options?.signal?.aborted === true;
+        // 请求失败：退还配额，避免一次失败就占满 5 分钟窗口
+        if (quotaConsumed && !aborted) refundQuota();
         const raw = error instanceof Error ? error.message : String(error);
         // browser.ask 已给出分诊建议（签名/额度/验证/网络），直接透传；
         // 只有 profile/登录相关才替换为引导文案。
