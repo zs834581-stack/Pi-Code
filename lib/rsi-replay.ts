@@ -227,13 +227,16 @@ export function createInProcessReplayRunner(options: InProcessReplayOptions = {}
         let timedOut = false;
         let failure: string | undefined;
         const settled = new Promise<void>((resolve) => {
+          // Keep both timers referenced: an in-process run whose prompt never
+          // settles must still reach the timeout branch. Unref'd timers let the
+          // event loop drain first, so the run was cancelled by the parent
+          // ("Promise resolution is still pending") instead of reporting a
+          // killed child. Both timers are cleared in `finally`.
           timer = setTimeout(() => {
             timedOut = true;
             void Promise.resolve(active.abort()).catch(() => {});
             graceTimer = setTimeout(resolve, abortGraceMs);
-            graceTimer.unref();
           }, Math.max(1, request.timeoutMs));
-          timer.unref();
           active.prompt(request.prompt, { expandPromptTemplates: false }).then(
             () => resolve(),
             (error: unknown) => {

@@ -35,6 +35,11 @@ interface Draft {
   mergeThreshold: string;
   piBin: string;
   runs: string;
+  gateMinCases: string;
+  gateMinGain: string;
+  gateMaxRegressions: string;
+  gateMinRuns: string;
+  gateMinWinFraction: string;
   autoRetryPending: boolean;
   retryPendingMax: string;
   guardrailEnabled: boolean;
@@ -82,6 +87,12 @@ function draftFromConfig(config: RsiConfigResponse): Draft {
     mergeThreshold: String(config.config.mergeThreshold),
     piBin: config.improve.piBin,
     runs: String(config.improve.runs),
+    gateMinCases: String(config.improve.gate.minCases),
+    // Percent in the UI, fraction on disk: "5" → 0.05.
+    gateMinGain: String(Math.round(config.improve.gate.minAbsoluteGain * 1000) / 10),
+    gateMaxRegressions: String(config.improve.gate.maxRegressions),
+    gateMinRuns: String(config.improve.gate.minRuns),
+    gateMinWinFraction: String(Math.round(config.improve.gate.minWinFraction * 1000) / 10),
     autoRetryPending: config.maintenance.autoRetryPending,
     retryPendingMax: String(config.maintenance.retryPendingMax),
     guardrailEnabled: guardrail.enabled !== false,
@@ -152,6 +163,14 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
   const [checkExitCode, setCheckExitCode] = useState("");
   const [checkAnswer, setCheckAnswer] = useState("");
   const [autoRubric, setAutoRubric] = useState(false);
+
+  /** String-only draft fields (the numeric gate inputs). */
+  const updateDraft = (
+    key: "gateMinCases" | "gateMinGain" | "gateMaxRegressions" | "gateMinRuns" | "gateMinWinFraction",
+    value: string,
+  ) => {
+    setDraft((current) => (current === null ? current : { ...current, [key]: value }));
+  };
 
   const load = useCallback(async () => {
     setBusy("refresh");
@@ -379,6 +398,15 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
           ...config.improve,
           piBin: draft.piBin.trim(),
           runs: numberValue(draft.runs, config.improve.runs),
+          // The unattended run auto-calibrates minCases to the eval pool; these
+          // values are the ceiling it calibrates from and the lines it keeps.
+          gate: {
+            minCases: numberValue(draft.gateMinCases, config.improve.gate.minCases),
+            minAbsoluteGain: numberValue(draft.gateMinGain, config.improve.gate.minAbsoluteGain * 100) / 100,
+            maxRegressions: numberValue(draft.gateMaxRegressions, config.improve.gate.maxRegressions),
+            minRuns: numberValue(draft.gateMinRuns, config.improve.gate.minRuns),
+            minWinFraction: numberValue(draft.gateMinWinFraction, config.improve.gate.minWinFraction * 100) / 100,
+          },
         },
         maintenance: {
           ...config.maintenance,
@@ -664,6 +692,54 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
                 ]}
               />
             </ConfigField>
+          </div>
+          <div className="settings-rsi-gate">
+            <h4 className="settings-rsi-subheading">{t("rsi.gateTitle")}</h4>
+            <p className="settings-rsi-hint">{t("rsi.gateHint")}</p>
+            {draft !== null && (
+              <div className="settings-rsi-form">
+                <ConfigField label={t("rsi.gateMinCases")}>
+                  <input
+                    className="settings-rsi-input"
+                    inputMode="numeric"
+                    value={draft.gateMinCases}
+                    onChange={(event) => updateDraft("gateMinCases", event.target.value)}
+                  />
+                </ConfigField>
+                <ConfigField label={t("rsi.gateMinGain")}>
+                  <input
+                    className="settings-rsi-input"
+                    inputMode="decimal"
+                    value={draft.gateMinGain}
+                    onChange={(event) => updateDraft("gateMinGain", event.target.value)}
+                  />
+                </ConfigField>
+                <ConfigField label={t("rsi.gateMaxRegressions")}>
+                  <input
+                    className="settings-rsi-input"
+                    inputMode="numeric"
+                    value={draft.gateMaxRegressions}
+                    onChange={(event) => updateDraft("gateMaxRegressions", event.target.value)}
+                  />
+                </ConfigField>
+                <ConfigField label={t("rsi.gateMinRuns")}>
+                  <input
+                    className="settings-rsi-input"
+                    inputMode="numeric"
+                    value={draft.gateMinRuns}
+                    onChange={(event) => updateDraft("gateMinRuns", event.target.value)}
+                  />
+                </ConfigField>
+                <ConfigField label={t("rsi.gateMinWinFraction")}>
+                  <input
+                    className="settings-rsi-input"
+                    inputMode="decimal"
+                    value={draft.gateMinWinFraction}
+                    onChange={(event) => updateDraft("gateMinWinFraction", event.target.value)}
+                  />
+                </ConfigField>
+              </div>
+            )}
           </div>
           <div className="settings-rsi-inline-switch">
             <LabeledSwitch checked={improveDryRun} onChange={setImproveDryRun} label={t("rsi.improveDryRun")} />

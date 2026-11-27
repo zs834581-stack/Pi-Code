@@ -13,7 +13,7 @@ import {
 	type RsiAutoLearnConfig,
 	type RsiAutoLearnRule,
 	sanitizeAutoLearn,
-	mergedAutoLearnRules,
+	mergeAutoLearnRules,
 } from "./rsi-autolearn.ts";
 import {
 	resolveGuardrailConfig,
@@ -359,7 +359,10 @@ export function effectiveRsiSettings(
 		config: { ...loadConfig(env), ...(file.config ?? {}) },
 		improve: mergeImproveConfig(loadImproveConfig(env), file.improve ?? {}),
 		maintenance: { ...DEFAULT_RSI_MAINTENANCE, ...(file.maintenance ?? {}) },
-		autoLearn: file.autoLearn ?? { rules: mergedAutoLearnRules({ rules: [] }) },
+		// Presets are product defaults: a stored block only overrides the ids it
+		// actually contains, so a rule added in a later version still runs without
+		// the user re-saving the panel.
+		autoLearn: mergeAutoLearnRules(file.autoLearn ?? { rules: [] }),
 		guardrail: file.guardrail ?? {},
 		harness: file.harness ?? {},
 	};

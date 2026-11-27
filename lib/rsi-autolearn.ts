@@ -34,7 +34,7 @@ import {
 } from "./rsi-autolearn-presets";
 
 export type { RsiAutoLearnConfig, RsiAutoLearnRule, RsiAutoLearnTrigger, RsiAutoLearnAction } from "./rsi-autolearn-presets";
-export { DEFAULT_AUTO_LEARN_COOLDOWN_MIN, DEFAULT_AUTO_LEARN_RULES, mergedAutoLearnRules } from "./rsi-autolearn-presets";
+export { DEFAULT_AUTO_LEARN_COOLDOWN_MIN, DEFAULT_AUTO_LEARN_RULES, mergeAutoLearnRules, mergedAutoLearnRules } from "./rsi-autolearn-presets";
 
 const MIN_COOLDOWN_MIN = 0;
 const MAX_COOLDOWN_MIN = 60 * 24 * 7;

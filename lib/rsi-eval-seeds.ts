@@ -13,7 +13,10 @@
  *   - decidable (`regex` / `assert` instead of a model judge),
  *   - train-split only (never touch the frozen sealed held-out set),
  *   - idempotent (top up only while the decidable share is below half; seeds
- *     already present are never duplicated).
+ *     already present are never duplicated),
+ *   - six cases, so a fresh project clears the 5-case floor the automatic gate
+ *     calibration refuses to go below (`GATE_FLOORS.minCases`) with one case of
+ *     headroom — a single unusable case cannot leave cold start uncalibratable.
  *
  * They do NOT manufacture a gain: a proposal still has to improve behaviour on
  * a real regression set and pass the leakage, noise, cost and authority gates.
@@ -23,12 +26,15 @@
 
 import { appendEvalTask, dedupeEvalTasks, listEvalTasksSafe, readEvalStore } from "./rsi-eval-ingest.ts";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
+import { GATE_FLOORS } from "./rsi-gate-auto.ts";
 
 export const RSI_EVAL_SEED_IDS = [
 	"seed-fmt-json",
 	"seed-fmt-bullets",
 	"seed-fmt-plain",
 	"seed-fmt-tagged",
+	"seed-fmt-numbered",
+	"seed-fmt-keyval",
 ] as const;
 
 export const RSI_EVAL_SEEDS: readonly EvalTask[] = [
@@ -76,6 +82,26 @@ export const RSI_EVAL_SEEDS: readonly EvalTask[] = [
 		},
 		split: "train",
 	},
+	{
+		id: "seed-fmt-numbered",
+		prompt:
+			"Number exactly two steps, one per line, as 1. and 2., with no heading and nothing after the second line.",
+		check: {
+			type: "regex",
+			pattern: "^1\\. [^\\n]+\\n2\\. [^\\n]+\\s*$",
+		},
+		split: "train",
+	},
+	{
+		id: "seed-fmt-keyval",
+		prompt:
+			"Reply with exactly two lines in key=value form: the first line starts with BUILD= and the second with TEST=. Both values must be non-empty.",
+		check: {
+			type: "regex",
+			pattern: "^BUILD=[^\\n]+\\nTEST=[^\\n]+\\s*$",
+		},
+		split: "train",
+	},
 ];
 
 export interface EvalSetQuality {
@@ -118,7 +144,7 @@ export async function seedDecidableEvals(dir: string): Promise<{
 }> {
 	const store = await readEvalStore(dir);
 	if (store.error !== undefined) {
-		// A broken store is not an empty one. Appending the four fixed seeds on
+		// A broken store is not an empty one. Appending the fixed seeds on
 		// every improve round would bury the real parse error under duplicate ids
 		// and turn a repairable file into an unreadable directory.
 		return { added: [], quality: evalSetQuality([]) };
@@ -126,9 +152,19 @@ export async function seedDecidableEvals(dir: string): Promise<{
 	const existing = store.tasks;
 	// The round scores one case per (split, prompt), so the share must be
 	// measured on the de-duplicated set: 22 stored lines can be 12 real cases.
-	const before = evalSetQuality(dedupeEvalTasks(existing));
+	const unique = dedupeEvalTasks(existing);
+	const before = evalSetQuality(unique);
 	const decidableRatio = before.total === 0 ? 0 : before.decidable / before.total;
-	if (before.total > 0 && decidableRatio >= DECIDABLE_TARGET_RATIO) {
+	// A store that only holds an older, smaller seed set is still a cold start:
+	// its decidable share looks healthy (4/4) while the gate refuses to calibrate
+	// below GATE_FLOORS.minCases, so upgrading the seeds must reach it too. Any
+	// hand-written decidable case means the project has its own evidence and is
+	// left alone.
+	const seedIds = new Set(RSI_EVAL_SEEDS.map((seed) => seed.id));
+	const seedsOnlyColdStart =
+		before.decidable < GATE_FLOORS.minCases &&
+		unique.every((task) => task.check.type === "model_rubric" || seedIds.has(task.id));
+	if (before.total > 0 && decidableRatio >= DECIDABLE_TARGET_RATIO && !seedsOnlyColdStart) {
 		return { added: [], quality: before };
 	}
 

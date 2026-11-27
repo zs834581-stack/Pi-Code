@@ -1,6 +1,6 @@
 import { completeRsiText } from "./rsi-completion";
 import { effectiveRsiSettings } from "./rsi-config";
-import { readSealedIntegrity } from "./rsi-eval-ingest";
+import { dedupeEvalTasks, listEvalTasksSafe, readSealedIntegrity } from "./rsi-eval-ingest";
 import { seedDecidableEvals } from "./rsi-eval-seeds";
 import { readParentBaseline, recordLineage } from "./rsi-genealogy";
 import { tryClaimImprovementCwd } from "./rsi-jobs";
@@ -8,12 +8,14 @@ import { createGuardrail, resolveGuardrailConfig } from "./rsi-guardrail";
 import { recordHarnessPreflightFailure, runHarnessImprovement, type HarnessImproveReport } from "./rsi-harness-improve";
 import { resolveHarnessSettings, type HarnessSettings } from "./rsi-harness-surface";
 import { autoGenerateProjectSkill, listProjectSkills } from "./rsi-skill-gen.ts";
+import { appendGateCalibration, calibrateGate, type GateCalibration } from "./rsi-gate-auto.ts";
 import { openRsiCompletion } from "./rsi-runtime";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay";
 import { configuredReplayBin } from "./rsi-replay-bin";
 import { createJudge } from "./pi-rsi/improve/judge";
 import { runImprovement } from "./pi-rsi/improve/run";
 import type { ImprovementReport } from "./pi-rsi/improve/types";
+import type { ImproveConfig } from "./pi-rsi/improve/config.ts";
 import {
 	clampRecursiveDepth,
 	runRecursiveSteps,
@@ -117,6 +119,32 @@ async function ensureSeedSkill(cwd: string, dir: string, harness: HarnessSetting
 	await autoGenerateProjectSkill({ cwd, dir });
 }
 
+/**
+ * Fit the sample-size bar to the feedback pool so an unattended run is not
+ * blocked forever by a store that cannot grow fast enough. Quality lines
+ * (`minAbsoluteGain`, `maxRegressions`, `minRuns`) are never relaxed — see
+ * `rsi-gate-auto.ts`. Best-effort: a read failure leaves the configured policy.
+ */
+async function calibrateGateForStore(dir: string, improve: ImproveConfig): Promise<GateCalibration> {
+	try {
+		const tasks = dedupeEvalTasks(await listEvalTasksSafe(dir));
+		const sealed = tasks.filter((task) => task.split === "sealed").length;
+		const feedback = tasks.length - sealed;
+		// Mirror the harness selection: sealed cases are served first out of a
+		// budget of `max(maxTasks, sealed)`, so only what is left can be scored
+		// against the gate. Never calibrate to more cases than the round measures.
+		const budget = Math.max(1, improve.maxTasks);
+		const gateTasks = Math.max(0, Math.min(feedback, Math.max(budget, sealed) - sealed));
+		const calibration = calibrateGate({ policy: improve.gate, gateTasks });
+		if (calibration.adjusted) {
+			void appendGateCalibration(dir, { ...calibration, at: new Date().toISOString() });
+		}
+		return calibration;
+	} catch {
+		return { policy: improve.gate, adjusted: false, gateTasks: 0 };
+	}
+}
+
 async function runImproveForProjectInner(options: ImproveRunOptions): Promise<ImproveRunResult> {
 	// R13 — frozen evaluator: refuse to run the self-improvement loop against a
 	// sealed set that was tampered with, is missing locked cases, has unfrozen
@@ -157,6 +185,19 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	}
 
 	const settings = effectiveRsiSettings(options.dir);
+	// Automatic gate calibration: the sample-size requirement follows the eval
+	// pool that actually exists. A small project no longer needs a human to edit
+	// thresholds before anything can be promoted; a too-small pool (< 5) still
+	// keeps the configured bar and waits for the automatic solidify rule.
+	const gate = await calibrateGateForStore(options.dir, settings.improve);
+	const improve = gate.adjusted ? { ...settings.improve, gate: gate.policy } : settings.improve;
+	const gateNote = options.proposalOnly === true
+		? ""
+		: gate.adjusted
+			? `; gate auto-calibrated: minCases ${settings.improve.gate.minCases}→${gate.policy.minCases} for ${gate.gateTasks} eval case(s)`
+			: gate.reason === undefined
+				? ""
+				: `; ${gate.reason}`;
 	// A configured bare `pi` that is not on PATH would otherwise select the CLI
 	// runner and make every replay fail with spawnError. Resolve it once for both
 	// pipelines so the replay and the status report never disagree.
@@ -188,7 +229,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 				cwd: options.cwd,
 				rsiDir: options.dir,
 				config: {
-					...settings.improve,
+					...improve,
 					...(options.runs === undefined ? {} : { runs: options.runs }),
 				},
 				harness: settings.harness,
@@ -218,7 +259,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		return {
 			ok: last?.promoted === true,
 			status: last?.status ?? "rejected",
-			message: `recursive harness run: ${reports.filter((report) => report.promoted).length}/${reports.length} step(s) promoted (anonymous best: ${anonymousIndex + 1})`,
+			message: `recursive harness run: ${reports.filter((report) => report.promoted).length}/${reports.length} step(s) promoted (anonymous best: ${anonymousIndex + 1})${gateNote}`,
 			improvementId: last?.improvementId,
 			...(last?.report === undefined ? {} : { harnessReport: last.report }),
 		};
@@ -265,7 +306,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	const outcome = await runImprovement({
 		cwd: options.cwd,
 		rsiDir: options.dir,
-		config: settings.improve,
+		config: improve,
 		deps: {
 			runner,
 			judge,
@@ -303,7 +344,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	return {
 		ok: outcome.ok,
 		status: outcome.status,
-		message: outcome.message,
+		message: `${outcome.message}${gateNote}`,
 		...(outcome.improvementId === undefined ? {} : { improvementId: outcome.improvementId }),
 		...(outcome.report === undefined ? {} : { report: outcome.report }),
 	};

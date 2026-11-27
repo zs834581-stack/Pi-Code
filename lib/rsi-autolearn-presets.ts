@@ -69,3 +69,23 @@ export function mergedAutoLearnRules(config: RsiAutoLearnConfig): RsiAutoLearnRu
 	const byId = new Map(config.rules.map((rule) => [rule.id, rule]));
 	return DEFAULT_AUTO_LEARN_RULES.map((preset) => byId.get(preset.id) ?? { ...preset });
 }
+
+/**
+ * Effective rules for the runtime, not just the panel.
+ *
+ * A stored `autoLearn` block written before a preset existed used to shadow it
+ * entirely: the panel showed `skill-on-session` enabled while nothing ever ran
+ * it. Presets are the product defaults, so they apply unless the stored config
+ * overrides that id; rules with custom ids are appended untouched.
+ */
+export function mergeAutoLearnRules(config: RsiAutoLearnConfig): RsiAutoLearnConfig {
+	const byId = new Map(config.rules.map((rule) => [rule.id, rule]));
+	const presetIds = new Set(DEFAULT_AUTO_LEARN_RULES.map((preset) => preset.id));
+	return {
+		...config,
+		rules: [
+			...DEFAULT_AUTO_LEARN_RULES.map((preset) => byId.get(preset.id) ?? { ...preset }),
+			...config.rules.filter((rule) => !presetIds.has(rule.id)),
+		],
+	};
+}

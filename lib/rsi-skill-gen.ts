@@ -1,5 +1,6 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { defaultRsiDir, experienceFilePath, loadExperiences } from "./pi-rsi/store.ts";
 import {
 	hasManagedBlock,
@@ -149,13 +150,32 @@ function rank(a: Experience, b: Experience): number {
 	return b.updatedAt.localeCompare(a.updatedAt);
 }
 
+/**
+ * Resolve the RSI store the same way the rest of the app does.
+ *
+ * `defaultRsiDir()` only understands `PI_RSI_DIR`, while the UI and the improve
+ * pipeline resolve through `getAgentDir()` (which honours
+ * `PI_CODING_AGENT_DIR`). Callers that omit `dir` used to read a different
+ * store than the panel showed; keep one order: explicit → PI_RSI_DIR → agent dir.
+ */
+export function resolveExperienceDir(explicit?: string): string {
+	const trimmed = explicit?.trim();
+	if (trimmed !== undefined && trimmed.length > 0) return trimmed;
+	if (process.env.PI_RSI_DIR?.trim()) return defaultRsiDir();
+	try {
+		return join(getAgentDir(), "rsi");
+	} catch {
+		return defaultRsiDir();
+	}
+}
+
 export async function selectExperiences(options: {
 	tag?: string;
 	kind?: ExperienceKind;
 	limit?: number;
 	dir?: string;
 }): Promise<Experience[]> {
-	const all = await loadExperiences(experienceFilePath(options.dir ?? defaultRsiDir()));
+	const all = await loadExperiences(experienceFilePath(resolveExperienceDir(options.dir)));
 	const limit = options.limit !== undefined && options.limit > 0 ? options.limit : 20;
 	return all
 		.filter((exp) => (options.tag ? exp.tags.includes(options.tag) : true))

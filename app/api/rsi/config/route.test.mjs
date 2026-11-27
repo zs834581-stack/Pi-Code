@@ -72,12 +72,20 @@ test("PUT persists autoLearn rules that GET then reports", async () => {
   }));
   assert.equal(response.status, 200);
   const body = await response.json();
-  assert.equal(body.autoLearn.rules.length, 2);
+  // GET reports the *effective* rule set: presets are product defaults, and the
+  // stored rows override only the ids they contain. A preset added in a later
+  // version therefore still runs without the user re-saving the panel.
+  assert.equal(body.autoLearn.rules.length, 5);
+  const ids = body.autoLearn.rules.map((r) => r.id);
+  for (const id of ["extract-on-task", "consolidate-on-task", "skill-on-session", "improve-on-session", "solidify-on-session"]) {
+    assert.ok(ids.includes(id), `effective rules include ${id}`);
+  }
   const imp = body.autoLearn.rules.find((r) => r.id === "improve-on-session");
   assert.equal(imp.enabled, true);
   assert.equal(imp.requireEvals, true);
   assert.equal(body.autoLearn.defaultCooldownMin, 15);
 
+  // The file itself still holds only what was sent: effective != persisted.
   const written = JSON.parse(await readFile(rsiConfigPath(dir), "utf8"));
   assert.deepEqual(written.autoLearn, {
     rules: [
@@ -88,7 +96,17 @@ test("PUT persists autoLearn rules that GET then reports", async () => {
   });
 
   const reread = await (await GET()).json();
-  assert.equal(reread.autoLearn.rules.length, 2);
+  assert.equal(reread.autoLearn.rules.length, 5);
+  assert.equal(
+    reread.autoLearn.rules.find((r) => r.id === "solidify-on-session").enabled,
+    false,
+    "the stored override disables a preset",
+  );
+  assert.equal(
+    reread.autoLearn.rules.find((r) => r.id === "skill-on-session").enabled,
+    true,
+    "a preset the file predates still runs",
+  );
 });
 
 test("GET reports effective harness settings and PUT persists the harness section", async () => {
