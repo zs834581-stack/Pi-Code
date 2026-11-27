@@ -24,6 +24,7 @@ import { runImproveForProject } from "./rsi-improve-service";
 import type { ScheduledTask } from "./scheduled-tasks/types";
 import type { ConcreteToolPreset } from "./tool-presets";
 import { solidifySessionIntoEval, type EvalTask } from "./rsi-eval-ingest";
+import { autoGenerateProjectSkill } from "./rsi-skill-gen.ts";
 import {
 	type RsiAutoLearnConfig,
 	type RsiAutoLearnRule,
@@ -42,7 +43,13 @@ const MAX_PER_DAY = 1000;
 const STATE_FILE = "auto-learn-state.json";
 
 const TRIGGERS: readonly RsiAutoLearnTrigger[] = ["task_complete", "session_end"];
-const ACTIONS: readonly RsiAutoLearnAction[] = ["extract", "consolidate", "improve", "eval_solidify"];
+const ACTIONS: readonly RsiAutoLearnAction[] = [
+	"extract",
+	"consolidate",
+	"generate_skill",
+	"improve",
+	"eval_solidify",
+];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -142,6 +149,12 @@ export interface RuleContext {
 	/** Whether the eval set is non-empty (gates improve). */
 	hasEvals: boolean;
 	now: Date;
+	/**
+	 * Configured `skillCwd` (rsi-config.json). When present, skill generation
+	 * writes there instead of the session cwd, so the skills stay in one project
+	 * across sessions.
+	 */
+	skillCwd?: string;
 }
 
 /** Pure guardrail decision — exported so the UI and tests can preview behaviour. */
@@ -172,11 +185,14 @@ export type AutoLearnActionResult =
 
 /** Build the synthetic scheduled task for extract/consolidate/improve. */
 export function buildAutoLearnTask(rule: RsiAutoLearnRule, ctx: RuleContext, nowIso: string): ScheduledTask {
+	const intent = rule.action === "eval_solidify" || rule.action === "generate_skill"
+		? "extract"
+		: (rule.action as "extract" | "consolidate" | "improve");
 	return {
 		id: `auto-learn:${rule.id}`,
 		name: `RSI auto-learn: ${rule.action} (${rule.on})`,
 		prompt: `RSI: ${rule.action}`,
-		rsiIntent: rule.action === "eval_solidify" ? "extract" : (rule.action as "extract" | "consolidate" | "improve"),
+		rsiIntent: intent,
 		...(rule.action === "improve" && rule.rsiSkill ? { rsiSkill: rule.rsiSkill } : {}),
 		cwd: ctx.cwd,
 		schedule: { kind: "manual" },
@@ -193,6 +209,8 @@ export interface AutoLearnDeps {
 	runRsiTask: typeof runRsiTask;
 	runImprove: typeof runImproveForProject;
 	solidify: typeof solidifySessionIntoEval;
+	/** Experience → SKILL.md; the only step that actually creates a skill. */
+	generateSkill: typeof autoGenerateProjectSkill;
 	loadState: (dir: string) => AutoLearnState;
 	saveState: (dir: string, state: AutoLearnState) => void;
 }
@@ -201,6 +219,7 @@ const defaultDeps: AutoLearnDeps = {
 	runRsiTask,
 	runImprove: runImproveForProject,
 	solidify: solidifySessionIntoEval,
+	generateSkill: autoGenerateProjectSkill,
 	loadState: loadAutoLearnState,
 	saveState: saveAutoLearnState,
 };
@@ -297,6 +316,21 @@ export async function executeAutoLearnAction(
 			...(rule.rsiSkill ? { skill: rule.rsiSkill } : {}),
 			proposalOnly: rule.proposalOnly === true,
 		});
+	}
+	if (rule.action === "generate_skill") {
+		// Distil the project's proven experiences into `.pi/skills/<name>/SKILL.md`.
+		// A project with no usable experiences is a skip, not a failed round: the
+		// next session retries once the store has grown.
+		const generated = await deps.generateSkill({ cwd: ctx.skillCwd?.trim() || ctx.cwd, dir: ctx.dir });
+		return generated.ok
+			? {
+					ok: true,
+					status: "generated",
+					summary: `skill ${generated.name} (${generated.experiences} experience${generated.experiences === 1 ? "" : "s"})`,
+					skill: generated.name,
+					path: generated.path,
+				}
+			: { ok: true, status: "skipped", summary: `no skill generated: ${generated.message}` };
 	}
 	return deps.runRsiTask(buildAutoLearnTask(rule, ctx, ctx.now.toISOString()), ctx.dir);
 }

@@ -8,7 +8,12 @@
  */
 
 export type RsiAutoLearnTrigger = "task_complete" | "session_end";
-export type RsiAutoLearnAction = "extract" | "consolidate" | "improve" | "eval_solidify";
+export type RsiAutoLearnAction =
+	| "extract"
+	| "consolidate"
+	| "generate_skill"
+	| "improve"
+	| "eval_solidify";
 
 export interface RsiAutoLearnRule {
 	id: string;
@@ -36,13 +41,18 @@ export interface RsiAutoLearnConfig {
 export const DEFAULT_AUTO_LEARN_COOLDOWN_MIN = 30;
 
 /**
- * The panel always shows these four presets; stored rules overlay them by id.
+ * The panel always shows these presets; stored rules overlay them by id.
  * Keeping the template here (and in the engine) lets the UI seed toggles without
  * importing server code.
+ *
+ * `skill-on-session` is the missing link between the experience store and the
+ * improve pipeline: without a `SKILL.md` on disk the pipeline has no target and
+ * silently falls back to rewriting `recall-prompt` forever.
  */
 export const DEFAULT_AUTO_LEARN_RULES: readonly RsiAutoLearnRule[] = [
 	{ id: "extract-on-task", enabled: true, on: "task_complete", action: "extract", cooldownMin: 15 },
 	{ id: "consolidate-on-task", enabled: true, on: "task_complete", action: "consolidate", cooldownMin: 60 },
+	{ id: "skill-on-session", enabled: true, on: "session_end", action: "generate_skill", cooldownMin: 60 },
 	{
 		id: "improve-on-session",
 		enabled: true,

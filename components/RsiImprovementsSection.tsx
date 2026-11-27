@@ -86,6 +86,7 @@ const STATUS_LABEL: Record<string, string> = {
 	applied: "rsi.impStatusApplied",
 	"applied-unrecorded": "rsi.impStatusAppliedUnrecorded",
 	rejected: "rsi.impStatusRejected",
+	error: "rsi.impStatusError",
 	"dry-run": "rsi.impStatusDryRun",
 	"proposal-only": "rsi.impStatusProposalOnly",
 };

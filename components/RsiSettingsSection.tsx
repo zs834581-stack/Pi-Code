@@ -125,7 +125,7 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState<RsiExperienceKind | "all">("all");
-  const [improveDryRun, setImproveDryRun] = useState(true);
+  const [improveDryRun, setImproveDryRun] = useState(false);
   const [improveProposalOnly, setImproveProposalOnly] = useState(false);
   const [improveSkill, setImproveSkill] = useState("");
   const [improveRuns, setImproveRuns] = useState("");

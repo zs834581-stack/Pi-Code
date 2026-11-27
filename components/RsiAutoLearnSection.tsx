@@ -14,6 +14,7 @@ import {
 const RULE_LABEL_KEY: Record<string, string> = {
 	"extract-on-task": "rsi.autoLearnExtract",
 	"consolidate-on-task": "rsi.autoLearnConsolidate",
+	"skill-on-session": "rsi.autoLearnGenerateSkill",
 	"improve-on-session": "rsi.autoLearnImprove",
 	"solidify-on-session": "rsi.autoLearnSolidify",
 };

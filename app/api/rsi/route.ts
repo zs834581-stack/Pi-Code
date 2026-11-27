@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import type { ImprovementReport } from "@/lib/pi-rsi/improve/types";
 import { isCwdAllowed } from "@/lib/file-access";
 import { rsiArchive, rsiDelete, rsiList, rsiRunConsolidate, rsiStatus, rsiUpdate, type RsiListFilter } from "@/lib/rsi-api";
-import { effectiveRsiSettings, rsiConfigPath } from "@/lib/rsi-config";
+import { effectiveRsiSettings, effectiveSkillCwd, readRsiFileConfig, rsiConfigPath } from "@/lib/rsi-config";
 import { readRsiJob, startRsiJob } from "@/lib/rsi-jobs";
 import { resolvePiRsiDataDir } from "@/lib/rsi-extension";
 import { openRsiCompletion } from "@/lib/rsi-runtime";
@@ -250,8 +250,8 @@ export async function POST(req: Request) {
       }
       case "improve": {
         if (typeof body.cwd !== "string" || body.cwd.length === 0) return errorResponse("Missing cwd");
-        if (!(await isCwdAllowed(body.cwd))) return errorResponse("cwd is not an allowed project folder", 403);
-        const cwd = body.cwd;
+        const cwd = effectiveSkillCwd(body.cwd, readRsiFileConfig(dir));
+        if (!(await isCwdAllowed(cwd))) return errorResponse("cwd is not an allowed project folder", 403);
         const skill = typeof body.skill === "string" && body.skill.trim().length > 0 ? body.skill.trim() : undefined;
         const runImprove = async () => {
           const outcome = await runImproveForProject({
@@ -281,8 +281,8 @@ export async function POST(req: Request) {
       }
       case "rollback": {
         if (typeof body.cwd !== "string" || body.cwd.length === 0) return errorResponse("Missing cwd");
-        if (!(await isCwdAllowed(body.cwd))) return errorResponse("cwd is not an allowed project folder", 403);
-        const cwd = body.cwd;
+        const cwd = effectiveSkillCwd(body.cwd, readRsiFileConfig(dir));
+        if (!(await isCwdAllowed(cwd))) return errorResponse("cwd is not an allowed project folder", 403);
         let explicitId: string | undefined;
         if (typeof body.id === "string" && body.id.length > 0) {
           try {
@@ -295,7 +295,7 @@ export async function POST(req: Request) {
         let candidateKind: AppliedShape["kind"] | undefined;
         let candidatePaths: string[] = [];
         if (explicitId === undefined) {
-          const latest = await latestApplied(dir, body.cwd);
+          const latest = await latestApplied(dir, cwd);
           candidateId = latest?.id;
           candidateKind = latest?.kind;
         } else {

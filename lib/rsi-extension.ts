@@ -262,9 +262,17 @@ function registerAutoLearn(
         // Default false: an improve rule with requireEvals then no-ops this round.
       }
       const now = new Date();
+      // A configured skill folder owns `.pi/skills` regardless of the session's cwd.
+      let skillCwd: string | undefined;
+      try {
+        skillCwd = effectiveRsiSettings(dataDir).file.skillCwd?.trim() || undefined;
+      } catch {
+        // Unreadable config just falls back to the session cwd.
+      }
+      const ruleCtx = { dir: dataDir, cwd, sessionId, hasEvals, now, ...(skillCwd === undefined ? {} : { skillCwd }) };
       for (const rule of autoLearn.rules) {
         if (rule.on !== trigger) continue;
-        void runAutoLearnRuleWithRetry(rule, autoLearn, { dir: dataDir, cwd, sessionId, hasEvals, now }).catch(
+        void runAutoLearnRuleWithRetry(rule, autoLearn, ruleCtx).catch(
           (error: unknown) => {
             // A failure outside the action (state I/O, guardrail) is still a
             // failed unattended round. Persist it instead of silently dropping

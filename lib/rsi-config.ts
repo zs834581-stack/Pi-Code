@@ -53,6 +53,13 @@ export interface RsiFileConfig {
 	guardrail?: RsiGuardrailConfig;
 	/** RRSI — multi-component Harness surface + evidence regime. */
 	harness?: RsiHarnessConfig;
+	/**
+	 * Project folder that owns `.pi/skills`. When set, skill generation, the
+	 * skill list and the improve/rollback routes use it instead of the current
+	 * session's cwd, so the skills no longer vanish when the session switches
+	 * projects. Empty/absent means "use the session cwd".
+	 */
+	skillCwd?: string;
 }
 
 export interface EffectiveRsiSettings {
@@ -302,11 +309,23 @@ export function sanitizeRsiFileConfig(value: unknown): RsiFileConfig {
 		result.harness = sanitizeHarness(value.harness);
 	}
 
+	const skillCwd = stringField(value.skillCwd, 1000);
+	if (skillCwd !== undefined) result.skillCwd = skillCwd;
+
 	return result;
 }
 
 export function rsiConfigPath(dir: string = defaultRsiDir()): string {
   return join(dir, RSI_CONFIG_FILE);
+}
+
+/**
+ * Skills are written next to a project (`.pi/skills`). Prefer the configured
+ * `skillCwd` so a fixed folder owns them regardless of the active session.
+ */
+export function effectiveSkillCwd(sessionCwd: string, file: RsiFileConfig): string {
+	const configured = file.skillCwd?.trim();
+	return configured !== undefined && configured.length > 0 ? configured : sessionCwd;
 }
 
 export interface RsiFileConfigRead {

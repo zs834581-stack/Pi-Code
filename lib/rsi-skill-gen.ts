@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { defaultRsiDir, experienceFilePath, loadExperiences } from "./pi-rsi/store.ts";
 import {
 	hasManagedBlock,
@@ -51,6 +51,12 @@ export interface SkillGenOptions {
 	kind?: ExperienceKind;
 	limit?: number;
 	overwrite?: boolean;
+	/**
+	 * RSI data directory holding experience.jsonl. Callers that already know the
+	 * effective dir (the API route) pass it so this module reads the same store as
+	 * the rest of RSI instead of falling back to `~/.pi/agent/rsi`.
+	 */
+	dir?: string;
 }
 
 export interface SkillGenResult {
@@ -147,8 +153,9 @@ export async function selectExperiences(options: {
 	tag?: string;
 	kind?: ExperienceKind;
 	limit?: number;
+	dir?: string;
 }): Promise<Experience[]> {
-	const all = await loadExperiences(experienceFilePath(defaultRsiDir()));
+	const all = await loadExperiences(experienceFilePath(options.dir ?? defaultRsiDir()));
 	const limit = options.limit !== undefined && options.limit > 0 ? options.limit : 20;
 	return all
 		.filter((exp) => (options.tag ? exp.tags.includes(options.tag) : true))
@@ -243,4 +250,50 @@ export async function generateSkill(options: SkillGenOptions): Promise<SkillGenR
 	await mkdir(dirname(preview.path), { recursive: true });
 	await writeFile(preview.path, content, "utf8");
 	return { ...preview, content, created: existing === undefined };
+}
+
+/**
+ * Derive a project skill name from its folder, e.g. `Pi-261028` → `pi-261028`.
+ * Falls back to `project-practices` when the folder name has no usable chars.
+ */
+export function deriveSkillName(cwd: string): string {
+	const base = basename(cwd).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "");
+	const trimmed = base.slice(0, 60);
+	return NAME_PATTERN.test(trimmed) ? trimmed : "project-practices";
+}
+
+/**
+ * Auto-conversion entry point used by auto-learn and the improve seed step.
+ *
+ * Writes `<cwd>/.pi/skills/<name>/SKILL.md` from the top-ranked experiences,
+ * always refreshing the managed block so repeated runs converge instead of
+ * failing with `exists`. Returns the result, or a structured skip reason when
+ * there is nothing to distil — never throws for the expected empty-store case.
+ */
+export async function autoGenerateProjectSkill(options: {
+	cwd: string;
+	dir?: string;
+	name?: string;
+	limit?: number;
+}): Promise<
+	| { ok: true; name: string; path: string; created: boolean; experiences: number }
+	| { ok: false; code: "no-cwd" | "no-experiences" | "unsafe-path" | "invalid-name" | "exists"; message: string }
+> {
+	if (options.cwd.trim().length === 0) return { ok: false, code: "no-cwd", message: "cwd required" };
+	const name = options.name ?? deriveSkillName(options.cwd);
+	try {
+		const result = await generateSkill({
+			cwd: options.cwd,
+			name,
+			dir: options.dir,
+			overwrite: true,
+			...(options.limit === undefined ? {} : { limit: options.limit }),
+		});
+		return { ok: true, name: result.name, path: result.path, created: result.created, experiences: result.experiences.length };
+	} catch (error) {
+		if (error instanceof SkillGenError) {
+			return { ok: false, code: error.code, message: error.message };
+		}
+		throw error;
+	}
 }

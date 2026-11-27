@@ -456,6 +456,51 @@ export async function runHarnessImprovement(
 	}
 	const round = nextRound(ledger);
 	const finish = async (result: Omit<HarnessImproveResult, "improvementId">, entry: Omit<LedgerEntry, "id" | "createdAt" | "round">): Promise<HarnessImproveResult> => {
+		// Persist the same report shape the legacy pipeline writes, so the
+		// improvements list/detail can show harness rounds instead of "never ran".
+		// Without this, 39 measured rounds were invisible (only baseline.md and
+		// candidate.md existed, and the list requires report.json).
+		if (result.report !== undefined) {
+			try {
+				const rootDir = join(options.rsiDir, "improvements", id);
+				await mkdir(rootDir, { recursive: true });
+				const report = result.report;
+				// Normalise to the status vocabulary the improvements UI translates.
+				const status = result.status === "promoted" ? "applied" : result.status;
+				await writeFile(
+					join(rootDir, "report.json"),
+					`${JSON.stringify({
+						...report,
+						status,
+						createdAt: now().toISOString(),
+						skill: options.envSkill ?? "harness",
+						skillPath: "",
+						runs: options.config.runs,
+						tasks: report.summary.tasks,
+						estimatedCalls: report.scoringBudget?.estimatedCalls ?? report.calls,
+						actualCalls: report.calls,
+						durationMs: 0,
+						forced: options.force === true,
+						tasksDetail: [],
+						errors: [],
+						gate: { promote: report.promote, reason: report.gateReason },
+					}, null, 2)}\n`,
+					"utf8",
+				);
+				// A rejected round still created evidence: record the genealogy node so
+				// the lineage panel can show history and versions, not just promotions.
+				if (result.status !== "promoted") {
+					await recordLineage(options.rsiDir, {
+						id,
+						status,
+						gatePromote: report.promote,
+						createdAt: now().toISOString(),
+					});
+				}
+			} catch {
+				// Bookkeeping must not turn a measured round into an error.
+			}
+		}
 		try {
 			// ② / ⑤ decorate only genuinely measured rounds (a hypothesis exists
 			// and the report carries a contrast) so preflight/transport failures

@@ -57,16 +57,45 @@ export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
 	const [notice, setNotice] = useState("");
 	const [error, setError] = useState("");
 	const [busy, setBusy] = useState<"" | "preview" | "generate" | "list">("");
+	const [configFile, setConfigFile] = useState<Record<string, unknown> | null>(null);
+	const [skillCwd, setSkillCwd] = useState("");
+	// The folder actually in use. Separate from the input so typing does not
+	// refetch the skill list on every keystroke; only load/save update it.
+	const [activeCwd, setActiveCwd] = useState(cwd ?? "");
+	const [cwdBusy, setCwdBusy] = useState(false);
 
-	const loadSkills = useCallback(async () => {
-		if (!cwd) {
+	// The skill folder is persisted in rsi-config.json so it survives switching
+	// the active session/project. Empty means "use the current project".
+	useEffect(() => {
+		void (async () => {
+			try {
+				const res = await fetch("/api/rsi/config", { cache: "no-store" });
+				if (!res.ok) return;
+				const body = (await res.json()) as { file?: Record<string, unknown> };
+				setConfigFile(body.file ?? {});
+				const saved = body.file?.skillCwd;
+				if (typeof saved === "string") {
+					setSkillCwd(saved);
+					if (saved.trim().length > 0) setActiveCwd(saved.trim());
+				}
+			} catch {
+				// A config read failure just leaves the field at its default.
+			}
+		})();
+	}, []);
+
+	const effectiveCwd = activeCwd;
+
+	const loadSkills = useCallback(async (override?: string) => {
+		const target = override ?? effectiveCwd;
+		if (!target) {
 			setSkills([]);
 			return;
 		}
 		setBusy("list");
 		setSkillsError("");
 		try {
-			const res = await fetch(`/api/rsi/skill?cwd=${encodeURIComponent(cwd)}`, { cache: "no-store" });
+			const res = await fetch(`/api/rsi/skill?cwd=${encodeURIComponent(target)}`, { cache: "no-store" });
 			if (!res.ok) {
 				setSkillsError(await readError(res));
 				return;
@@ -78,15 +107,43 @@ export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
 		} finally {
 			setBusy("");
 		}
-	}, [cwd]);
+	}, [effectiveCwd]);
 
 	useEffect(() => {
 		void loadSkills();
 	}, [loadSkills]);
 
+	const saveSkillCwd = useCallback(async () => {
+		if (configFile === null) return;
+		setCwdBusy(true);
+		setError("");
+		setNotice("");
+		try {
+			const res = await fetch("/api/rsi/config", {
+				method: "PUT",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ ...configFile, skillCwd: skillCwd.trim() || undefined }),
+			});
+			if (!res.ok) {
+				setError(await readError(res));
+				return;
+			}
+			const body = (await res.json()) as { file?: Record<string, unknown> };
+			const nextCwd = skillCwd.trim() || cwd || "";
+			setConfigFile(body.file ?? configFile);
+			setActiveCwd(nextCwd);
+			setNotice(t("rsi.skillCwdSaved"));
+			await loadSkills(nextCwd);
+		} catch (err) {
+			setError(err instanceof Error ? err.message : String(err));
+		} finally {
+			setCwdBusy(false);
+		}
+	}, [configFile, cwd, loadSkills, skillCwd, t]);
+
 	const submit = useCallback(
 		async (previewOnly: boolean) => {
-			if (!cwd) return;
+			if (!effectiveCwd) return;
 			setBusy(previewOnly ? "preview" : "generate");
 			setNotice("");
 			setError("");
@@ -95,7 +152,7 @@ export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({
-						cwd,
+						cwd: effectiveCwd,
 						name,
 						description,
 						tag,
@@ -122,10 +179,10 @@ export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
 				setBusy("");
 			}
 		},
-		[cwd, description, kind, limit, loadSkills, name, overwrite, t, tag],
+		[effectiveCwd, description, kind, limit, loadSkills, name, overwrite, t, tag],
 	);
 
-	const disabled = !cwd || name.trim().length === 0 || busy !== "";
+	const disabled = !effectiveCwd || name.trim().length === 0 || busy !== "";
 
 	return (
 		<section className="settings-general-section">
@@ -172,6 +229,27 @@ export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
 					/>
 				</ConfigField>
 			</div>
+
+			<div className="settings-rsi-form">
+				<ConfigField label={t("rsi.skillCwdLabel")}>
+					<input
+						className="settings-rsi-input"
+						value={skillCwd}
+						placeholder={t("rsi.skillCwdPlaceholder")}
+						onChange={(event) => setSkillCwd(event.target.value)}
+					/>
+				</ConfigField>
+			</div>
+			<div className="settings-rsi-actions">
+				<ConfigButton
+					variant="secondary"
+					size="small"
+					disabled={cwdBusy || configFile === null}
+					onClick={() => void saveSkillCwd()}
+				>
+					{cwdBusy ? t("rsi.skillGenerating") : t("rsi.skillCwdSave")}
+				</ConfigButton>
+			</div>
 			<p className="settings-rsi-muted">{t("rsi.skillNameHint")}</p>
 			<p className="settings-rsi-muted">{t("rsi.skillCwdHint")}</p>
 
@@ -196,7 +274,7 @@ export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
 				</ConfigButton>
 			</div>
 
-			{!cwd && <p className="settings-rsi-muted">{t("rsi.requiresProject")}</p>}
+			{!effectiveCwd && <p className="settings-rsi-muted">{t("rsi.requiresProject")}</p>}
 			{error !== "" && (
 				<p role="status" className="settings-rsi-notice settings-rsi-error">
 					{error}

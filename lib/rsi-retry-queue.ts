@@ -138,7 +138,7 @@ export interface RetryDrainResult {
 }
 
 const TRIGGERS: readonly string[] = ["task_complete", "session_end"];
-const ACTIONS: readonly string[] = ["extract", "consolidate", "improve", "eval_solidify"];
+const ACTIONS: readonly string[] = ["extract", "consolidate", "generate_skill", "improve", "eval_solidify"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);

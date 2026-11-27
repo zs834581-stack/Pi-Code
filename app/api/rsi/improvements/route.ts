@@ -4,10 +4,40 @@ import { NextResponse } from "next/server";
 import { improvementPaths, readApplied, validateImprovementId } from "@/lib/pi-rsi/improve/promote";
 import type { AppliedRecord, ImprovementReport } from "@/lib/pi-rsi/improve/types";
 import { resolvePiRsiDataDir } from "@/lib/rsi-extension";
+import { readLedger, type LedgerEntry } from "@/lib/rsi-ledger";
 
 export const dynamic = "force-dynamic";
 
-const ID = /^imp_[0-9]{14}_[0-9a-f]{8}$/;
+/** Legacy single-skill rounds use `imp_*`; the default harness path uses `harness-*`. */
+const ID = /^(imp_[0-9]{14}_[0-9a-f]{8}|harness-[0-9]{12}-[0-9a-z]{4,8})$/;
+const HARNESS_ID = /^harness-[0-9]{12}-[0-9a-z]{4,8}$/;
+
+function isHarnessId(id: string): boolean {
+	return HARNESS_ID.test(id);
+}
+
+/** Harness ids are not accepted by the vendored path helper; build the four paths we read. */
+function harnessPaths(dir: string, id: string) {
+	const root = join(dir, "improvements", id);
+	return {
+		dir: root,
+		baselinePath: join(root, "baseline.md"),
+		candidatePath: join(root, "candidate.md"),
+		reportJson: join(root, "report.json"),
+		appliedPath: join(root, "applied.json"),
+	};
+}
+
+const EMPTY_SUMMARY: SummaryLite = {
+	tasks: 0,
+	runs: 0,
+	baselinePassRate: 0,
+	candidatePassRate: 0,
+	wins: 0,
+	regressions: 0,
+	complete: false,
+	missingRuns: 0,
+};
 
 function rsiDir(): string {
 	return resolvePiRsiDataDir({ env: process.env });
@@ -86,6 +116,32 @@ async function readTextSafe(path: string): Promise<string | undefined> {
 	}
 }
 
+async function readLedgerMap(dir: string): Promise<Map<string, LedgerEntry>> {
+	try {
+		return new Map((await readLedger(dir)).map((entry) => [entry.id, entry]));
+	} catch {
+		return new Map();
+	}
+}
+
+async function findLedgerEntry(dir: string, id: string): Promise<LedgerEntry | undefined> {
+	return (await readLedgerMap(dir)).get(id);
+}
+
+/**
+ * Harness applied.json uses `{ at, components, score }` instead of the legacy
+ * `{ appliedAt, skillPath, appliedHash }`, so `readApplied` rejects it. Read the
+ * harness shape directly so a promoted round still shows when it was applied.
+ */
+async function readHarnessApplied(path: string): Promise<{ appliedAt: string; rolledBackAt?: string } | undefined> {
+	const raw = await readJsonSafe<{ at?: unknown; rolledBackAt?: unknown }>(path);
+	if (raw === undefined || typeof raw.at !== "string") return undefined;
+	return {
+		appliedAt: raw.at,
+		...(typeof raw.rolledBackAt === "string" ? { rolledBackAt: raw.rolledBackAt } : {}),
+	};
+}
+
 interface SummaryLite {
 	tasks: number;
 	runs: number;
@@ -98,15 +154,16 @@ interface SummaryLite {
 }
 
 function summaryLite(report: ImprovementReport): SummaryLite {
+	const summary = report.summary ?? EMPTY_SUMMARY;
 	return {
-		tasks: report.summary.tasks,
-		runs: report.summary.runs,
-		baselinePassRate: report.summary.baselinePassRate,
-		candidatePassRate: report.summary.candidatePassRate,
-		wins: report.summary.wins,
-		regressions: report.summary.regressions,
-		complete: report.summary.complete,
-		missingRuns: report.summary.missingRuns,
+		tasks: summary.tasks ?? 0,
+		runs: summary.runs ?? 0,
+		baselinePassRate: summary.baselinePassRate ?? 0,
+		candidatePassRate: summary.candidatePassRate ?? 0,
+		wins: summary.wins ?? 0,
+		regressions: summary.regressions ?? 0,
+		complete: summary.complete === true,
+		missingRuns: summary.missingRuns ?? 0,
 	};
 }
 
@@ -116,15 +173,43 @@ export async function GET(req: Request) {
 	const dir = rsiDir();
 	try {
 		if (id !== null && id.length > 0) {
-			validateImprovementId(id);
-			const paths = improvementPaths(dir, id);
+			if (!ID.test(id)) validateImprovementId(id);
+			const paths = isHarnessId(id) ? harnessPaths(dir, id) : improvementPaths(dir, id);
 			const [report, baseline, candidate, applied] = await Promise.all([
 				readJsonSafe<ImprovementReport>(paths.reportJson),
 				readTextSafe(paths.baselinePath),
 				readTextSafe(paths.candidatePath),
 				readApplied(paths.appliedPath),
 			]);
-			if (report === undefined) return errorResponse(`no report for ${id}`, 404);
+			if (report === undefined) {
+				// Rounds recorded before report.json was written still have a ledger
+				// entry plus baseline/candidate bundles; show them instead of 404.
+				const entry = isHarnessId(id) ? await findLedgerEntry(dir, id) : undefined;
+				if (entry === undefined) return errorResponse(`no report for ${id}`, 404);
+				const diff = baseline !== undefined && candidate !== undefined ? lineDiff(baseline, candidate) : [];
+				return NextResponse.json({
+					id,
+					createdAt: entry.createdAt,
+					status: entry.accepted ? "applied" : "rejected",
+					skill: entry.components.join(", "),
+					skillPath: "",
+					runs: 0,
+					tasks: 0,
+					estimatedCalls: 0,
+					actualCalls: entry.deltaC,
+					durationMs: 0,
+					forced: false,
+					summary: EMPTY_SUMMARY,
+					tasksDetail: [],
+					gate: { promote: entry.accepted, reason: entry.reason },
+					errors: [],
+					baseline: baseline ?? "",
+					candidate: candidate ?? "",
+					diff,
+					applied: null,
+					ledgerOnly: true,
+				});
+			}
 			const diff = baseline !== undefined && candidate !== undefined ? lineDiff(baseline, candidate) : [];
 			return NextResponse.json({
 				id: report.id,
@@ -154,7 +239,7 @@ export async function GET(req: Request) {
 				diff,
 				applied:
 					applied === undefined
-						? null
+						? (isHarnessId(id) ? (await readHarnessApplied(paths.appliedPath)) ?? null : null)
 						: {
 								appliedAt: applied.appliedAt,
 								rolledBackAt: applied.rolledBackAt,
@@ -181,23 +266,41 @@ export async function GET(req: Request) {
 			summary: SummaryLite;
 			applied: { appliedAt: string; rolledBackAt?: string } | null;
 		}> = [];
+		const ledger = await readLedgerMap(dir);
 		for (const name of names) {
 			if (!ID.test(name)) continue;
 			const report = await readJsonSafe<ImprovementReport>(join(dir, "improvements", name, "report.json"));
-			if (report === undefined) continue;
-			const applied: AppliedRecord | undefined = await readApplied(join(dir, "improvements", name, "applied.json"));
+			const appliedPath = join(dir, "improvements", name, "applied.json");
+			const applied: AppliedRecord | undefined = await readApplied(appliedPath);
+			const appliedView =
+				applied === undefined
+					? (isHarnessId(name) ? (await readHarnessApplied(appliedPath)) ?? null : null)
+					: { appliedAt: applied.appliedAt, rolledBackAt: applied.rolledBackAt };
+			if (report === undefined) {
+				// Pre-report.json harness rounds: the ledger still carries the verdict.
+				const entry = ledger.get(name);
+				if (entry === undefined) continue;
+				items.push({
+					id: name,
+					status: entry.accepted ? "applied" : "rejected",
+					skill: entry.components.join(", "),
+					skillPath: "",
+					createdAt: entry.createdAt,
+					gate: { promote: entry.accepted, reason: entry.reason },
+					summary: EMPTY_SUMMARY,
+					applied: appliedView,
+				});
+				continue;
+			}
 			items.push({
 				id: report.id,
 				status: report.status,
 				skill: report.skill,
 				skillPath: report.skillPath,
 				createdAt: report.createdAt,
-				gate: report.gate,
+				gate: report.gate ?? { promote: false, reason: "" },
 				summary: summaryLite(report),
-				applied:
-					applied === undefined
-						? null
-						: { appliedAt: applied.appliedAt, rolledBackAt: applied.rolledBackAt },
+				applied: appliedView,
 			});
 		}
 		items.sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.id.localeCompare(left.id));

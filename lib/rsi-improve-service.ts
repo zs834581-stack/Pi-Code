@@ -6,7 +6,8 @@ import { readParentBaseline, recordLineage } from "./rsi-genealogy";
 import { tryClaimImprovementCwd } from "./rsi-jobs";
 import { createGuardrail, resolveGuardrailConfig } from "./rsi-guardrail";
 import { recordHarnessPreflightFailure, runHarnessImprovement, type HarnessImproveReport } from "./rsi-harness-improve";
-import { resolveHarnessSettings } from "./rsi-harness-surface";
+import { resolveHarnessSettings, type HarnessSettings } from "./rsi-harness-surface";
+import { autoGenerateProjectSkill, listProjectSkills } from "./rsi-skill-gen.ts";
 import { openRsiCompletion } from "./rsi-runtime";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay";
 import { configuredReplayBin } from "./rsi-replay-bin";
@@ -103,6 +104,19 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 	}
 }
 
+/**
+ * The harness can only rewrite an existing `SKILL.md`; with no project skill it
+ * silently skips the skill component and keeps editing `recall-prompt`. Seed one
+ * from the experience store first so the round has a real target.
+ */
+async function ensureSeedSkill(cwd: string, dir: string, harness: HarnessSettings): Promise<void> {
+	const enabled = harness.components.some((component) => component.kind === "skill" && component.enabled !== false);
+	if (!enabled) return;
+	const existing = await listProjectSkills(cwd);
+	if (existing.some((skill) => skill.hasBlock)) return;
+	await autoGenerateProjectSkill({ cwd, dir });
+}
+
 async function runImproveForProjectInner(options: ImproveRunOptions): Promise<ImproveRunResult> {
 	// R13 — frozen evaluator: refuse to run the self-improvement loop against a
 	// sealed set that was tampered with, is missing locked cases, has unfrozen
@@ -152,6 +166,14 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	// A run that explicitly branches from a parent improvement keeps the original
 	// single-skill pipeline, which is the only path that understands parent text.
 	const harness = resolveHarnessSettings(settings.harness);
+	if (harness.enabled) {
+		// Best-effort: a read-only project must not turn into an improve failure.
+		try {
+			await ensureSeedSkill(options.cwd, options.dir, harness);
+		} catch {
+			// The harness will report "no writable components" on its own if this fails.
+		}
+	}
 	if (harness.enabled && (options.parentImprovementId === undefined || options.parentImprovementId.length === 0)) {
 		const depth = clampRecursiveDepth(options.recursionDepth);
 		// ③ — each step calls the SAME fully-gated single round. Because a promoted

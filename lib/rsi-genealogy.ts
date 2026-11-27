@@ -6,6 +6,7 @@ import {
 	validateImprovementId,
 	writeJsonAtomic,
 } from "./pi-rsi/improve/promote.ts";
+import { readLedger } from "./rsi-ledger.ts";
 
 /**
  * R11 — candidate genealogy / versioned parent selection.
@@ -68,12 +69,15 @@ export function lineagePath(dir: string): string {
 	return join(dir, LINEAGE_FILE);
 }
 
+/** Legacy single-skill rounds use `imp_*`; harness rounds use `harness-*`. */
+const LINEAGE_ID = /^(imp_[0-9]{14}_[0-9a-f]{8}|harness-[0-9]{12}-[0-9a-z]{4,8})$/;
+
 function isValidNode(value: unknown): value is LineageNode {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
 	const raw = value as Record<string, unknown>;
 	return (
 		typeof raw.id === "string" &&
-		/^imp_[0-9]{14}_[0-9a-f]{8}$/.test(raw.id) &&
+		LINEAGE_ID.test(raw.id) &&
 		typeof raw.createdAt === "string" &&
 		typeof raw.status === "string" &&
 		typeof raw.gatePromote === "boolean"
@@ -162,15 +166,42 @@ export function lineageTree(nodes: readonly LineageNode[], championId: string | 
 		.map((root) => build(root, 0, new Set<string>()));
 }
 
+/**
+ * Rounds that predate `lineage.json` still exist in the ledger. Derive nodes
+ * from it so the panel shows history instead of "no improvement runs" while the
+ * file itself stays authoritative once it exists.
+ */
+async function ledgerNodes(dir: string): Promise<LineageNode[]> {
+	try {
+		const ledger = await readLedger(dir);
+		const nodes: LineageNode[] = ledger
+			.filter((entry) => LINEAGE_ID.test(entry.id))
+			.map((entry) => ({
+				id: entry.id,
+				status: entry.accepted ? "applied" : "rejected",
+				gatePromote: entry.accepted,
+				createdAt: entry.createdAt,
+			}));
+		let version = 0;
+		for (const node of [...nodes].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+			if (isPromoted(node.status)) node.version = (version += 1);
+		}
+		return nodes;
+	} catch {
+		return [];
+	}
+}
+
 /** Full read view: nodes, forest, champion (from applied.json), current version. */
 export async function listLineage(dir: string): Promise<LineageView> {
 	const file = await readLineage(dir);
+	const nodes = file.nodes.length > 0 ? file.nodes : await ledgerNodes(dir);
 	const champion = await findLastApplied(dir);
 	return {
-		nodes: file.nodes,
-		tree: lineageTree(file.nodes, champion?.id),
+		nodes,
+		tree: lineageTree(nodes, champion?.id),
 		...(champion === undefined ? {} : { championId: champion.id }),
-		currentVersion: file.nodes.reduce((max, node) => Math.max(max, node.version ?? 0), 0),
+		currentVersion: nodes.reduce((max, node) => Math.max(max, node.version ?? 0), 0),
 	};
 }
 

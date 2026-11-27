@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { isCwdAllowed } from "@/lib/file-access";
+import { effectiveSkillCwd, readRsiFileConfig } from "@/lib/rsi-config";
+import { resolvePiRsiDataDir } from "@/lib/rsi-extension";
 import {
 	generateSkill,
 	listProjectSkills,
@@ -45,6 +47,7 @@ function parseOptions(body: Record<string, unknown>): SkillGenOptions {
 		kind,
 		limit: positiveInt(body.limit),
 		overwrite: body.overwrite === true,
+		dir: resolvePiRsiDataDir({ env: process.env }),
 	};
 }
 
@@ -68,11 +71,12 @@ function failure(error: unknown): NextResponse {
 /** GET /api/rsi/skill?cwd=<path> — project skills plus the tag vocabulary in use. */
 export async function GET(req: Request) {
 	const { searchParams } = new URL(req.url);
-	const cwd = searchParams.get("cwd");
-	if (!cwd) return errorResponse("cwd required");
+	const requested = searchParams.get("cwd");
+	if (!requested) return errorResponse("cwd required");
+	const cwd = effectiveSkillCwd(requested, readRsiFileConfig(resolvePiRsiDataDir({ env: process.env })));
 	if (!(await isCwdAllowed(cwd))) return errorResponse("Access denied", 403);
 	try {
-		return NextResponse.json({ skills: await listProjectSkills(cwd) });
+		return NextResponse.json({ cwd, skills: await listProjectSkills(cwd) });
 	} catch (error) {
 		return failure(error);
 	}
@@ -88,11 +92,16 @@ export async function POST(req: Request) {
 	}
 	if (!isRecord(body)) return errorResponse("invalid body");
 	try {
-		const options = parseOptions(body);
+		const parsed = parseOptions(body);
+		const options: SkillGenOptions = {
+			...parsed,
+			cwd: effectiveSkillCwd(parsed.cwd, readRsiFileConfig(resolvePiRsiDataDir({ env: process.env }))),
+		};
 		if (!(await isCwdAllowed(options.cwd))) return errorResponse("Access denied", 403);
 		const preview = body.preview === true;
 		const result = preview ? await previewSkill(options) : await generateSkill(options);
 		return NextResponse.json({
+			cwd: options.cwd,
 			name: result.name,
 			path: result.path,
 			description: result.description,
