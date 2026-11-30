@@ -49,7 +49,7 @@ export async function POST(req: Request) {
     }
 
     // Use a one-time key so startRpcSession's lock doesn't conflict with real session ids
-    const { provider, modelId, toolNames: requestedToolNames, thinkingLevel, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; [key: string]: unknown };
+    const { provider, modelId, toolNames: requestedToolNames, thinkingLevel, groupChat, ...promptCommand } = command as { provider?: string; modelId?: string; toolNames?: string[]; thinkingLevel?: unknown; groupChat?: boolean; [key: string]: unknown };
     if ((provider && !modelId) || (!provider && modelId)) {
       throw new Error("provider and modelId must be provided together");
     }
@@ -67,6 +67,17 @@ export async function POST(req: Request) {
       ...(provider && modelId ? { initialModel: { provider, modelId } } : {}),
       ...(explicitThinkingLevel ? { thinkingLevel: explicitThinkingLevel } : {}),
     });
+
+    // Group-chat rooms exist before their first subagent: mark the root so
+    // /api/group-chat can list it instead of treating it as a plain task.
+    if (groupChat === true) {
+      try {
+        session.markGroupRoot();
+      } catch {
+        // A marker failure only means the new group stays hidden until a
+        // subagent joins; the prompt itself should still be sent.
+      }
+    }
 
     // Keep the files-route allowed-roots cache (see app/api/files/[...path]/route.ts)
     // in sync so the new cwd is immediately readable via /api/files. Without this,

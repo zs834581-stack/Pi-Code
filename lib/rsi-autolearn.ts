@@ -1,0 +1,401 @@
+/**
+ * Auto-learn rules: turn RSI self-learning into an event-driven flywheel.
+ *
+ * The experience loop already runs automatically (before_agent_start recalls,
+ * agent_settled extracts); this module adds the *heavier* steps — consolidate,
+ * improve, and eval-solidify — as rules that fire when a lifecycle hook lands:
+ *
+ *   - "task_complete"  → agent_settled
+ *   - "session_end"    → session_shutdown
+ *
+ * Every rule is gated by cooldown / max-per-day guardrails and (for improve)
+ * an optional "only when eval cases exist" switch, so unattended self-edits stay
+ * bounded. Dispatch reuses the exact code paths the scheduled tasks use
+ * (runRsiTask / runImproveForProject / solidifySessionIntoEval) — no new model
+ * path, no fork of the gated pipeline.
+ *
+ * This file is fork glue, deliberately outside lib/pi-rsi/: it must not import
+ * rsi-config (that would create a cycle), and it never touches the vendored tree.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { runRsiTask } from "./scheduled-tasks/rsi-runner";
+import { runImproveForProject } from "./rsi-improve-service";
+import type { ScheduledTask } from "./scheduled-tasks/types";
+import type { ConcreteToolPreset } from "./tool-presets";
+import { solidifySessionIntoEval, type EvalTask } from "./rsi-eval-ingest";
+import { autoGenerateProjectSkill } from "./rsi-skill-gen.ts";
+import {
+	type RsiAutoLearnConfig,
+	type RsiAutoLearnRule,
+	type RsiAutoLearnTrigger,
+	type RsiAutoLearnAction,
+	DEFAULT_AUTO_LEARN_COOLDOWN_MIN,
+} from "./rsi-autolearn-presets";
+
+export type { RsiAutoLearnConfig, RsiAutoLearnRule, RsiAutoLearnTrigger, RsiAutoLearnAction } from "./rsi-autolearn-presets";
+export { DEFAULT_AUTO_LEARN_COOLDOWN_MIN, DEFAULT_AUTO_LEARN_RULES, mergeAutoLearnRules, mergedAutoLearnRules } from "./rsi-autolearn-presets";
+
+const MIN_COOLDOWN_MIN = 0;
+const MAX_COOLDOWN_MIN = 60 * 24 * 7;
+const MIN_PER_DAY = 1;
+const MAX_PER_DAY = 1000;
+const STATE_FILE = "auto-learn-state.json";
+
+const TRIGGERS: readonly RsiAutoLearnTrigger[] = ["task_complete", "session_end"];
+const ACTIONS: readonly RsiAutoLearnAction[] = [
+	"extract",
+	"consolidate",
+	"generate_skill",
+	"improve",
+	"eval_solidify",
+];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function numberField(raw: unknown, min: number, max: number): number | undefined {
+	if (typeof raw !== "number" || !Number.isFinite(raw)) return undefined;
+	return Math.min(max, Math.max(min, Math.trunc(raw)));
+}
+
+export function sanitizeAutoLearn(value: unknown): RsiAutoLearnConfig {
+	if (!isRecord(value)) return { rules: [] };
+	const rawRules = Array.isArray(value.rules) ? (value.rules as unknown[]) : [];
+	const rules: RsiAutoLearnRule[] = [];
+	for (const raw of rawRules) {
+		if (!isRecord(raw)) continue;
+		const id = typeof raw.id === "string" ? raw.id.slice(0, 64) : "";
+		if (id.length === 0) continue;
+		if (!TRIGGERS.includes(raw.on as RsiAutoLearnTrigger)) continue;
+		if (!ACTIONS.includes(raw.action as RsiAutoLearnAction)) continue;
+		const rule: RsiAutoLearnRule = {
+			id,
+			enabled: raw.enabled === true,
+			on: raw.on as RsiAutoLearnTrigger,
+			action: raw.action as RsiAutoLearnAction,
+		};
+		const cooldownMin = numberField(raw.cooldownMin, MIN_COOLDOWN_MIN, MAX_COOLDOWN_MIN);
+		if (cooldownMin !== undefined) rule.cooldownMin = cooldownMin;
+		const maxPerDay = numberField(raw.maxPerDay, MIN_PER_DAY, MAX_PER_DAY);
+		if (maxPerDay !== undefined) rule.maxPerDay = maxPerDay;
+		if (rule.action === "improve") {
+			if (raw.proposalOnly === true) rule.proposalOnly = true;
+			if (raw.requireEvals === true) rule.requireEvals = true;
+			if (typeof raw.rsiSkill === "string" && raw.rsiSkill.trim().length > 0) {
+				rule.rsiSkill = raw.rsiSkill.trim().slice(0, 120);
+			}
+		}
+		rules.push(rule);
+	}
+	const result: RsiAutoLearnConfig = { rules };
+	const defaultCooldownMin = numberField(value.defaultCooldownMin, MIN_COOLDOWN_MIN, MAX_COOLDOWN_MIN);
+	if (defaultCooldownMin !== undefined) result.defaultCooldownMin = defaultCooldownMin;
+	const defaultMaxPerDay = numberField(value.defaultMaxPerDay, MIN_PER_DAY, MAX_PER_DAY);
+	if (defaultMaxPerDay !== undefined) result.defaultMaxPerDay = defaultMaxPerDay;
+	return result;
+}
+
+export interface AutoLearnRuleState {
+	lastRunAt?: string;
+	day?: string;
+	count?: number;
+	/** Outcome of the last completed unattended run; makes silent failures visible. */
+	lastStatus?: string;
+	lastSummary?: string;
+	lastFinishedAt?: string;
+}
+
+export interface AutoLearnState {
+	[ruleId: string]: AutoLearnRuleState;
+}
+
+function dayKey(date: Date): string {
+	return date.toISOString().slice(0, 10);
+}
+
+export function loadAutoLearnState(dir: string): AutoLearnState {
+	try {
+		const raw = readFileSync(join(dir, STATE_FILE), "utf8");
+		const parsed = JSON.parse(raw);
+		return isRecord(parsed) ? (parsed as AutoLearnState) : {};
+	} catch {
+		return {};
+	}
+}
+
+export function saveAutoLearnState(dir: string, state: AutoLearnState): void {
+	const path = join(dir, STATE_FILE);
+	mkdirSync(dirname(path), { recursive: true });
+	const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+	try {
+		writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+		renameSync(tmp, path);
+	} catch (error) {
+		try {
+			renameSync(tmp, path);
+		} catch {
+			/* best effort */
+		}
+		throw error;
+	}
+}
+
+export interface RuleContext {
+	dir: string;
+	cwd: string;
+	sessionId: string;
+	/** Whether the eval set is non-empty (gates improve). */
+	hasEvals: boolean;
+	now: Date;
+	/**
+	 * Configured `skillCwd` (rsi-config.json). When present, skill generation
+	 * writes there instead of the session cwd, so the skills stay in one project
+	 * across sessions.
+	 */
+	skillCwd?: string;
+}
+
+/** Pure guardrail decision — exported so the UI and tests can preview behaviour. */
+export function shouldRunRule(
+	rule: RsiAutoLearnRule,
+	config: RsiAutoLearnConfig,
+	state: AutoLearnState,
+	ctx: RuleContext,
+): boolean {
+	if (!rule.enabled) return false;
+	const entry = state[rule.id];
+	const cooldownMin = rule.cooldownMin ?? config.defaultCooldownMin ?? DEFAULT_AUTO_LEARN_COOLDOWN_MIN;
+	if (entry?.lastRunAt !== undefined) {
+		const elapsedMin = (ctx.now.getTime() - new Date(entry.lastRunAt).getTime()) / 60_000;
+		// A clock rollback leaves lastRunAt in the future. Treating that as
+		// "still cooling down" blocks the rule until wall time catches up.
+		if (elapsedMin >= 0 && elapsedMin < cooldownMin) return false;
+	}
+	const maxPerDay = rule.maxPerDay ?? config.defaultMaxPerDay ?? Number.POSITIVE_INFINITY;
+	if (entry?.day === dayKey(ctx.now) && (entry.count ?? 0) >= maxPerDay) return false;
+	if (rule.action === "improve" && rule.requireEvals === true && !ctx.hasEvals) return false;
+	return true;
+}
+
+export type AutoLearnActionResult =
+	| { ran: false; reason: "disabled" | "guardrail" }
+	| { ran: true; detail: unknown };
+
+/** Build the synthetic scheduled task for extract/consolidate/improve. */
+export function buildAutoLearnTask(rule: RsiAutoLearnRule, ctx: RuleContext, nowIso: string): ScheduledTask {
+	const intent = rule.action === "eval_solidify" || rule.action === "generate_skill"
+		? "extract"
+		: (rule.action as "extract" | "consolidate" | "improve");
+	return {
+		id: `auto-learn:${rule.id}`,
+		name: `RSI auto-learn: ${rule.action} (${rule.on})`,
+		prompt: `RSI: ${rule.action}`,
+		rsiIntent: intent,
+		...(rule.action === "improve" && rule.rsiSkill ? { rsiSkill: rule.rsiSkill } : {}),
+		cwd: ctx.cwd,
+		schedule: { kind: "manual" },
+		toolPreset: "none" as ConcreteToolPreset,
+		maxDurationMin: 30,
+		enabled: true,
+		createdAt: nowIso,
+		updatedAt: nowIso,
+		consecutiveFailures: 0,
+	};
+}
+
+export interface AutoLearnDeps {
+	runRsiTask: typeof runRsiTask;
+	runImprove: typeof runImproveForProject;
+	solidify: typeof solidifySessionIntoEval;
+	/** Experience → SKILL.md; the only step that actually creates a skill. */
+	generateSkill: typeof autoGenerateProjectSkill;
+	loadState: (dir: string) => AutoLearnState;
+	saveState: (dir: string, state: AutoLearnState) => void;
+}
+
+const defaultDeps: AutoLearnDeps = {
+	runRsiTask,
+	runImprove: runImproveForProject,
+	solidify: solidifySessionIntoEval,
+	generateSkill: autoGenerateProjectSkill,
+	loadState: loadAutoLearnState,
+	saveState: saveAutoLearnState,
+};
+
+export interface AutoLearnOutcome {
+	status: string;
+	summary: string;
+}
+
+/** Collapse the heterogeneous action results into one short, UI-safe line. */
+export function summarizeAutoLearnOutcome(detail: unknown): AutoLearnOutcome {
+	if (isRecord(detail)) {
+		if (typeof detail.error === "string") {
+			return { status: "error", summary: detail.error.slice(0, 300) };
+		}
+		if (typeof detail.status === "string" && typeof detail.message === "string") {
+			return { status: detail.status.slice(0, 60), summary: detail.message.slice(0, 300) };
+		}
+		if (typeof detail.summary === "string") {
+			return { status: detail.ok === true ? "ok" : "error", summary: detail.summary.slice(0, 300) };
+		}
+		if (typeof detail.evalId === "string") {
+			return { status: "ok", summary: `eval ${detail.evalId}`.slice(0, 300) };
+		}
+	}
+	return { status: "ok", summary: String(detail).slice(0, 300) };
+}
+
+/**
+ * Is this outcome a transient failure worth queueing? A gate `rejected` verdict
+ * or an authority denial is legitimate negative evidence, not an error —
+ * retrying it would only burn replay budget. Errors, thrown actions and an
+ * unreadable eval set are retryable.
+ */
+export function isAutoLearnFailure(detail: unknown): boolean {
+	if (!isRecord(detail)) return false;
+	if (typeof detail.error === "string") return true;
+	if (detail.status === "error") return true;
+	if (isRecord(detail.harnessReport) && typeof detail.harnessReport.evalLoadError === "string") return true;
+	if (detail.ok === false && detail.status !== "rejected" && detail.status !== "denied") return true;
+	return false;
+}
+
+/**
+ * Faults that replaying the identical round cannot fix: data or configuration,
+ * not transport. Recording them as exhausted immediately keeps the queue
+ * honest — six identical "eval task count exceeds maximum" failures end in a
+ * dead entry that hides the real, actionable cause. A missing/unmounted cwd is
+ * deliberately NOT listed: that directory can come back, so it stays retryable.
+ */
+const PERMANENT_AUTOLEARN_FAILURE =
+	/eval task count exceeds maximum|duplicate eval id|eval id already exists|sealed eval integrity|no writable harness components|invalid JSON|session not found|session outcome is|scoring budget infeasible/i;
+
+/** Exported so the retry drain classifies a thrown replay error the same way. */
+export function isPermanentAutoLearnMessage(message: string): boolean {
+	return PERMANENT_AUTOLEARN_FAILURE.test(message);
+}
+
+export function isRetryableAutoLearnFailure(detail: unknown): boolean {
+	if (!isAutoLearnFailure(detail) || !isRecord(detail)) return isAutoLearnFailure(detail);
+	const parts = [
+		typeof detail.error === "string" ? detail.error : "",
+		typeof detail.message === "string" ? detail.message : "",
+		isRecord(detail.harnessReport) && typeof detail.harnessReport.evalLoadError === "string"
+			? detail.harnessReport.evalLoadError
+			: "",
+	];
+	return !isPermanentAutoLearnMessage(parts.join(" "));
+}
+
+/**
+ * Execute one rule's action and nothing else: no guardrails, no state writes.
+ * The durable retry queue replays this exact function, so a retried round can
+ * never fork the pipeline or bypass the evidence regime that the original run
+ * went through. Errors propagate to the caller.
+ */
+export async function executeAutoLearnAction(
+	rule: RsiAutoLearnRule,
+	ctx: RuleContext,
+	deps: AutoLearnDeps = defaultDeps,
+): Promise<unknown> {
+	if (rule.action === "eval_solidify") {
+		const task: EvalTask = await deps.solidify(ctx.dir, {
+			sessionId: ctx.sessionId,
+			autoRubric: true,
+			cwd: ctx.cwd,
+		});
+		return { evalId: task.id };
+	}
+	if (rule.action === "improve") {
+		return deps.runImprove({
+			dir: ctx.dir,
+			cwd: ctx.cwd,
+			...(rule.rsiSkill ? { skill: rule.rsiSkill } : {}),
+			proposalOnly: rule.proposalOnly === true,
+		});
+	}
+	if (rule.action === "generate_skill") {
+		// Distil the project's proven experiences into `.pi/skills/<name>/SKILL.md`.
+		// A project with no usable experiences is a skip, not a failed round: the
+		// next session retries once the store has grown.
+		const generated = await deps.generateSkill({ cwd: ctx.skillCwd?.trim() || ctx.cwd, dir: ctx.dir });
+		return generated.ok
+			? {
+					ok: true,
+					status: "generated",
+					summary: `skill ${generated.name} (${generated.experiences} experience${generated.experiences === 1 ? "" : "s"})`,
+					skill: generated.name,
+					path: generated.path,
+				}
+			: { ok: true, status: "skipped", summary: `no skill generated: ${generated.message}` };
+	}
+	return deps.runRsiTask(buildAutoLearnTask(rule, ctx, ctx.now.toISOString()), ctx.dir);
+}
+
+/**
+ * Persist the outcome of a completed rule run. Re-reads state first: sibling
+ * rules fire concurrently from the same lifecycle hook, so writing the pre-run
+ * snapshot would clobber their counts.
+ */
+export function recordAutoLearnOutcome(
+	dir: string,
+	ruleId: string,
+	outcome: AutoLearnOutcome,
+	now: Date = new Date(),
+	deps: Pick<AutoLearnDeps, "loadState" | "saveState"> = defaultDeps,
+): void {
+	const state = deps.loadState(dir);
+	state[ruleId] = {
+		...(state[ruleId] ?? {}),
+		lastStatus: outcome.status,
+		lastSummary: outcome.summary,
+		lastFinishedAt: now.toISOString(),
+	};
+	deps.saveState(dir, state);
+}
+
+function recordRun(state: AutoLearnState, ruleId: string, now: Date): void {
+	const day = dayKey(now);
+	const prev = state[ruleId];
+	if (prev?.day === day) {
+		state[ruleId] = { lastRunAt: now.toISOString(), day, count: (prev.count ?? 0) + 1 };
+	} else {
+		state[ruleId] = { lastRunAt: now.toISOString(), day, count: 1 };
+	}
+}
+
+/**
+ * Evaluate guardrails, then fire the rule's action. State is recorded before the
+ * action so a slow/failed run still counts against the cooldown — never loops.
+ * Returns { ran: false } when guardrails block it (not an error).
+ */
+export async function runAutoLearnRule(
+	rule: RsiAutoLearnRule,
+	config: RsiAutoLearnConfig,
+	ctx: RuleContext,
+	deps: AutoLearnDeps = defaultDeps,
+): Promise<AutoLearnActionResult> {
+	if (!rule.enabled) return { ran: false, reason: "disabled" };
+	const state = deps.loadState(ctx.dir);
+	if (!shouldRunRule(rule, config, state, ctx)) return { ran: false, reason: "guardrail" };
+	recordRun(state, rule.id, ctx.now);
+	deps.saveState(ctx.dir, state);
+	let detail: unknown;
+	try {
+		detail = await executeAutoLearnAction(rule, ctx, deps);
+	} catch (error) {
+		detail = { error: error instanceof Error ? error.message : String(error) };
+	}
+	// Persistence is part of the rule, not the caller: every unattended round —
+	// including a rejection or an error — must be visible to the status report.
+	const result: AutoLearnActionResult = { ran: true, detail };
+	try {
+		recordAutoLearnOutcome(ctx.dir, rule.id, summarizeAutoLearnOutcome(detail), new Date(), deps);
+	} catch {
+		// Auto-learn must never surface as a session error.
+	}
+	return result;
+}

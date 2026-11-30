@@ -1,0 +1,173 @@
+diff --git a/extension.ts b/extension.ts
+index 75452431..e5440a16 100644
+--- a/extension.ts
++++ b/extension.ts
+@@ -33,6 +33,7 @@ import { runImprovement } from "./improve/run.ts";
+ import type { Judge, ReplayRunner } from "./improve/types.ts";
+ import { withStoreLock } from "./lock.ts";
+ import { mergeInto } from "./merge.ts";
++import { redact } from "./redact.ts";
+ import { selectExperiences } from "./score.ts";
+ import {
+ 	appendExperience,
+@@ -65,6 +66,79 @@ export interface RsiOptions {
+ 
+ const KINDS: readonly ExperienceKind[] = ["procedure", "failure", "fact"];
+ 
++const RECALL_DEFAULT_LIMIT = 5;
++const RECALL_MAX_LIMIT = 20;
++const RECALL_MAX_CHARS = 4000;
++
++function clipText(text: string, max: number): string {
++	return text.length <= max ? text : `${text.slice(0, max)}…`;
++}
++
++function recallExperiences(
++	list: readonly Experience[],
++	params: { query: string; tags?: string[]; limit?: number },
++): Experience[] {
++	const requested = params.limit ?? RECALL_DEFAULT_LIMIT;
++	const limit = Number.isFinite(requested)
++		? Math.min(RECALL_MAX_LIMIT, Math.max(1, Math.floor(requested)))
++		: RECALL_DEFAULT_LIMIT;
++	const selected = selectExperiences(list, {
++		query: params.query,
++		...(params.tags === undefined ? {} : { tags: params.tags }),
++		limit,
++	});
++	if (selected.length >= limit) return selected;
++	const seen = new Set(selected.map((experience) => experience.id));
++	const terms = params.query
++		.trim()
++		.toLowerCase()
++		.split(/\s+/)
++		.filter((term) => term.length > 0);
++	if (terms.length === 0) return selected;
++	const wantedTags = (params.tags ?? []).map((tag) => tag.toLowerCase()).filter((tag) => tag.length > 0);
++	const extras = list
++		.filter((experience) => experience.weight > 0 && !seen.has(experience.id))
++		.filter(
++			(experience) =>
++				wantedTags.length === 0 ||
++				wantedTags.some((tag) => experience.tags.some((value) => value.toLowerCase() === tag)),
++		)
++		.filter((experience) => {
++			const haystack = [
++				experience.trigger,
++				experience.action,
++				experience.evidence,
++				experience.bounds,
++				...experience.tags,
++				...experience.aliases,
++			]
++				.join("\n")
++				.toLowerCase();
++			return terms.every((term) => haystack.includes(term));
++		})
++		.sort((left, right) => right.weight - left.weight || left.id.localeCompare(right.id));
++	return [...selected, ...extras].slice(0, limit);
++}
++
++function formatRecall(experiences: readonly Experience[]): string {
++	const blocks: string[] = [];
++	let size = 0;
++	for (const experience of experiences) {
++		const tags = experience.tags.length > 0 ? ` tags: ${experience.tags.join(", ")}` : "";
++		const block = [
++			`- ${experience.id} [${experience.kind}] weight=${experience.weight.toFixed(2)}${tags}`,
++			`  When: ${clipText(experience.trigger, 500)}`,
++			`  Do: ${clipText(experience.action, 1000)}`,
++			`  Why: ${clipText(experience.evidence, 600)}`,
++			`  Valid only: ${clipText(experience.bounds, 500)}`,
++		].join("\n");
++		if (size > 0 && size + block.length + 2 > RECALL_MAX_CHARS) break;
++		blocks.push(block);
++		size += block.length + 2;
++	}
++	return blocks.join("\n\n");
++}
++
+ class NoModelError extends Error {}
+ 
+ interface RunState {
+@@ -266,7 +340,12 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
+ 	pi.on("before_agent_start", async (event, ctx) => {
+ 		if (event.messageType !== "user") return;
+ 		const list = await loadExperiences(file);
+-		const selected = selectExperiences(list, { query: event.prompt, cwd: ctx.cwd, limit: maxItems });
++		const selected = selectExperiences(list, {
++			query: event.prompt,
++			cwd: ctx.cwd,
++			limit: maxItems,
++			fallback: true,
++		});
+ 		const section = formatExperienceSection(selected);
+ 		if (section === undefined) delete event.systemPromptOptions.sections[EXPERIENCE_SECTION];
+ 		else event.systemPromptOptions.sections[EXPERIENCE_SECTION] = section;
+@@ -341,11 +420,11 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
+ 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+ 			const experience = createExperience({
+ 				kind: params.kind,
+-				tags: params.tags,
+-				trigger: params.trigger,
+-				action: params.action,
+-				evidence: params.evidence,
+-				bounds: params.bounds,
++				tags: params.tags.map((tag) => redact(tag)),
++				trigger: redact(params.trigger),
++				action: redact(params.action),
++				evidence: redact(params.evidence),
++				bounds: redact(params.bounds),
+ 				originCwd: ctx.cwd,
+ 			});
+ 			await withStoreLock(dir, () => appendExperience(file, experience));
+@@ -353,6 +432,34 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
+ 		},
+ 	});
+ 
++	pi.registerTool({
++		name: "rsi_recall",
++		label: "Recall experience",
++		description:
++			"Search reusable experience saved in earlier sessions, across all projects. Use when you need a verified procedure, a known failure mode, or a fact before acting. Returns id, kind, weight, trigger, action, evidence, and validity bounds.",
++		parameters: Type.Object({
++			query: Type.String(),
++			tags: Type.Optional(Type.Array(Type.String())),
++			limit: Type.Optional(Type.Number()),
++		}),
++		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
++			const list = await loadExperiences(file);
++			const selected = recallExperiences(list, params);
++			if (selected.length === 0) {
++				return {
++					content: [{ type: "text", text: "No matching experience. Try a broader query or run /rsi-status." }],
++					details: { ids: [], count: 0 },
++				};
++			}
++			return {
++				content: [
++					{ type: "text", text: `${selected.length} matching experience(s):\n\n${formatRecall(selected)}` },
++				],
++				details: { ids: selected.map((experience) => experience.id), count: selected.length },
++			};
++		},
++	});
++
+ 	pi.registerCommand(options.saveCommand ?? "rsi-remember", {
+ 		description: "Store an experience: kind | when | do | why | valid-only",
+ 		handler: async (args, ctx) => {
+@@ -364,10 +471,10 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
+ 			const experience = createExperience({
+ 				kind: parts[0] as ExperienceKind,
+ 				tags: [],
+-				trigger: parts[1] as string,
+-				action: parts[2] as string,
+-				evidence: parts[3] as string,
+-				bounds: parts.slice(4).join(" | "),
++				trigger: redact(parts[1] as string),
++				action: redact(parts[2] as string),
++				evidence: redact(parts[3] as string),
++				bounds: redact(parts.slice(4).join(" | ")),
+ 				originCwd: ctx.cwd,
+ 			});
+ 			await withStoreLock(dir, () => appendExperience(file, experience));

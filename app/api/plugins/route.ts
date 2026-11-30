@@ -14,6 +14,7 @@ import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security"
 import { getProjectTrustStatus } from "@/lib/project-trust";
 import { isPluginSourceCheckable } from "@/lib/plugin-updates";
 import { invalidateModelRuntimeWithExtensions } from "@/lib/model-runtime";
+import { seedBundledResources } from "@/lib/bundled-resources";
 import type {
   PluginDiagnostic,
   PluginPackageInfo,
@@ -408,6 +409,8 @@ export async function GET(req: Request) {
   const cwd = searchParams.get("cwd");
   if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
 
+  // The built-in package is staged before the panel lists configured packages.
+  seedBundledResources();
   try {
     const allowedRoots = await getAllowedFileRoots();
     if (!isExistingFilePathAllowed(cwd, allowedRoots)) {

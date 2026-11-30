@@ -32,6 +32,7 @@ import { toolFieldsOfInput, type ToolField } from "@/lib/tool-fields";
 import { parseStreamingJson } from "@earendil-works/pi-ai/utils/json-parse";
 import { imageSource, resultImageFileName } from "@/lib/result-image";
 import { mcpToolLabel, prettyMcpResultText } from "@/lib/mcp-tool-display";
+import { parseRsiUsage } from "@/lib/rsi-ui";
 import type {
   AgentMessage,
   UserMessage,
@@ -318,6 +319,9 @@ export const MessageView = memo(function MessageView({ message, isStreaming, too
     }
     if ((message as CustomMessage).customType === "branch_summary") {
       return <CompactionMessageView message={message as CustomMessage} kind="branch_summary" />;
+    }
+    if ((message as CustomMessage).customType === "rsi-usage") {
+      return <RsiUsageMessage message={message as CustomMessage} />;
     }
     return <CustomMessageView message={message as CustomMessage} cwd={cwd} onOpenFile={onOpenFile} />;
   }
@@ -1984,6 +1988,23 @@ function CompactionFileList({ title, files }: { title: string; files: string[] }
           <li key={file}>{file}</li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+function RsiUsageMessage({ message }: { message: CustomMessage }) {
+  const { t } = useI18n();
+  const summary = parseRsiUsage(message.details);
+  if (summary === undefined) return null;
+  const outcome = summary.outcome === "unknown" ? undefined : t(`rsi.outcome.${summary.outcome}`);
+  return (
+    <div className="rsi-usage-line" title={summary.ids.join("\n")}>
+      <span className="rsi-usage-badge">RSI</span>
+      <span>{t("rsi.usageSummary", { count: summary.injected })}</span>
+      {summary.penalized > 0 && (
+        <span className="rsi-usage-penalized">{t("rsi.usagePenalized", { count: summary.penalized })}</span>
+      )}
+      {outcome !== undefined && <span className="rsi-usage-outcome">{outcome}</span>}
     </div>
   );
 }

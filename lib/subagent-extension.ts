@@ -8,11 +8,15 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
   SUBAGENT_CONTROL_TOOL_NAMES,
+  readSubagentRun,
   type SubagentProfile,
   type SubagentRunInfo,
 } from "./subagents";
 import { MAX_SUBAGENT_INPUT_BYTES, MAX_SUBAGENT_INPUT_FILES } from "./subagent-input";
 import { worktreeHasUncommittedFiles } from "./worktree";
+import { getSessionEntries, listAllSessions } from "./session-reader";
+import { collectSubagentRuns } from "./subagent-collection";
+import { summarizeRuns } from "./subagent-aggregation";
 
 export const HOST_SUBAGENT_EXTENSION_NAME = "pi-web-subagents";
 const HOST_SUBAGENT_EXTENSION_PATH = `<inline:${HOST_SUBAGENT_EXTENSION_NAME}>`;
@@ -450,6 +454,37 @@ export function createSubagentExtension(
             return { content: [{ type: "text", text: `Steering message sent to ${params.agent_id}.` }], details: undefined };
           } catch (error) {
             return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }], details: undefined, isError: true };
+          }
+        },
+      }));
+
+      pi.registerTool(defineTool({
+        name: "collect_subagent_results",
+        label: "Collect agent results",
+        description: "Gather every subagent dispatched in this session into ONE structured report. Use after delegating several tasks to collect and relay their results together, instead of calling get_subagent_result repeatedly. Reports honest status (completed/failed/still running) per agent. Calling it again later collects newly finished agents.",
+        promptSnippet: "Aggregate all subagent results in this session into a single report",
+        exposure: SUBAGENT_TOOL_EXPOSURE,
+        parameters: Type.Object({}),
+        async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
+          const parentId = ctx?.sessionManager?.getSessionId?.();
+          if (!parentId) {
+            return { content: [{ type: "text", text: "collect_subagent_results is unavailable: no parent session id." }], details: undefined, isError: true };
+          }
+          try {
+            const runs = await collectSubagentRuns(parentId, {
+              listSessions: () => listAllSessions(),
+              readEntries: (path) => getSessionEntries(path),
+              readRun: (id, path) => readSubagentRun(getSessionEntries(path), id, path),
+              getLive: (id) => runtime.get(id),
+            });
+            // Mark terminal runs consumed so the async notification path does
+            // not duplicate a report the commander already received here.
+            for (const run of runs) {
+              if (TERMINAL_SUBAGENT_STATUSES.has(run.status)) runtime.markResultConsumed(run);
+            }
+            return { content: [{ type: "text", text: summarizeRuns(runs) }], details: undefined };
+          } catch (error) {
+            return { content: [{ type: "text", text: `Failed to collect subagent results: ${error instanceof Error ? error.message : String(error)}` }], details: undefined, isError: true };
           }
         },
       }));

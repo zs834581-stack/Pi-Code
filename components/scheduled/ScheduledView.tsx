@@ -6,6 +6,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { formatRelativeTime } from "@/lib/i18n/format";
 import { apiErrorText, scheduledApi } from "@/lib/scheduled-tasks/client";
 import type { ScheduledRun, ScheduledTaskView } from "@/lib/scheduled-tasks/types";
+import { windowCrossesMidnight } from "@/lib/scheduled-tasks/window";
 import { ScheduledRunHistory } from "./ScheduledRunHistory";
 import { ScheduledTaskEditor } from "./ScheduledTaskEditor";
 import { TOOL_PRESET_KEYS, canWrite, describeSchedule, formatDateTime, taskStatus } from "./scheduled-helpers";
@@ -158,6 +159,9 @@ export function ScheduledView({ projectRoots, defaultCwd, onBrowseFolder, onOpen
                         <span className="scheduled-hint">{describeSchedule(task.schedule, t, locale)}</span>
                       </span>
                       <span className="scheduled-card-meta">
+                        {task.rsiIntent && task.rsiIntent !== "none" && (
+                          <span className="scheduled-tag scheduled-tag--rsi">{t("scheduled.rsi.badge")}</span>
+                        )}
                         <span className={`scheduled-tag scheduled-tag--${status}`}>{statusLabel(task)}</span>
                         <span className="scheduled-hint">
                           {task.nextRunAt ? `${t("scheduled.nextRun")}: ${formatDateTime(task.nextRunAt, locale)}` : `${t("scheduled.lastRun")}: ${lastRunText(task)}`}
@@ -228,6 +232,27 @@ export function ScheduledView({ projectRoots, defaultCwd, onBrowseFolder, onOpen
               </div>
               <div><dt>{t("scheduled.field.model")}</dt><dd>{selected.model ? `${selected.model.provider}/${selected.model.modelId}` : t("scheduled.model.default")}{selected.thinkingLevel ? ` · ${selected.thinkingLevel}` : ""}</dd></div>
               <div><dt>{t("scheduled.field.timeLimit")}</dt><dd>{t("scheduled.timeLimit.minutes", { count: selected.maxDurationMin })}</dd></div>
+              <div>
+                <dt>{t("scheduled.field.window")}</dt>
+                <dd>
+                  {selected.window === undefined
+                    ? t("scheduled.window.none")
+                    : `${t("scheduled.window.range", {
+                        start: selected.window.start,
+                        end: selected.window.end,
+                        zone: selected.window.timezone,
+                      })}${windowCrossesMidnight(selected.window) ? ` · ${t("scheduled.window.crossesMidnight")}` : ""}`}
+                </dd>
+              </div>
+              {selected.rsiIntent && selected.rsiIntent !== "none" && (
+                <div>
+                  <dt>{t("scheduled.rsi.title")}</dt>
+                  <dd>
+                    <span className="scheduled-tag scheduled-tag--rsi">{t(`scheduled.rsi.${selected.rsiIntent}`)}</span>
+                    {selected.rsiSkill ? <span className="scheduled-mono"> · {selected.rsiSkill}</span> : null}
+                  </dd>
+                </div>
+              )}
             </dl>
 
             <section className="scheduled-section">

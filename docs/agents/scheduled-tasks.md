@@ -36,9 +36,23 @@ Design record: [ADR 0007](../adr/0007-scheduled-tasks.md). Full spec and impleme
   `error` string stays as the fallback and for provider messages, which have no code.
   `autoPausedReason` is the error of the run that paused the task; the page composes the sentence.
 - `task-input.ts` is the only place input is validated. `acknowledgeUnattendedWrites` is required
-  when a task is created with, or moved to, a preset that can write.
+  when a task is created with, or moved to, a preset that can write. A window without a `timezone`
+  inherits the cron schedule's zone (and `systemTimezone()` for manual/once tasks), so an edit that
+  changes both the schedule and the window picks up the new zone.
 - `run-index.ts` maps `sessionId` to its run for `/api/sessions` (rebuilt after any run event, or
   after 5 s because another process can append runs).
+- `window.ts` is a maintenance window for a task (`ScheduledTask.window`): `{ start, end, timezone }`
+  as `"HH:MM"` plus an IANA zone, `end` earlier than `start` meaning it runs past midnight. Pure, so
+  `decideSlot()` and the input validator share it. The window is checked against **now** (the moment a
+  run would start) and an out-of-window slot is **dropped, not delayed** — a window that only filtered
+  slot times would still let a catch-up start the 03:00 job at noon. The drop is recorded with
+  `skipReason: "outside-window"`, and the run history says so.
+- `rsi-runner.ts` runs a task whose `rsiIntent` is not `none`. `executeRun` branches before it
+  starts a session, so an RSI run **creates no session and sends no prompt** (no tokens, no empty
+  chats); the task's time limit still applies and reports `time-limit`. `consolidate` /
+  `extract` / `improve` map onto the same functions the RSI settings panel calls, and `improve`
+  reuses `runImproveForProject` so a scheduled run is gated exactly like a manual one. See
+  [rsi.md](rsi.md).
 - Routes: `app/api/scheduled-tasks/**` (list, create, edit, delete, run now, runs, seen, cron
   preview, SSE). Writes use `isApiRequestAllowed` and `hasJsonContentType` like the other settings routes.
 
@@ -49,7 +63,15 @@ Design record: [ADR 0007](../adr/0007-scheduled-tasks.md). Full spec and impleme
   reads each task's latest run, because events only cover runs this window saw start.
 - `components/scheduled/`: `ScheduledSidebarRow`, `ScheduledView` (list, detail, delete dialog),
   `ScheduledTaskEditor`, `ScheduledRunHistory`, `scheduled-helpers.ts`.
-  `lib/scheduled-tasks/schedule-presets.ts` converts between the editor's presets and cron.
+  `lib/scheduled-tasks/schedule-presets.ts` converts between the editor's presets and cron. When a
+  task carries an RSI intent the editor hides the prompt field, offers the target skill for
+  `improve`, and the list card and detail pane show an RSI badge.
+- The same file holds `RSI_PRESETS` (`Nightly improve` = `0 3 * * *` + `improve` + no tools + 30 min,
+  `Hourly consolidate` = `0 * * * *` + `consolidate` + 20 min). One click fills name/cron/intent/
+  tools/time limit and leaves the form editable; an `improve` schedule that fires more often than
+  daily only *warns*, because every run replays the whole eval corpus.
+- The editor's maintenance-window field is a checkbox plus two `<input type="time">`; the detail
+  pane prints the window (with "ends the next day" when it wraps), or "Any time" when there is none.
 - AppShell shows `ScheduledView` over the chat area without unmounting the chat, and makes the
   chat `inert` meanwhile. `?view=scheduled` keeps it open across reloads. Picking a session or
   starting a new one closes it; the cold-start restore does not (`scheduledOpenRef`), and does not

@@ -1,8 +1,14 @@
 name: Desktop test build
 
-# Builds installers for hand-testing and uploads them as workflow artifacts.
-# Nothing is published: no release, no tag, no updater manifest, so the
-# in-app updater never sees these builds.
+# Builds installers for hand-testing. By default they are attached to a single
+# rolling *prerelease* ("test-build") as Release assets, because Release assets
+# do not count towards Actions artifact storage (a billing-account-wide 500 MB
+# allowance on GitHub Free, shared with Packages and every repository owned by
+# the account). distribution=artifact keeps the old upload-artifact path.
+#
+# The rolling release is a prerelease, so /releases/latest never returns it: the
+# in-app updater and the version card are unaffected. No tag, no updater
+# manifest and no signed latest.json are published by this workflow.
 on:
   workflow_dispatch:
     inputs:
@@ -14,36 +20,198 @@ on:
         description: "Build with native popup menus on (off sets NEXT_PUBLIC_NATIVE_POPUP_MENUS=0)"
         type: boolean
         default: true
+      upload_installers:
+        description: "Publish the built installers (off builds without publishing anything)"
+        type: boolean
+        default: true
+      distribution:
+        description: "Where to publish. Release assets avoid the Actions artifact storage quota."
+        type: choice
+        options:
+          - release
+          - artifact
+        default: release
+      platforms:
+        description: "Which installers to build. A single platform uses far less artifact storage."
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+        default: all
+      prune_scope:
+        description: "Delete all repository artifacts before building, or only old installers"
+        type: choice
+        options:
+          - all
+          - installers-only
+        default: all
 
 permissions:
   contents: read
 
 jobs:
+  # GitHub Actions artifact storage is a billing-account-wide allowance (500 MB
+  # on GitHub Free, shared with GitHub Packages and every repository the account
+  # owns). Three installers per run (dmg + deb + exe), retained for 14 days,
+  # filled the quota and made upload-artifact fail with "Artifact storage quota
+  # has been hit". Free the space once before any build job starts uploading.
+  # This is a separate job rather than a step in each matrix leg, so a later leg
+  # cannot delete an installer an earlier leg just uploaded in the same run.
+  #
+  # CI's e2e-failure diagnostics also count towards the same quota, so the
+  # default scope deletes every live artifact in this repository, not just the
+  # pi-agent-* installers. Use prune_scope=installers-only to keep diagnostics.
+  prune:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete previous artifacts
+        uses: actions/github-script@v7
+        env:
+          PRUNE_SCOPE: ${{ inputs.prune_scope }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const scope = process.env.PRUNE_SCOPE || "all";
+            const artifacts = await github.paginate(
+              github.rest.actions.listArtifactsForRepo,
+              { owner, repo, per_page: 100 },
+            );
+            const live = artifacts.filter((item) => !item.expired);
+            const stale = scope === "all"
+              ? live
+              : live.filter((item) => item.name.startsWith("pi-agent-"));
+            const kept = live.filter((item) => !stale.includes(item));
+            let freed = 0;
+            for (const item of stale) {
+              freed += item.size_in_bytes;
+              core.info(`Deleting ${item.name} (${item.size_in_bytes} bytes)`);
+              await github.rest.actions.deleteArtifact({
+                owner, repo, artifact_id: item.id,
+              });
+            }
+            for (const item of kept) {
+              core.info(`Kept: ${item.name} (${item.size_in_bytes} bytes)`);
+            }
+            core.info(
+              `Freed ${freed} bytes (${(freed / 1048576).toFixed(1)} MiB) ` +
+              `from ${stale.length} of ${live.length} live artifacts (scope: ${scope}).`,
+            );
+            core.notice(
+              "Artifact storage is a billing-account-wide allowance, shared with GitHub " +
+              "Packages and every repository you own. If uploads still fail, delete " +
+              "artifacts in other repositories (and Packages), or add a payment method " +
+              "under Settings > Billing to lift the hard block.",
+            );
+
+  # A job-level `if` cannot read the matrix context, so build the include list
+  # in a tiny job and feed it to the matrix with fromJSON. Choosing one platform
+  # then truly skips the other runners instead of building them and discarding
+  # the result.
+  select-platforms:
+    needs: prune
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      include: ${{ steps.select.outputs.include }}
+    steps:
+      - name: Select matrix legs
+        id: select
+        shell: bash
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          node - <<'NODE' >> "$GITHUB_OUTPUT"
+          const all = [
+            {
+              platform: "macos",
+              runner: "macos-26",
+              target: "aarch64-apple-darwin",
+              args: "--target aarch64-apple-darwin --bundles dmg",
+              mac_arch: "arm64",
+            },
+            {
+              platform: "macos",
+              runner: "macos-26",
+              target: "x86_64-apple-darwin",
+              args: "--target x86_64-apple-darwin --bundles dmg",
+              node_arch: "x64",
+              mac_arch: "x86_64",
+            },
+            {
+              platform: "linux",
+              runner: "ubuntu-24.04",
+              target: "x86_64-unknown-linux-gnu",
+              args: "--target x86_64-unknown-linux-gnu --bundles deb",
+            },
+            {
+              platform: "windows",
+              runner: "windows-latest",
+              target: "x86_64-pc-windows-msvc",
+              args: "--target x86_64-pc-windows-msvc --bundles nsis",
+            },
+          ];
+          const choice = process.env.PLATFORMS || "all";
+          const include = choice === "all"
+            ? all
+            : all.filter((leg) => leg.platform === choice);
+          if (include.length === 0) {
+            throw new Error(`Unknown platform selection: ${choice}`);
+          }
+          console.log(`include=${JSON.stringify(include)}`);
+          NODE
+
+      # Create the rolling prerelease once, before any matrix leg uploads, so
+      # parallel legs never race to create the same release. This job always
+      # runs (only this step is conditional), so `build` can depend on it even
+      # when distribution=artifact skips the release entirely.
+      - name: Ensure the rolling prerelease exists
+        if: inputs.upload_installers && inputs.distribution == 'release'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const tag = "test-build";
+            let release;
+            try {
+              const result = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+              release = result.data;
+              core.info(`Rolling prerelease ${tag} exists (${release.html_url}).`);
+            } catch (error) {
+              if (error.status !== 404) throw error;
+              const result = await github.rest.repos.createRelease({
+                owner, repo,
+                tag_name: tag,
+                name: "Rolling test build",
+                target_commitish: context.sha,
+                prerelease: true,
+                body: [
+                  "Rolling hand-test installers produced by the Desktop test build workflow.",
+                  "Assets are replaced on every run. This is a prerelease: the in-app updater",
+                  "and the version card ignore it (/releases/latest returns only stable releases).",
+                ].join(" "),
+              });
+              release = result.data;
+              core.info(`Created rolling prerelease ${tag} (${release.html_url}).`);
+            }
+            if (!release.prerelease) {
+              throw new Error(
+                `Release ${tag} is stable; refusing to publish test installers there.`,
+              );
+            }
+
   build:
+    needs: [prune, select-platforms]
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-26
-            target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin --bundles dmg
-            mac_arch: arm64
-          # Intel Macs: cross-compiled on the Apple Silicon runner (the only
-          # one with the macOS 26 SDK). The bundled server runs the Node that
-          # built it (prepare-desktop copies process.execPath), so this job
-          # installs an x64 Node and runs it under Rosetta; npm ci then also
-          # picks the x64 optional native packages.
-          - runner: macos-26
-            target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin --bundles dmg
-            node_arch: x64
-            mac_arch: x86_64
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-gnu
-            args: --target x86_64-unknown-linux-gnu --bundles deb
-          - runner: windows-latest
-            target: x86_64-pc-windows-msvc
-            args: --target x86_64-pc-windows-msvc --bundles nsis
+        include: ${{ fromJSON(needs.select-platforms.outputs.include) }}
     runs-on: ${{ matrix.runner }}
     env:
       NEXT_PUBLIC_NATIVE_POPUP_MENUS: ${{ inputs.native_popup_menus && '1' || '0' }}
@@ -110,6 +278,14 @@ jobs:
         if: runner.os == 'Windows' || runner.os == 'Linux'
         run: cargo test --release --manifest-path src-tauri/Cargo.toml --lib --target ${{ matrix.target }}
 
+      # tauri.conf.json ships `version: "pi-agent-desktop-package.json"` (a path
+      # to the desktop package manifest). Tauri validates that base config field
+      # before the --config override below is merged, so an unresolved path fails
+      # config validation. Resolve it to a real semver here first; the --config
+      # step then overrides it with the test-suffixed version.
+      - name: Resolve Tauri version from package manifest
+        run: node scripts/set-tauri-version.mjs
+
       # No updater key here: artifacts for the updater are switched off, and the
       # public key is not embedded, so the build cannot accept an update.
       - name: Build installer
@@ -121,6 +297,7 @@ jobs:
             --config "{\"version\":\"${{ steps.version.outputs.value }}\",\"bundle\":{\"createUpdaterArtifacts\":false}}"
 
       - name: Upload installer
+        if: inputs.upload_installers && inputs.distribution == 'artifact'
         uses: actions/upload-artifact@v7
         with:
           name: pi-agent-${{ steps.version.outputs.value }}-${{ matrix.target }}
@@ -129,4 +306,43 @@ jobs:
             src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
             src-tauri/target/${{ matrix.target }}/release/bundle/nsis/*.exe
           if-no-files-found: error
-          retention-days: 14
+          # Short retention: these are hand-test builds, not release assets.
+          # Stale installers are what exhausted the account artifact quota.
+          retention-days: 3
+
+      # Release assets are not billed as Actions artifact storage, so this path
+      # succeeds even when the account-wide artifact quota is exhausted.
+      - name: Publish installer to the rolling prerelease
+        if: inputs.upload_installers && inputs.distribution == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: test-build
+          TARGET: ${{ matrix.target }}
+        run: |
+          shopt -s nullglob
+          files=(
+            "src-tauri/target/$TARGET/release/bundle/dmg/"*.dmg
+            "src-tauri/target/$TARGET/release/bundle/deb/"*.deb
+            "src-tauri/target/$TARGET/release/bundle/nsis/"*.exe
+          )
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No installer was produced for $TARGET"
+            exit 1
+          fi
+          printf 'Publishing: %s\n' "${files[@]}"
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
+          echo "Download the installer from:"
+          gh release view "$RELEASE_TAG" --json url --jq .url
+
+      - name: Explain publishing failures
+        if: failure() && inputs.upload_installers
+        shell: bash
+        run: |
+          echo "::error::Publishing the installer failed. See the step above for the exact cause."
+          echo "If distribution=artifact: Actions artifact storage is a billing-account-wide quota (500 MB on GitHub Free), shared with GitHub Packages and every repository the account owns."
+          echo "Check the 'Delete previous artifacts' job log for how many bytes were freed; a green prune with 'from 0 of N' means the token lacks actions: write."
+          echo "Then delete artifacts in other repositories / Packages, or add a payment method under Settings > Billing."
+          echo "If distribution=release: confirm Settings > Actions > General > Workflow permissions allows contents: write, and that the 'test-build' release is a prerelease."
+          echo "To finish a build right now: re-run with distribution=release (default), platforms=windows, or upload_installers=false (no publishing at all)."

@@ -10,6 +10,9 @@ const agentDir = join(root, "agent");
 const cwd = join(root, "project");
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = agentDir;
+// This suite asserts the panel with only the packages it creates itself.
+const previousBundledDir = process.env.PI_WEB_BUNDLED_DIR;
+process.env.PI_WEB_BUNDLED_DIR = join(root, "no-bundled");
 await mkdir(join(agentDir, "extensions"), { recursive: true });
 await mkdir(cwd);
 await writeFile(join(agentDir, "extensions", "rtk.ts"), "export default () => {};\n");
@@ -22,6 +25,8 @@ allowFileRoot(cwd);
 after(async () => {
   if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
   else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+  if (previousBundledDir === undefined) delete process.env.PI_WEB_BUNDLED_DIR;
+  else process.env.PI_WEB_BUNDLED_DIR = previousBundledDir;
   await rm(root, { recursive: true, force: true });
 });
 

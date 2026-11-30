@@ -1,0 +1,86 @@
+/**
+ * Versions the world rejected, and the guard that keeps them from coming back.
+ *
+ * `rsi-regression` restores a skill after two real sessions fail with one of its
+ * lessons penalised. That fixes the file, but not the loop: the lessons it
+ * carried are released again, the proposer reads the same evidence, and the most
+ * likely next proposal is the text that was just rolled back. A round that
+ * re-promotes identical bytes would keep spending replay budget to relearn the
+ * same rejection.
+ *
+ * This sidecar is the memory of that refusal. It is deliberately separate from
+ * both `rsi-regression` (which writes it) and `rsi-harness-improve` (which reads
+ * it) so neither has to import the other — the judge and the player stay apart.
+ */
+import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
+
+/** Sidecar of versions the world rejected, read by the re-promotion guard. */
+export const REVERTS_FILE = "reverts.jsonl";
+
+/**
+ * How long rejected bytes stay refused.
+ *
+ * The loop's proposer regenerates from the same lessons, so the round after a
+ * rollback is exactly when the same text would come back. A week is long enough
+ * to break that same-day loop and short enough that a genuinely fixed workspace
+ * (new dependency, corrected contract) can try again.
+ */
+export const RE_PROMOTION_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+
+export interface RevertRecord {
+	at: string;
+	/** Skill folder, the same key `reuse.jsonl` uses. */
+	skill: string;
+	improvementId: string;
+	/** Hash of the bytes the promotion wrote; identical bytes are refused. */
+	hash: string;
+}
+
+export async function recordRevert(dir: string, record: RevertRecord): Promise<void> {
+	await mkdir(dir, { recursive: true });
+	await appendFile(join(dir, REVERTS_FILE), `${JSON.stringify(record)}\n`, "utf8");
+}
+
+export async function readReverts(dir: string): Promise<RevertRecord[]> {
+	const text = await readFile(join(dir, REVERTS_FILE), "utf8").catch(() => "");
+	const records: RevertRecord[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (trimmed.length === 0) continue;
+		try {
+			const value = JSON.parse(trimmed) as Partial<RevertRecord>;
+			if (typeof value.skill !== "string" || typeof value.hash !== "string") continue;
+			records.push({
+				at: typeof value.at === "string" ? value.at : "",
+				skill: value.skill,
+				improvementId: typeof value.improvementId === "string" ? value.improvementId : "",
+				hash: value.hash,
+			});
+		} catch {
+			// Torn line: keep the rest.
+		}
+	}
+	return records;
+}
+
+/**
+ * The revert that should stop this write, if any.
+ *
+ * Bytes must match exactly: a different body is a different experiment and is
+ * allowed to run. The skill name must match too — the same text in another
+ * project's skill carries no evidence about this one.
+ */
+export function revertWithin(
+	records: readonly RevertRecord[],
+	input: { skill: string; hash: string; now?: Date; windowMs?: number },
+): RevertRecord | undefined {
+	const now = (input.now ?? new Date()).getTime();
+	const windowMs = input.windowMs ?? RE_PROMOTION_COOLDOWN_MS;
+	return records.find((record) => {
+		if (record.skill !== input.skill || record.hash !== input.hash) return false;
+		const at = Date.parse(record.at);
+		// An unparseable timestamp is treated as fresh: refusing is the safe side.
+		return Number.isNaN(at) || now - at < windowMs;
+	});
+}

@@ -14,6 +14,7 @@ import { sessionPathKey } from "./session-path";
 import { skillExpansionToCommand } from "./slash-display";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./tool-result-images";
 import { projectToolResultDetails, slimToolResultMessage } from "./tool-result-details";
+import { formatRsiUsageLine, parseRsiUsage } from "./rsi-ui";
 import { openSlimSessionManager } from "./session-slim-load";
 import { resolveProject, type ProjectInfo } from "./worktree";
 import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
@@ -285,6 +286,8 @@ function mapScannedSession(
           : {}),
     transient: false,
     ...(detailsPending ? { detailsPending: true } : {}),
+    ...(scanned.orchestrationRoot ? { orchestrationRoot: true } : {}),
+    ...(scanned.groupRoot ? { groupRoot: true } : {}),
   };
 }
 
@@ -1093,6 +1096,21 @@ function entryToUiMessage(
         details: entry.details,
         timestamp: parseEntryTimestamp(entry.timestamp),
       };
+    case "custom": {
+      // Only the embedded RSI extension's usage marker is chat-visible. Other
+      // custom entries (state markers, extension storage) stay out of history.
+      if (entry.customType !== "rsi-usage") return null;
+      const summary = parseRsiUsage(entry.data);
+      if (summary === undefined) return null;
+      return {
+        role: "custom",
+        customType: "rsi-usage",
+        content: formatRsiUsageLine(summary),
+        display: true,
+        details: summary,
+        timestamp: parseEntryTimestamp(entry.timestamp),
+      };
+    }
     default:
       return null;
   }

@@ -1,0 +1,69 @@
+# pi-rsi upstream copy
+
+`lib/pi-rsi/` vendors `packages/pi-rsi/src` from the pi checkout. The files
+below are verbatim upstream copies except for the patches in `patches/`,
+which are applied in filename order. Do not hand-edit a vendored file
+without regenerating its patch: `node scripts/sync-pi-rsi.mjs --check`
+fails when a hash here no longer matches the file.
+
+Fork-only behavior stays outside this directory, in `lib/rsi-*.ts`. That
+includes the RSI settings panel and API, pending replay plus consolidation,
+and the in-process replay runner used when no `pi` CLI exists. Those files
+are not compared against upstream and need no patch.
+
+Static checks: this directory is linted by Biome (`npm run lint:rsi`), not
+ESLint. `biome.json` turns the **formatter off** for this tree on purpose —
+reformatting would change every hash in the table below and fight the patch
+machinery. Never run `biome format --write` (or `biome check --write`) on
+`lib/pi-rsi/`; fix the code, then regenerate the patch and hash instead.
+
+- Source: `pi-1.4.0-source.tar -> packages/pi-rsi/src`
+- Commit: `0ec0feb713bf94f029062254cb21226c2274b7e2`
+- Copied: 2026-10-27
+- Files: 28
+- Patches: 8
+
+## Local patches
+
+Each patch is a unified diff against the upstream file. Keep it small enough
+to replay on the next pi release; fork-only behavior belongs in `lib/rsi-*.ts`.
+
+- `patches/extension.ts.patch` - Redacts `trigger`/`action`/`evidence`/`bounds`/`tags` before `rsi_remember` and `/rsi-remember` write, adds the `rsi_recall` tool, and lets automatic recall opt into the rotation fallback (`fallback: true`) so a prompt that shares no token with any lesson still injects the least-exposed ones. Intended for upstream sync.
+- `patches/improve/replay.ts.patch` - Types the replay environment as `NodeJS.ProcessEnv` for `@types/node` 25. Runtime behavior is unchanged.
+- `patches/improve/evalset.ts.patch` - Exports `validateTask` so fork glue (`lib/rsi-eval-ingest.ts`) can re-validate a solidified eval case through the same path the pipeline uses, and threads the `split` provenance field through task validation so train/gate/sealed cases survive a solidify→reload round-trip. Intended for upstream sync.
+- `patches/improve/types.ts.patch` - Adds the `EvalSplit` (`train`/`gate`/`sealed`) provenance division to eval tasks/results, plus `ImprovementIdentity`, `ImprovementControl`, and the `sealedSummary`/`sealedDetail`/`identity`/`control` report fields for the R8/R9/R10 credible-gain work. Intended for upstream sync.
+- `patches/improve/gate.ts.patch` - Rejects a candidate gain that falls within the measured noise band (2σ of the control-run pass-rate spread), so promotion cannot be driven by run-to-run variance (R10). Intended for upstream sync.
+- `patches/improve/run.ts.patch` - Splits evals into a gated feedback set (train+gate) and a held-out sealed set (reported only), records run provenance identity, and optionally measures a noise baseline by replaying the unmodified skill `PI_RSI_EVAL_CONTROL_RUNS` times (R8/R9/R10). Intended for upstream sync.
+- `patches/score.ts.patch` - Splits CJK runs into overlapping bigrams so a Chinese prompt can recall a Chinese lesson by partial overlap (the whitespace split left a whole sentence as one token, making 44% of a real store unreachable), scales a bigram below a whole word, drops a coincidental single-`action` overlap that used to inject an unrelated lesson, and adds the opt-in rotation fallback that walks the least-injected lessons when nothing matches, preferring this project and spilling over to the wider store only to fill the rotation, and — when a project owns no lessons at all — tries a *relevant* cross-project match before rotating, at a floor (8) no single term can reach, because an in-project-only search returned nothing for 12/12 real prompts against a 418-row store. Intended for upstream sync.
+- `patches/types.ts.patch` - Adds the optional `fallback` flag to `ExperienceQuery` so only automatic recall rotates; an explicit `rsi_recall` search stays exact. Intended for upstream sync.
+
+## SHA-256
+
+ddaccd1b702154369940e8bd217b1d12a106a29de2d3b4511f137e4678683cf6  attribution.ts
+c15abd59d70240274bdb22f1923679f3ff6c2b02c1b1a9df2a355397f9d00bda  config.ts
+da51359e2d1c4183b6d94f644b26a07b4bf8524c159980f9d8ebfa730f0d29d5  consolidate.ts
+55fefde4af78568febf08a7a9ce3c9e287b6ed193006d8e6cb8e0627bc879e15  credit.ts
+0363984ab4ed3f1d978ae69439fc6b2ec6c6e05b95dbc8a3b682edbdd78811ef  episode.ts
+012be960687e403d614b9db0b7db2ae83795820e0a33e527b3d91f23442f6f45  extension.ts
+7065426c74e199cd6927ef9a510870c18469432a1f2d2748ecc7fb23d9b756b6  extract.ts
+bffa08c07612ea55f114ca9a1ddef3249d34d11e9aabe5e538c8a19ea7ed505b  format.ts
+1b50b4b7753552768eb3a299b41f648c16020c4fcc3e17fdf1e1736a45c5ac4a  gate-cli.ts
+749db1c40a020ff73cad673670b4a0d0337ce28cfba5aec45de0f6765003d1bb  gate.ts
+484ef9263319cbed0ea418dce43d74e73096810286d4a3c5afd17f11871a55b9  improve/checks.ts
+71f2637376ec9e7209676503865ed9ab7339300db3e9c923ea4c6bae07e93016  improve/config.ts
+aa4e21ea7aac46b96f7147bc4469719633fd9a2396a09a92aa4df00342161111  improve/evalset.ts
+bea2aa08281e3e02f72cd08684295cd7f476e89f2ce506c864146872fa58e845  improve/gate.ts
+b4b67ec9e422c7c092b6e1e1d2b0510e7968d88c84530e4d8e400cf2e106ff0f  improve/judge.ts
+6c8c17c0a3c22f23185f4f5a4c6b38069013201bd221b092a7d65abebc960d5d  improve/promote.ts
+d0c5adf48c8df44056cc27d48a82540259dce69f4c0f031619cd3a44ae6e7330  improve/proposal.ts
+d3c300566cdef2b38641b10b50452390daa1ecc516c02c83e9b6195b2bcf704f  improve/replay.ts
+f8941dc5c37719afafdd61bacfd8d01f254c8f266b566c0b5289a002f9e9a974  improve/run.ts
+27a803f342bc93e879f83b62f59253d769a172704436d42416912d7cd507dcfb  improve/skill-block.ts
+0b6d78f19deb2c448ce51587f7421d0a062d03808702cc0b99bacff2797b517f  improve/types.ts
+2037e7193ddd09dfde280e40c511d294cc8aa9f0f5a6dd2337fef033c5b09a9f  index.ts
+06d11d2224449ec1d697faff42e258e6f38e998d62d46423dd8cccae4c25b53a  lock.ts
+df5bf6312201eb21d62f6b3f5272fbb60b0c18508271f0d3597d7ce123fa2937  merge.ts
+d6017b5eb46ef26241b7afa9ab63d4e854f18d100a6f0b09c9c5ea210c34a7ff  redact.ts
+2d9a9d241c65d75fa57d07181c69667ded206546476e5f9e8f16eb30a9021d75  score.ts
+4d7da0a4dec835b855016ac99820102e26eb64a4af6c714f8b3e7201ab4ab4c9  store.ts
+54fcd0e407c6bfe541365d670e103a2b1df80a0adef370e3546ea9bbcc0d69e5  types.ts
