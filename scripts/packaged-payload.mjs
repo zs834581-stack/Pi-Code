@@ -42,8 +42,13 @@ export const PAYLOAD_RULES = [
     // Anchored on "Bearer ": a bare `ak_` sweep drowns in `ak_malloced` /
     // `ak_Slovakia` / `ak_ordering` symbols inside node.exe, libvips.dll and
     // the pdb files, which is why no path allowlist is needed for those.
+    // The match then demands key material after the prefix: this repo's own
+    // docs (AGENTS.md, docs/agents/fork-desktop.md) quote the bare `Bearer
+    // ak_` shape when describing THIS rule, and a prefix in prose is not a
+    // token. Real keys (and the payload canary) carry long `ak_...` material,
+    // so a token still cannot slip through as documentation.
     needle: "Bearer ak_",
-    matchesContent: (text) => text.includes("Bearer ak_"),
+    matchesContent: (text) => /Bearer ak_[A-Za-z0-9_-]{4}/.test(text),
   },
   {
     id: "private-key",
