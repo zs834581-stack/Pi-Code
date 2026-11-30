@@ -242,6 +242,21 @@ unaffected — all of it is fork glue.
   and it replays through the same `executeAutoLearnAction` the original rule used — no second
   pipeline. Retries deliberately skip cooldown / max-per-day: those bound *new* rounds, and applying
   them to a recovery would postpone it forever.
+- `lib/rsi-telemetry-backfill.ts` + `npm run rsi:backfill` — one-time bridge for sessions that
+  predate the recall writer. The vendored extension has always logged each injection as a
+  `rsi-usage` session entry, but the live hook only walks the *current* branch, so a store upgraded
+  in place keeps its injections and loses their adoption evidence (measured: 105 usage entries,
+  427 injected ids, `recall.jsonl` absent, `adopted` 0/418). The backfill extracts those entries,
+  derives adoption with the same `adoptedIds` rule (completed and unpenalised only), and credits
+  only ids whose logged adoption exceeds the stored counter. Keyed by session entry id, so a second
+  pass is a no-op. Dry-run by default, `--apply` required. It deliberately does **not** backfill
+  `reuse.jsonl`: a transcript that mentions a SKILL.md path is not proof a skill was loaded, and
+  fabricating reuse rows would make the funnel look healthy on evidence it cannot support.
+- `npm run rsi:doctor` (`scripts/rsi-loop-doctor.mjs`) — reports the four things that make the loop
+  look dead, with evidence rather than guesses: provider reachability (a real one-token call to the
+  configured default model, keys never printed), telemetry row counts, lesson freshness vs. the
+  file's mtime (a backfill rewrites the file without learning anything new), pending backlog, and
+  how many gate cases have provenance. Always exit 0 — it diagnoses, it does not gate.
 
 ## Cold start (`lib/rsi-eval-seeds.ts`)
 

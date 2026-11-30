@@ -728,6 +728,19 @@ no roadmap.
 
 ## Change log
 
+- 2026-11-30 — **loop diagnosis + telemetry backfill** (user-directed fixes 1→3, re-measured).
+  Re-checking the three "stuck" observations against the live store found one real gap, one
+  self-healed environment fault, and one non-defect: (1) `recall.jsonl`/adoption had no writer until
+  the loop-closure wave, so 105 historical `rsi-usage` entries (427 injected ids) left `adopted`
+  at 0/418 — added `lib/rsi-telemetry-backfill.ts` + `npm run rsi:backfill` (dry-run by default,
+  entry-id keyed, idempotent, no `reuse.jsonl` fabrication); on the real store, 105 recall rows and
+  57 credited adoptions, second pass adds 0. (2) `improve-on-session`'s 11-29 `ENOTFOUND
+  apihub.agnes-ai.com` was a transient DNS fault — the configured Agnes endpoint now answers
+  HTTP 200 on a real model call, no config change made. (3) lesson freshness stopping at 11-25 is
+  an input problem, not a code bug: the recent sessions are WorkBuddy subagent sessions, not V6
+  runtime turns; `auto-learn` cross-day reset, `before_agent_start`/`agent_settled` pairing and
+  `pickContextModel` were all verified correct. Added `npm run rsi:doctor` for a repeatable,
+  evidence-based check of all four. `lib/rsi-*.test.mjs` 469/469; 3 new backfill tests.
 - 2026-11-30 — **measured-surface pass** (user-directed fixes 1→4). The loop existed but every
   gate case was demoted and both replay arms were identical by construction: (1) `ensureTraceEvals`
   now repairs `trace-policy` provenance on an existing probe file instead of skipping forever, and
