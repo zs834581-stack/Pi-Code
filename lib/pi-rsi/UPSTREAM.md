@@ -34,7 +34,7 @@ to replay on the next pi release; fork-only behavior belongs in `lib/rsi-*.ts`.
 - `patches/improve/types.ts.patch` - Adds the `EvalSplit` (`train`/`gate`/`sealed`) provenance division to eval tasks/results, plus `ImprovementIdentity`, `ImprovementControl`, and the `sealedSummary`/`sealedDetail`/`identity`/`control` report fields for the R8/R9/R10 credible-gain work. Intended for upstream sync.
 - `patches/improve/gate.ts.patch` - Rejects a candidate gain that falls within the measured noise band (2σ of the control-run pass-rate spread), so promotion cannot be driven by run-to-run variance (R10). Intended for upstream sync.
 - `patches/improve/run.ts.patch` - Splits evals into a gated feedback set (train+gate) and a held-out sealed set (reported only), records run provenance identity, and optionally measures a noise baseline by replaying the unmodified skill `PI_RSI_EVAL_CONTROL_RUNS` times (R8/R9/R10). Intended for upstream sync.
-- `patches/score.ts.patch` - Splits CJK runs into overlapping bigrams so a Chinese prompt can recall a Chinese lesson by partial overlap (the whitespace split left a whole sentence as one token, making 44% of a real store unreachable), scales a bigram below a whole word, drops a coincidental single-`action` overlap that used to inject an unrelated lesson, and adds the opt-in rotation fallback that walks the least-injected lessons when nothing matches, preferring this project and spilling over to the wider store only to fill the rotation. Intended for upstream sync.
+- `patches/score.ts.patch` - Splits CJK runs into overlapping bigrams so a Chinese prompt can recall a Chinese lesson by partial overlap (the whitespace split left a whole sentence as one token, making 44% of a real store unreachable), scales a bigram below a whole word, drops a coincidental single-`action` overlap that used to inject an unrelated lesson, and adds the opt-in rotation fallback that walks the least-injected lessons when nothing matches, preferring this project and spilling over to the wider store only to fill the rotation, and — when a project owns no lessons at all — tries a *relevant* cross-project match before rotating, at a floor (8) no single term can reach, because an in-project-only search returned nothing for 12/12 real prompts against a 418-row store. Intended for upstream sync.
 - `patches/types.ts.patch` - Adds the optional `fallback` flag to `ExperienceQuery` so only automatic recall rotates; an explicit `rsi_recall` search stays exact. Intended for upstream sync.
 
 ## SHA-256
@@ -64,6 +64,6 @@ f8941dc5c37719afafdd61bacfd8d01f254c8f266b566c0b5289a002f9e9a974  improve/run.ts
 06d11d2224449ec1d697faff42e258e6f38e998d62d46423dd8cccae4c25b53a  lock.ts
 df5bf6312201eb21d62f6b3f5272fbb60b0c18508271f0d3597d7ce123fa2937  merge.ts
 d6017b5eb46ef26241b7afa9ab63d4e854f18d100a6f0b09c9c5ea210c34a7ff  redact.ts
-8a613f3a957e1b5f56ef925ce42e8ed89b9fd5fd096a5612f0378ebef663777e  score.ts
+2d9a9d241c65d75fa57d07181c69667ded206546476e5f9e8f16eb30a9021d75  score.ts
 4d7da0a4dec835b855016ac99820102e26eb64a4af6c714f8b3e7201ab4ab4c9  store.ts
 54fcd0e407c6bfe541365d670e103a2b1df80a0adef370e3546ea9bbcc0d69e5  types.ts

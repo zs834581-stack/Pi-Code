@@ -23,7 +23,7 @@ import type { EvalTask } from "./pi-rsi/improve/types.ts";
 
 export const PROVENANCE_FILE = "provenance.jsonl";
 
-export type ProvenanceKind = "contract-policy" | "measured-failure" | "adversarial" | "experience";
+export type ProvenanceKind = "contract-policy" | "trace-policy" | "measured-failure" | "adversarial" | "experience";
 
 export interface Provenance {
 	taskId: string;
@@ -568,6 +568,7 @@ export interface ProvenanceSummary {
 export function summarizeProvenance(tasks: readonly EvalTask[], records: ReadonlyMap<string, Provenance>): ProvenanceSummary {
 	const byKind: Record<ProvenanceKind, number> = {
 		"contract-policy": 0,
+		"trace-policy": 0,
 		"measured-failure": 0,
 		adversarial: 0,
 		experience: 0,

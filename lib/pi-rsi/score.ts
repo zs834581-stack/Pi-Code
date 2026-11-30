@@ -123,6 +123,22 @@ const FALLBACK_LIMIT = 3;
  */
 const MIN_SCORE = 1;
 
+/**
+ * Cross-project recall has to clear a higher bar than in-project recall.
+ *
+ * A lesson learned in another repository may still be the right lesson: a store
+ * accumulated in one project is offered to a new one, and the new project has no
+ * rows of its own, so an in-project-only search returns nothing forever (measured:
+ * 0/12 real prompts hit, while the same store holds 418 rows).
+ *
+ * The floor is applied to the *best* candidate, not to each row, and it is set
+ * above what a single term can produce: one tag match scores ~5.6 and one
+ * trigger word ~2.25, so 8 requires that several things matched. Measured on 12
+ * real prompts, genuine hits landed at 11.3-24.8 and the coincidental ones at
+ * 5.3; a per-row floor of 2 let the latter through.
+ */
+const CROSS_PROJECT_MIN_SCORE = 8;
+
 export function selectExperiences(list: readonly Experience[], query: ExperienceQuery): Experience[] {
 	const limit = query.limit ?? 5;
 	const tokens = tokenize(query.query);
@@ -133,13 +149,24 @@ export function selectExperiences(list: readonly Experience[], query: Experience
 	// Exact recall stays inside the project: a lesson learned elsewhere has no
 	// claim on this prompt. `global` lessons (no origin) are always in scope.
 	const inScope = usable.filter(projectLesson);
-	const scored = inScope
-		.map((experience) => ({ experience, score: scoreExperience(experience, tokens, queryTags) }))
+	const rank = (pool: readonly Experience[]): Array<{ experience: Experience; score: number }> =>
+		pool
+			.map((experience) => ({ experience, score: scoreExperience(experience, tokens, queryTags) }))
+			.sort((a, b) => b.score - a.score || a.experience.id.localeCompare(b.experience.id));
+	const scored = rank(inScope)
 		.filter((entry) => entry.score >= MIN_SCORE)
-		.sort((a, b) => b.score - a.score || a.experience.id.localeCompare(b.experience.id))
 		.slice(0, limit)
 		.map((entry) => entry.experience);
 	if (scored.length > 0 || query.fallback !== true) return scored;
+	// Nothing in this project describes the prompt. A cross-project lesson that
+	// shares its terms is still evidence — it was recalled for a reason — so try
+	// that before rotating, which ignores the prompt completely.
+	const elsewhere = rank(usable.filter((experience) => !projectLesson(experience))).filter(
+		(entry) => entry.score >= MIN_SCORE,
+	);
+	if ((elsewhere[0]?.score ?? 0) >= CROSS_PROJECT_MIN_SCORE) {
+		return elsewhere.slice(0, Math.min(limit, FALLBACK_LIMIT)).map((entry) => entry.experience);
+	}
 	// Nothing overlapped: a short instruction ("continue", "fix it") shares no
 	// token with any lesson. Injecting the least-exposed lessons is strictly
 	// better than injecting nothing — the store keeps flowing, and the settled

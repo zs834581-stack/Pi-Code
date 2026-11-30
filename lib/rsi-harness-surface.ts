@@ -387,6 +387,29 @@ export const HARNESS_BEGIN = (id: string): string => `<!-- rsi-harness:begin id=
 export const HARNESS_END = "<!-- rsi-harness:end -->";
 const BEGIN_RE = /^<!-- rsi-harness:begin id="([a-z0-9][a-z0-9._-]*)" -->\s*$/;
 
+/**
+ * Frontmatter for the replay bundle.
+ *
+ * The bundle is handed to the runner as a *skill* (`--skill`, or
+ * `additionalSkillPaths` in-process), and pi only accepts a free-standing
+ * markdown file as a skill when it carries a `description`; a file named
+ * anything other than `SKILL.md` without one is dropped silently, with no
+ * diagnostic. `baseline.md` had none, so every replay ran with zero skill text
+ * and both arms were identical by construction — 49 rounds measured nothing and
+ * reported "no measurable gain". The frontmatter is what makes the measured
+ * object actually reach the agent.
+ *
+ * It is identical for both arms, so it cannot bias the comparison.
+ */
+export const BUNDLE_NAME = "rsi-harness-replay";
+const BUNDLE_FRONTMATTER = [
+	"---",
+	`name: ${BUNDLE_NAME}`,
+	"description: Repository rules and recalled practices under measurement by the RSI harness.",
+	"---",
+	"",
+].join("\n");
+
 /** Encode bodies into the single file the replay runner loads. */
 export function encodeHarnessBundle(bodies: Readonly<Record<string, string>>, order: readonly string[]): string {
 	const parts: string[] = [];
@@ -395,7 +418,7 @@ export function encodeHarnessBundle(bodies: Readonly<Record<string, string>>, or
 		if (body.includes(HARNESS_END)) throw new Error(`component ${id} contains a reserved bundle marker`);
 		parts.push(HARNESS_BEGIN(id), body.replace(/\n+$/, ""), HARNESS_END, "");
 	}
-	return parts.join("\n");
+	return `${BUNDLE_FRONTMATTER}${parts.join("\n")}`;
 }
 
 /** Split a bundle back into component bodies; rejects malformed input. */

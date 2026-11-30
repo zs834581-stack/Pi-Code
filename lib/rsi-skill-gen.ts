@@ -184,6 +184,33 @@ export function resolveExperienceDir(explicit?: string): string {
 }
 
 /**
+ * Evidence a lesson has to show before it may be written into a project skill.
+ *
+ * Weight cannot do this job: every experience starts at the ceiling (`weight: 1`,
+ * `maxWeight: 1`), so 416 of 418 records in a real store sat at the same value
+ * and ranking by weight ranked by nothing. What separates a lesson from a
+ * plausible sentence is what happened when it was used:
+ *
+ *   * `succeeded` — it was injected and the round then did real work;
+ *   * `adopted`   — it was injected, unpenalised, and the round finished;
+ *   * corroboration — recalled at least twice with at most half of those
+ *     exposures blamed for a failure. One unlucky turn is noise; a record that
+ *     keeps being recalled without being blamed is at least not harmful.
+ *
+ * A brand-new lesson has none of these and stays out. That is the point: a skill
+ * that ships unverified prose labels itself as validated and the improvement
+ * pipeline then measures an agent against text nobody earned.
+ */
+export const MIN_CORROBORATING_INJECTIONS = 2;
+
+export function experienceQualifies(experience: Experience): boolean {
+	if (experience.stats.succeeded > 0) return true;
+	if (experience.stats.adopted > 0) return true;
+	const injected = experience.stats.injected;
+	return injected >= MIN_CORROBORATING_INJECTIONS && experience.stats.failed * 2 <= injected;
+}
+
+/**
  * Lessons eligible for one project's skill.
  *
  * Two filters beyond tag/kind, both about *this* skill rather than the store:
@@ -191,6 +218,9 @@ export function resolveExperienceDir(explicit?: string): string {
  *    (the store is global, the skill is not);
  *  - a lesson already graduated into this project's skill is the skill's own
  *    text, so repeating it in the digest only duplicates what the file says.
+ *
+ * A third filter, `experienceQualifies`, is about evidence: a lesson nobody has
+ * used cannot be labelled "validated" just because the store holds it.
  */
 export async function selectExperiences(options: {
 	tag?: string;
@@ -215,6 +245,7 @@ export async function selectExperiences(options: {
 		.filter((exp) => project === undefined || exp.originCwd === undefined || resolve(exp.originCwd) === project)
 		.filter((exp) => !blocked.has(exp.id))
 		.filter((exp) => !graduated.has(exp.id))
+		.filter(experienceQualifies)
 		.sort(rank)
 		.slice(0, limit);
 }
@@ -317,7 +348,7 @@ export async function previewSkill(options: SkillGenOptions): Promise<SkillGenRe
 	const experiences = await selectExperiences(options);
 	const description =
 		options.description?.trim() ||
-		`Practices distilled from ${experiences.length} validated experience${experiences.length === 1 ? "" : "s"}.`;
+		`Practices recalled from ${experiences.length} experience${experiences.length === 1 ? "" : "s"} that survived use in this project.`;
 	const body = renderManagedBlock(name, experiences);
 	// A new digest skill gets the digest region, not the managed block: the
 	// contract seeder can then add its measured region later without a rewrite.

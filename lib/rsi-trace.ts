@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { evaluateCheck } from "./pi-rsi/improve/checks.ts";
 import type { EvalTask, Judge, ReplayOutcome } from "./pi-rsi/improve/types.ts";
-import { artifactHash, readProvenance, recordProvenance } from "./rsi-eval-provenance.ts";
+import { artifactHash, readProvenance, recordProvenance, type Provenance } from "./rsi-eval-provenance.ts";
 
 /**
  * Trajectory grading: judge what the agent *did*, not what it wrote.
@@ -241,22 +241,36 @@ export function planTraceProbes(input: {
 }
 
 /**
- * Write the plan once, and attach `contract-policy` provenance to each task.
+ * Write the plan once, and attach provenance to each task.
  *
  * The rule id is part of the task id, so a changed rule is a changed case and
  * `artifactHash` invalidates the old admission — the same ratchet the text
  * probes use.
+ *
+ * Two properties of this write matter:
+ *
+ *   * the kind is `trace-policy`, not `contract-policy`. `recordContractProvenance`
+ *     drops every contract record whose case is absent from `contract-probes.jsonl`,
+ *     and trace cases never are — so a contract-kind record written here was
+ *     deleted on the next round's contract refresh, leaving the cases to be
+ *     demoted as "gate claim without provenance" forever.
+ *   * an existing probe file is not a reason to skip the evidence. It used to be:
+ *     the file was written once, the provenance was reaped, and no later round
+ *     ever restored it. The file is left byte-identical, but admission evidence
+ *     is re-derived when — and only when — the stored case matches what this
+ *     workspace derives today.
  */
 export async function ensureTraceEvals(
 	dir: string,
 	input: { cwd: string; hasSkill: boolean; verifier?: string; dryRun?: boolean },
-): Promise<{ plan: TracePlan; written: number; skipped?: "exists" | "dry-run" | "no-rules" }> {
+): Promise<{ plan: TracePlan; written: number; skipped?: "exists" | "dry-run" | "no-rules"; repaired?: number }> {
 	const plan = planTraceProbes(input);
 	if (plan.tasks.length === 0) return { plan, written: 0, skipped: "no-rules" };
 	const target = join(dir, "evals", "trace-probes.jsonl");
 	const existing = await readFile(target, "utf8").catch(() => undefined);
 	if (existing !== undefined && existing.trim().length > 0) {
-		return { plan, written: 0, skipped: "exists" };
+		const repaired = input.dryRun === true ? 0 : await repairTraceProvenance(dir, existing, plan);
+		return { plan, written: 0, skipped: "exists", ...(repaired === 0 ? {} : { repaired }) };
 	}
 	if (input.dryRun === true) return { plan, written: plan.tasks.length, skipped: "dry-run" };
 	await mkdir(join(dir, "evals"), { recursive: true });
@@ -265,18 +279,54 @@ export async function ensureTraceEvals(
 	await writeFile(tmp, `${plan.tasks.map((task) => JSON.stringify(task)).join("\n")}\n`, "utf8");
 	await rename(tmp, target);
 	await writeFile(tracePath(dir), `${plan.rules.map((rule) => JSON.stringify(rule)).join("\n")}\n`, "utf8");
-	await recordProvenance(
-		dir,
-		plan.tasks.map((task) => ({
-			taskId: task.id,
-			kind: "contract-policy" as const,
-			at: new Date().toISOString(),
-			artifactHash: artifactHash(task),
-			evidence: `trajectory rule derived from ${input.cwd}`,
-			cwd: input.cwd,
-		})),
-	);
+	await recordProvenance(dir, plan.tasks.map(traceProvenance));
 	return { plan, written: plan.tasks.length };
+}
+
+function traceProvenance(task: EvalTask): Provenance {
+	return {
+		taskId: task.id,
+		kind: "trace-policy",
+		at: new Date().toISOString(),
+		artifactHash: artifactHash(task),
+		evidence: `trajectory rule derived from ${task.cwd ?? "(unknown workspace)"}`,
+		...(task.cwd === undefined ? {} : { cwd: task.cwd }),
+	};
+}
+
+/**
+ * Restore admission evidence for gate cases already on disk.
+ *
+ * A case is repaired only when this workspace would derive it *today*, byte for
+ * byte: it has to appear in the current plan with the same `artifactHash`. A
+ * case whose text drifted, or that came from another repository, keeps its
+ * demotion — provenance is a claim about the workspace, and this may refresh it
+ * but never invent it. Existing records are never touched, so a refutation or a
+ * post-rollback retraction survives.
+ */
+async function repairTraceProvenance(dir: string, text: string, plan: TracePlan): Promise<number> {
+	const planned = new Map(plan.tasks.map((task) => [task.id, task]));
+	const records = await readProvenance(dir);
+	const missing: Provenance[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (trimmed.length === 0) continue;
+		let stored: EvalTask;
+		try {
+			stored = JSON.parse(trimmed) as EvalTask;
+		} catch {
+			continue;
+		}
+		if (stored.split !== "gate" || typeof stored.id !== "string") continue;
+		if (records.has(stored.id)) continue;
+		const current = planned.get(stored.id);
+		if (current === undefined) continue;
+		if (artifactHash(stored) !== artifactHash(current)) continue;
+		missing.push(traceProvenance(current));
+	}
+	if (missing.length === 0) return 0;
+	await recordProvenance(dir, missing);
+	return missing.length;
 }
 
 /**
