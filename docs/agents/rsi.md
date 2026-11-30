@@ -41,9 +41,37 @@ Everything lives under `PI_RSI_DIR` (default `~/.pi/agent/rsi`):
 - `pending/` — extraction entries that failed and are queued for retry.
 - `debug/` — debug transcripts.
 
+Sidecars (append-only, one fact per line, folded on read — see "Loop closure" below):
+
+- `recall.jsonl` — one record per settled turn that received lessons:
+  `{ at, sessionId?, entryId?, ids, outcome, penalized, adopted }`. `recall-state.json` holds the
+  cursor (last session entry already copied), so re-scanning sessions does not double-log a turn.
+- `reuse.jsonl` — a real session read a project skill: `{ at, sessionId, skill, version? }`.
+  `attribution.jsonl` — a promotion cited a lesson:
+  `{ improvementId, experienceId, skill, skillVersion?, taskId? }`. `trace.jsonl` — why a lesson
+  did or did not reach a component.
+- `feedback.jsonl` — weight moves with an idempotency key
+  (`{ at, key, experienceId, delta, reason }`); the ledger of every bounded weight change.
+- `contracts/` — `contract.json` (workspace contract items + epoch), `experience-source.jsonl`
+  (experience ↔ session, written by `rsi_remember`), `experience-cases.jsonl` (case ↔ lesson
+  bindings), `provenance.jsonl` (why a case may decide a promotion: kind, artifact hash, evidence,
+  sticky `refuted` / `retractedAt`), `retired.json` (probes a human retired).
+- `graduation.jsonl` — the lesson landed in a skill version: `{ experienceId, cwd, skill, version, improvementId, state: live|revoked }`.
+- `reverts.jsonl` — versions the world rejected (`{ skill, improvementId, hash }`), read by the re-promotion cooldown.
+- `scope.jsonl` — where a lesson may apply (`{ experienceId, cwd, action: global|blocked, reason }`).
+- `evals/.sealed.lock.json` — the frozen held-out set: task ids + content checksum.
+- `authority.jsonl` + `approvals/` — the authority gate's audit trail (`grant | deny | rollback`) and
+  the approval records it requires in `review` mode.
+- `gate-calibration.jsonl` — every automatic gate adjustment (bounded to the last 200 lines).
+- `verification.jsonl` — cached model verdicts for experience re-judgement (`id → verdict`, re-read
+  after 30 days).
+- `auto-learn-retry-queue.json` (+ `auto-learn-retry-revivals.json`) — the durable retry queue state.
+
 Skills live **in the project**, not in the RSI dir: `<cwd>/.pi/skills/<name>/SKILL.md` (or the flat
-`<cwd>/.pi/skills/<name>.md`). Only the text between `<!-- rsi:begin -->` and `<!-- rsi:end -->` may
-be rewritten by the improve pipeline; everything outside it is hand-written and preserved.
+`<cwd>/.pi/skills/<name>.md`). Two regions may be rewritten, each by exactly one owner: the improve
+pipeline owns `<!-- rsi:begin -->` … `<!-- rsi:end -->` (the measured contract block) and the digest
+generator owns `<!-- rsi:digest:begin -->` … `<!-- rsi:digest:end -->`. Everything outside them is
+hand-written and preserved, and neither writer touches the other's region.
 
 `lib/pi-rsi/store.ts` owns these paths (`experienceFilePath`, `archiveFilePath`, `pendingDir`,
 `debugDir`, `defaultRsiDir`).
@@ -76,6 +104,11 @@ background call per round, and only when a signal is present.)
 
 ## Server — improvement pipeline (`lib/pi-rsi/improve/`)
 
+This is the **vendored engine**: one skill, one proposal, one gate. It is still the code that
+replays and decides, but the product path (`POST /api/rsi` action `improve`, the scheduler and the
+auto-learn rules) wraps it in the multi-component harness described in the next section. Read this
+section for the measurement semantics, the next one for what actually runs.
+
 - `run.ts` — replays the proposal against the eval set with `PI_RSI_EVAL_RUNS` rollouts
   (default 3), bounded by `PI_RSI_EVAL_MAX_CALLS` and `PI_RSI_EVAL_TOTAL_TIMEOUT_MS`. Since R8/R9/R10
   it also splits the corpus into a gated **feedback set** and a held-out **sealed set**, records a
@@ -97,8 +130,122 @@ background call per round, and only when a signal is present.)
   `rsi:sync:check`).
 - `types.ts` / `gate.ts` / `run.ts` carry recorded patches for the R8/R9/R10 additions
   (`EvalSplit`, `ImprovementIdentity`, `ImprovementControl`, the split helpers, `computeIdentity`,
-  `measureControlRuns`, and the noise guard). `UPSTREAM.md` now records **6 patches**; all four
-  modified vendored files re-hashed so `rsi:sync:check` stays green.
+  `measureControlRuns`, and the noise guard). `UPSTREAM.md` recorded **6 patches** at that point (8
+  since the recall patches below); all four modified vendored files re-hashed so `rsi:sync:check`
+  stays green.
+
+## Harness pipeline — multi-component RRSI (`lib/rsi-harness-*.ts` + seven regularizers)
+
+The vendored engine mutates exactly one `SKILL.md`. Everything the Settings "improve" button and the
+scheduler actually run goes through this fork layer instead: it reuses the vendored replay runner,
+check evaluator and promotion gate, but widens the mutation surface to a declared set of components
+and puts seven regularizers around the candidate before and after scoring. `rsi:sync:check` is
+unaffected — all of it is fork glue.
+
+- **Declared surface** (`lib/rsi-harness-surface.ts`). Component kinds: `skill`, `project-rules`,
+  `recall-prompt`, `context`, `subagent`, `tool-policy`; write modes `managed-block`, `whole-file`,
+  `json-keys` (only `allowKeys` are writable). Project paths resolve inside `cwd`, RSI-side paths
+  inside `rsiDir`, and every write is atomic + backed up. Verifier inputs are never part of the
+  surface: evals, gate, judge, sealed lock, `rsi-config.json`, lineage, ledger and audit are
+  excluded by construction, so the loop cannot edit its own judge. The vendored runner takes one
+  path, so component bodies are encoded into a single bundle for replay and split back on
+  promotion; `composeComponentText(spec, body)` predicts the exact bytes without writing (the
+  re-promotion guard uses it), and `restoreComponents` is what a rollback applies.
+  Defaults: `skill` + `project-rules` (managed block) + `recall-prompt` (whole file).
+- **Selector-side evidence** (`lib/rsi-evidence.ts`), all before replay budget is spent:
+  *1 leakage* — `sensitiveFragments` collects case ids, reference answers, `contains`/
+  `notContains` values, regex patterns, quoted rubric lines and long tokens (≥`minMatchChars`, default
+  8) and refuses a candidate that copies them; *2 noise floor* — a candidate may not score below
+  `S* − delta` (control runs, default 2 runs / 0.02); *3 cost* — `dC ≤ β0 + β1·dS%` (defaults 20 / 10)
+  rejects a change that buys a little score with a lot of context; *5 annealed edit budget* — the
+  number of edited lines starts at `base` (4), decays to `min` (1) over `annealRounds` (12).
+- **Structured exploration and pruning** (`lib/rsi-recursion.ts`, `lib/rsi-ledger.ts`). Regularizer
+  *C* prefers a component untouched for `coldWindow` (3) rounds instead of re-editing the same one;
+  *6* computes rolling per-component yield over `window` rounds and names components to retire
+  (`minRounds` / `minYield`). `pruneTargets` proposes, it does not delete.
+- **Evidence ledger** (`lib/rsi-ledger.ts`, `ledger.jsonl`). One line per round: `round`,
+  `components`, `hypothesis`, `score`, `deltaS`, `deltaC`, `accepted`, `reason`, plus optional
+  `contrast` and `adoption`. Regularizer *4*: `negativeEvidence()` replays rejected hypotheses into
+  the prompt so a falsified idea is not regenerated every round. A torn trailing line is repaired on
+  append (a crash used to glue the next entry onto the partial one and lose both).
+- **Near-miss drafts** (`lib/rsi-harness-drafts.ts`). A rejected round with at least one flipped case,
+  zero regressions and a gain below the bar is not a failure — it is a direction. Its hypothesis,
+  gate reason and previous body are handed back as positive context (never task text), so
+  consecutive rounds accumulate instead of restarting from the baseline.
+- **Authority gate** (`lib/rsi-authority.ts`, `authority.jsonl`, `approvals/`). Independent of the
+  score gate and checked after the backup exists: `leakageOk && noiseOk && costOk && editsOk &&
+  guardrailOk && backupReady`, with mode `allow | deny | review`. `force` relaxes the vendored
+  case-count gate only — it can never relax evidence, the declared surface, or the approval
+  requirement. Every grant / deny / rollback is an audit line, and it is outside the mutation
+  surface, so the loop cannot grant itself authority.
+- **Gate calibration** (`lib/rsi-gate-auto.ts`, `gate-calibration.jsonl`). Only the *sample-size*
+  requirement adapts: `minCases` may drop to the feedback pool but never below
+  `GATE_FLOORS.minCases = 5`. `minAbsoluteGain` (0.05), `maxRegressions` (0), `minWinFraction` (0.3)
+  and `minRuns` (3) are never relaxed. Each adjustment is appended (bounded to 200 lines) and
+  reported on the run message, so an unattended change stays auditable.
+- **Meta-policy** (`lib/rsi-meta.ts`). The loop may move its own bar, under structural limits:
+  `minWinFraction` moves ≤0.05 per change and never below 0.1; `minAbsoluteGain` ≤0.01 and never
+  below 0.02; never upward; `maxRegressions` is not mutable at all. The previous policy is written
+  before the change, and the next scored round settles it — a held-out drop beyond
+  `REVERT_MARGIN = 0.02` reverts automatically, with `META_COOLDOWN_ROUNDS = 5` between attempts.
+- **Recursion** (`lib/rsi-recursion.ts`). Two proposal lenses (`invariant` / `domain`) shape the
+  prompt only; a task-free per-case contrast (`flipped` / `regressed` / `flat`) is derived from
+  replays already run; recursive-k calls the fully gated single round repeatedly, so every step
+  keeps all seven regularizers; arm/source markers are stripped before a judge sees a candidate; and
+  a promoted harness is labelled "selected, not proven optimal" in the report and ledger.
+- **Orchestrator** (`lib/rsi-harness-improve.ts`). `runHarnessImprovement` is the single entry point:
+  load settings/components → ensure contract evals, probes and the sealed floor → settle regression
+  check → select eval tasks by split → route experiences to components → propose → leakage screen →
+  replay the bundle → gate (with calibration) → authority → backup + apply → attribution,
+  graduation, feedback, provenance and the ledger line. `rollbackHarnessRun` is the single rollback
+  path, shared by the manual button and the regression detector; `recordHarnessPreflightFailure`
+  keeps a round that could not even start visible instead of silently absent.
+
+## Replay and runtime (`lib/rsi-replay*.ts`, `lib/rsi-pi-bin.ts`)
+
+- `lib/rsi-replay.ts` (M2) replays a case **in process** instead of spawning `pi --print`. A packaged
+  desktop app ships no CLI bundle, so the shell runner cannot work there; this builds the same
+  single-shot session the CLI would (one explicit skill, no project extensions/context, in-memory
+  session file) and honours the print-mode output contract: last assistant text + newline,
+  `stopReason: "error" | "aborted"` as exit code 1, timeout as a killed child. Output is capped at
+  100 000 chars, with a 1 s abort grace.
+- `lib/rsi-pi-bin.ts` / `lib/rsi-replay-bin.ts` resolve the binary. A bare name (`pi`) that is not on
+  `PATH` is dropped so the in-process runner takes over — otherwise the vendored default
+  (`piBin: "pi"`, persisted by the settings panel) makes every replay fail in ~0 ms and the gate sees
+  0 vs 0 forever. An explicit absolute path is returned untouched, so a genuinely stale path still
+  fails loudly instead of silently switching runtimes.
+- `lib/rsi-completion.ts` / `lib/rsi-runtime.ts`: `pickRsiModel` accepts `provider/model`, a bare id,
+  or falls back to the first available model; `completeRsiText` is the one completion helper the
+  proposer, the verifier and the refuter share.
+
+## Verification, maintenance and durable retries
+
+- `lib/rsi-verify.ts` closes "验证" without a human writing "verified": two successful uses with zero
+  failures auto-verify a lesson (`VERIFY_SUCCESSES = 2`, floor `VERIFY_FLOOR = 0.3`); retirement needs
+  age past the TTL **and** either no proven success or weight below `STALE_WEIGHT`, and is overridden
+  by a fresh model verdict. Verdicts are cached in `verification.jsonl` (re-judged after 30 days), and
+  retired lessons go to the same archive `consolidate.ts` writes.
+- `lib/rsi-maintenance.ts` retries `pending/` extraction entries (bounded by `maxPerSession`,
+  `timeoutMs`, `pendingMax`), merges through `mergeInto`, writes `rsi-pending-report.json`, keeps an
+  item on timeout rather than dropping it, and prunes by TTL.
+- `lib/rsi-retry-queue.ts` + `lib/rsi-autolearn-retry.ts` make unattended work durable.
+  `auto-learn-retry-queue.json` is written atomically (mode 0600) and deduplicated per rule id;
+  retries use exponential backoff with bounded attempts, after which an entry becomes `dead` but
+  stays visible; a claimed entry carries a lease so a crash mid-retry is recovered on the next drain
+  instead of being lost or double-run. The queue is drained at session start and on auto-learn events,
+  and it replays through the same `executeAutoLearnAction` the original rule used — no second
+  pipeline. Retries deliberately skip cooldown / max-per-day: those bound *new* rounds, and applying
+  them to a recovery would postpone it forever.
+
+## Cold start (`lib/rsi-eval-seeds.ts`)
+
+`solidify-on-session` drafts `model_rubric` cases whose reference is the whole previous answer, which
+a clean replay cwd can essentially never reproduce — baseline and candidate both score ~0, so the
+flywheel spins without moving. The six seeds (`seed-fmt-json`, `-bullets`, `-plain`, `-tagged`,
+`-numbered`, `-keyval`) are neutral output-format cases with `regex`/`assert` checks, `train` split
+only, topped up idempotently until the decidable share reaches half. Six is deliberate: a fresh
+project clears the 5-case calibration floor with one case of headroom. They do not manufacture a
+gain — a proposal still has to beat the regression set and pass leakage, noise, cost and authority.
 
 ## Trustworthy gain — provenance splits, identity, and noise control (R8/R9/R10, 2026-10-30)
 
@@ -170,6 +317,124 @@ Coverage: `lib/rsi-sealed-lock.test.mjs` (+20), `lib/rsi-guardrail.test.mjs` (+1
 `lib/rsi-genealogy.test.mjs` (+9). `npx tsc --noEmit` and `npm run lint` (incl. `rsi:sync:check`) stay
 green; `node e2e/rsi.mjs` still passes.
 
+## Loop closure — recall, earned evidence, and scope (2026-11-27 → 2026-11-30)
+
+The earlier waves made a *run* trustworthy. This wave makes the *loop* closed: every hop from
+"a lesson was injected" to "a session reused the skill that carries it" now has a writer and a
+file, and each hop can veto the next one. The design rule throughout is that a fork module may add
+state, but `lib/pi-rsi/` stays untouched except for its declared patches (`rsi:sync:check` = 28
+files / 8 patches; the two added in this pass are `score.ts` and `types.ts`, for recall reach).
+
+- **Recall attribution** (`lib/rsi-recall-log.ts`, `recall.jsonl`). The vendored extension already
+  writes a `rsi-usage` session entry (which ids were injected, which were penalised, how the run
+  ended) and nothing read it, so `stats.adopted` had no writer and the conversion ratio was
+  structurally 0. The fork copies those entries into an append-only log and derives the only
+  adoption signal the runtime can honestly support: injected ∧ not penalised ∧ run completed.
+  That is "not refuted by this run", not "caused the success". A cursor
+  (`recall-state.json`) makes the copy idempotent.
+- **Recall reach** (`patches/score.ts.patch`, `patches/types.ts.patch`). Three defects kept the
+  first hop at ~15%: `tokenize` split on non-letters, so a Chinese sentence stayed **one** token
+  (44% of the store is Chinese and was effectively unreachable); a single coincidental two-character
+  overlap was enough to inject an unrelated lesson; and with `limit ?? 5` plus a non-zero floor, a
+  short instruction ("continue") recalled nothing at all. Now each CJK run expands into overlapping
+  bigrams scored below a whole word (×0.4), `MIN_SCORE = 1` drops a lone `action` overlap, and an
+  opt-in `fallback` rotates the least-injected lessons through the *whole* store — own project
+  first, cross-project rows only to fill the remainder. The flag is opt-in on purpose: `rsi_recall`
+  is an exact search and must not answer with a rotation.
+- **Automatic credit** (`registerRecallAttribution`). `stats.succeeded` was 0 across an entire real
+  store because `applyCredit("good")` only ran when the model chose to call `rsi_feedback`, while
+  `agent_settled` only ever penalised. A settled turn now credits the adopted lessons when the
+  window contains at least one successful `toolResult`; a turn that only talked books adoption and
+  no success, so the rotation fallback cannot inflate weights on chatter. Weight stays capped at
+  `maxWeight = 1` (upstream design), so this moves `stats.succeeded` and the `reliability` term, not
+  the ceiling.
+- **Experience ↔ session foreign key** (`lib/rsi-experience-source.ts`,
+  `contracts/experience-source.jsonl`). `rsi_remember` records which session produced a lesson,
+  which is the second exact link (the first is recall adoption). `lib/rsi-experience-case.ts`
+  turns a lesson into an eval case with `via ∈ memory | adoption | match` — only `match` is a
+  lexical guess — and enforces one rule: the case derived from a lesson may **never** be the case
+  that verifies it. Bindings live in `contracts/experience-cases.jsonl`; the derived case is
+  `train` (a regression guard), never a win.
+- **Earned evidence** (`lib/rsi-eval-provenance.ts`, `provenance.jsonl`). A `gate` split is only a
+  *claim*; a claim without provenance is demoted to `train`. Kinds are `contract-policy`
+  (the workspace states it), `measured-failure` (this round measured baseline 0), `adversarial`
+  (a refuter failed to break it) and `experience`. The artifact hash covers id + prompt + check +
+  cwd, so editing a case voids the evidence that justified it. `necessary` requires baseline
+  `0/runs` **and** a candidate majority (`passes*2 > runs`, previously ≥1/3 — a third of the runs is
+  noise); the same (case, lesson, hash) cannot re-assert itself once withdrawn.
+- **Held-out floor** (`lib/rsi-holdout.ts`). A sealed split of two cases decides nothing, so the
+  floor is `SEALED_FLOOR = 8`. Candidates are `train` cases with a decidable check and
+  `contract-policy` / `adversarial` provenance only — `experience` cases are the loop's own
+  regression guards and `measured-failure` prompts were already shown to the proposer, so neither
+  is exam material. Order is deterministic (artifact hash, then id), the cap always leaves
+  `GATE_FLOORS.minCases` cases for the gate, and promoted cases are frozen immediately via
+  `recordSealedAppend`. The proposer's evidence excludes sealed ids and no longer prints case ids:
+  the leak guard read an id as benchmark content, which made "cite your evidence" a self-trap.
+- **Check strength** (`extractDecidableCheck`, `admitGateTasks`). The measuring stick, not the gate,
+  was the bottleneck: 23 of 43 solidified cases were `model_rubric`, and a rubric moves with the
+  judge rather than the skill, which is why 15 of 49 real rounds reported `+0.0%`. Two rules now
+  apply: an auto-derived `assert` requires up to two distinct anchors (artifact *and* symptom, not
+  one repeated word), and a `model_rubric` case may still be measured as `train` but can never
+  decide a promotion. Deterministic gate cases are untouched by the second rule.
+- **Refutation on the unattended path** (`refuteContractClaims` in `lib/rsi-improve-service.ts`).
+  Only the manual `scripts/rsi-eval-contract.mjs` pass ever ran a reviewer, so every automatic round
+  gated on claims nobody had tried to break. Each write round now interrogates up to four contract
+  propositions through `createCompletionRefuter`; the reviewer may only return a counterexample,
+  which `verifyCounterexample` re-checks against the workspace. A refutation lands as `adversarial`
+  provenance and the next `admitGateTasks` demotes the case by itself. Throttled to one pass per
+  day while the contract epoch is unchanged, skipped entirely for proposal-only and dry rounds, and
+  silent on failure: refutation improves the evidence, it never blocks a round.
+- **Evidence retraction** (`retractEvidenceForImprovement`). A rollback voids the round's
+  `necessary` records but keeps them (`retractedAt`, `retraction`): "believed, then withdrawn" is
+  evidence about the loop. A retracted case is demoted to `train`, is skipped by
+  `promoteMeasuredFailures`, and `lib/rsi-feedback.ts` emits `necessary-revoked −0.05` — only when
+  the original `+0.05` was actually applied, so the cancellation is exact.
+- **Weight movement** (`lib/rsi-feedback.ts`, `feedback.jsonl`). Four bounded edges: `necessary`
+  +0.05, `landed` +0.02, `reuse-fail` −0.10, `necessary-revoked` −0.05. Every move is keyed and
+  appended before the store rewrite, so a replay cannot double-count and a crash loses a move
+  rather than doubling it; a lesson may gain at most +0.10 per settle.
+- **Graduation** (`lib/rsi-graduation.ts`, `graduation.jsonl`). A lesson written into a skill
+  version is `live` for that project; it is then skipped by the digest, de-prioritised in the
+  proposer window with an `already in this component at vN` note, and counted in the funnel. A
+  rollback marks it `revoked` and it returns to the unlanded pool. Graduation deliberately does
+  **not** silence real-session recall: that path is vendored and would need a seventh patch.
+- **Regression auto-rollback** (`lib/rsi-regression.ts`, `reverts.jsonl`). A promoted skill is
+  rolled back only on a three-way join: a real session read that skill *after* the promotion, that
+  session's recall outcome was `error`, and the penalty named one of its graduated lessons
+  (`MIN_FAILED_SESSIONS = 2`). The disk hash must still equal what the promotion wrote, otherwise
+  a human edit is never overwritten. The rollback then writes the ledger entry, the audit line,
+  the graduation revoke, the provenance retraction, a project block, and a `reverts.jsonl` record
+  that refuses the same bytes for seven days (`RE_PROMOTION_COOLDOWN_MS`).
+- **Scope** (`lib/rsi-scope.ts`, `scope.jsonl`). `originCwd` was never changed by anything, so a
+  lesson learned in one repository was invisible everywhere else and a lesson that failed in one
+  repository stayed available there. Two independent un-retracted `necessary` flips in a project
+  clear `originCwd` (the lesson travels); two failing sessions in a project hide it **there only**.
+  Deleting weight because one workspace disagreed would erase knowledge another workspace verified.
+- **Routing** (`lib/rsi-route.ts`). Tags decide the target component — procedure tags
+  (`build|test|verify|command|…`) → skill, convention tags (`rule|convention|policy|standard|…`)
+  → project rules, register tags (`tone|format|wording|…`) → prompt, else `kind`. No matching
+  component returns `undefined` rather than silently rewriting the skill. Renderers differ per
+  component kind: skill (`Do / When / Only`), rules (`Rule / Exception`), prompt (short `→` lines),
+  and the legacy shape for anything else.
+- **Workspace contract** (`lib/rsi-eval-contract.ts`, `lib/rsi-eval-probes.ts`,
+  `lib/rsi-eval-fixtures.ts`). Contract items are facts only this workspace can supply, in three
+  tiers (`fact` / `apply` / `guard`) and five families; probes demand the exact token, so the
+  model's plausible near-miss fails. Recursion is an epoch ladder: when every probe of the current
+  epoch passes, the next epoch adds facts that were out of scope and headroom reopens.
+  `scripts/rsi-eval-contract.mjs` runs an independent refuter by default (`--no-refute` to skip)
+  and degrades to deterministic rediscovery when no model is configured.
+- **Funnel and stall** (`lib/rsi-status.ts`). `funnel.steps` is seven lesson-counted hops —
+  injected → adopted → cased → necessary → landed → graduated → reused — each with the rate from
+  the previous hop, so a leak has an address instead of a percentage. `rejectedStreak` is read from
+  the ledger tail; `STALLED_ROUNDS = 3` sets `stalled` and the summary tells the next round to
+  widen the eval set or change the proposal lens instead of re-proposing the same shape.
+
+Coverage for this wave: `rsi-recall-log`, `rsi-experience-source`, `rsi-experience-case`,
+`rsi-eval-provenance`, `rsi-holdout`, `rsi-feedback`, `rsi-graduation`, `rsi-regression`,
+`rsi-reverts`, `rsi-scope`, `rsi-route`, `rsi-skill-segments`, `rsi-attribution`, `rsi-reuse`,
+`rsi-trace`, `rsi-eval-contract`, `rsi-eval-probes`, `rsi-eval-fixtures`, `rsi-refuter`,
+`rsi-adversarial` — 442 tests under `lib/rsi-*.test.mjs`, plus the app/component RSI suites.
+
 ## Observation — experience health (R2)
 
 `lib/rsi-observe.ts` is the perception layer: pure, file-system free, and the single definition of
@@ -196,13 +461,26 @@ the numbers the panel shows.
 
 `lib/rsi-skill-gen.ts` turns proven experiences into a project skill:
 
-- `selectExperiences({ tag, kind, limit })` reads `experience.jsonl`, filters, and ranks by
-  `weight`, then `stats.adopted`, then `updatedAt`.
+- `selectExperiences({ tag, kind, limit, cwd })` reads `experience.jsonl`, filters, and ranks by
+  `weight`, then `stats.adopted`, then `updatedAt`. Two filters were added with the scope work:
+  a lesson with an `originCwd` only competes in that project (the store is global, the skill is
+  not), and lessons `blocked` in this project (`scope.jsonl`) are excluded. Lessons already
+  graduated into this skill are skipped — the digest is for what has *not* landed yet.
 - `previewSkill(options)` renders without touching disk; `generateSkill(options)` writes
   `<cwd>/.pi/skills/<name>/SKILL.md`. An existing file is refused (`SkillGenError.code === "exists"`)
-  unless `overwrite: true`, and overwriting replaces **only** the managed block, so the prose a human
-  added survives a regeneration.
-- `listProjectSkills(cwd)` powers the "Existing skills" list (`name`, `description`, `hasBlock`).
+  unless `overwrite: true`.
+- **Two owned regions, not one.** The digest lives between `<!-- rsi:digest:begin -->` and
+  `<!-- rsi:digest:end -->`; the measured block the improve pipeline writes stays between
+  `<!-- rsi:begin -->` and `<!-- rsi:end -->`. Ownership is decided from the file: a new file gets
+  only the digest region; a file with a digest region refreshes that region; a file whose managed
+  block is pipeline-owned (`## Project contract` or `contract-epoch:`) gets a digest region
+  **appended** and the measured block is left byte-identical; only a legacy single-block digest is
+  replaced in place. Before this split the two writers contended for the same block, and a digest
+  refresh on a timer could erase an earned contract.
+- `listProjectSkills(cwd)` powers the "Existing skills" list (`name`, `description`, `hasBlock`);
+  `hasBlock` now means "has a *measured* block", so a digest-only skill reports `false` and is still
+  a legal harness target (`resolveHarnessSurface` falls back to the single project skill and the
+  first promotion adds the measured block).
 - Names are gated by `^[a-z0-9][a-z0-9._-]*$` plus `validateSkillName`, and every write path is
   re-checked with `isInside(cwd, path)`.
 
@@ -263,11 +541,24 @@ settled round, so cooldowns are the practical rate limiter.
 ## API (`app/api/rsi/`)
 
 - `route.ts`: `GET` returns status + pending + (with `?jobId=`) a running/last improvement job;
+  the status payload now also carries `funnel` (seven hops with per-hop rates and `stalled`) and
+  `edges` (recall runs / adopted, reuse, attributions, credited lessons and cases, graduated,
+  weight moves, rollbacks, revoked evidence).
   `POST` with `action` ∈ `consolidate` | `retryPending` | `improve` | `rollback` | `update` |
   `delete` | `archive`. `improve` can run `proposalOnly`.
 - `observe/route.ts`: `GET` returns `summarizeExperiences(...)` for the active store (conversion,
   success, decay buckets, zombies, best/worst) — see the Observation section.
 - `config/route.ts`: `GET`/`PUT` the RSI config.
+- `status/route.ts`: read-only `GET ?cwd=` — the same payload `readRsiStatus` builds (capabilities,
+  evidence artifacts, harness surface, funnel/edges, autorun state). It is a separate route from
+  `route.ts` so the harness panel can poll it without dragging the store's list along.
+- `approvals/route.ts`: `GET` returns the review-mode state (pending denials, unused tokens,
+  authority mode); `POST { action: "approve" }` grants one pre-authorization token. The gate consumes
+  an unused token when a candidate passes every evidence check, which is why `review` mode does not
+  deadlock on per-run improvement ids.
+- `retry-queue/route.ts`: `GET` the queue summary + per-job status (no rule snapshot, no prompt or
+  answer text), `POST` to drain / reschedule dead jobs / clear. Backed by
+  `lib/rsi-retry-queue.ts`; the drain uses the same action implementation as the original rule.
 - `evals/route.ts`: `GET` lists eval tasks (id/prompt/checkType/`split`); `POST` creates one — either
   from a completed session (`sessionId` + `checkType`/`check`, with `autoRubric` to draft a
   `model_rubric` from the session's final answer) or explicitly (`id`+`prompt`+`check`); both POST
@@ -290,7 +581,10 @@ settled round, so cooldowns are the practical rate limiter.
 - `export/route.ts`: `GET` returns the envelope `{ version: 1, exportedAt, experiences }`;
   `?format=jsonl` returns the same rows as one JSON object per line with an attachment
   `content-disposition` (the panel's download), `?ids=a,b` narrows to a selection and `?archived=1`
-  adds `archive/experience.jsonl`. Rows are redacted on the way out (`sanitizeForTransfer`).
+  adds `archive/experience.jsonl`. Rows are redacted on the way out (`sanitizeForTransfer`). The
+  download name comes from `exportFileName()` in `lib/rsi-transfer-name.ts` — a separate module
+  because `lib/rsi-transfer.ts` imports `node:crypto` and cannot be bundled into the client, while
+  the panel must offer exactly the name the import route accepts.
 - `import/route.ts`: `POST` with `{ text }` (file body) or `{ experiences }` (array), plus
   `mode: "merge" | "replace"` (default `merge`) and `dryRun`. Returns
   `{ added, duplicate, skippedInvalid, renamed: [{from,to}], before, after }`; `replace` also
@@ -310,11 +604,11 @@ settled round, so cooldowns are the practical rate limiter.
   row merged in and visible in the panel). No model calls and no `pi` CLI, ~15 s warm. Every one of
   those wires was verified to fail when cut.
 
-## Client (`components/RsiSettingsSection.tsx` and its four sections)
+## Client (`components/RsiSettingsSection.tsx` and its sections)
 
 Settings › RSI panel. Renders: status counters (active/total/pending/archived), the top-5
 experiences, a one-line consolidate report (`processed`/`kept` or error), the experiences list,
-action buttons (consolidate / retry / improve / rollback), then four sub-sections:
+action buttons (consolidate / retry / improve / rollback), then these sub-sections:
 
 - **Experience health** (R2) — `components/RsiObservationSection.tsx` + `app/api/rsi/observe`:
   adoption/success/zombie counters, a freshness bar chart per age bucket, the zombie list with a
@@ -333,6 +627,16 @@ action buttons (consolidate / retry / improve / rollback), then four sub-section
   gate reason, and a per-run rollback control. Since R8/R9/R10 the report also renders the
   held-out (`sealed`) results, the noise-baseline control band (mean ± σ and the 2σ reject
   threshold), and the run identity (short eval-set / gate hashes, runtime, judge model).
+- **Harness / RRSI regularizers** — `components/RsiHarnessSection.tsx` +
+  `PUT /api/rsi/config` (`harness`). Master switch plus the seven regularizers (leakage, noise,
+  cost, annealed edits, ledger window, prune, authority mode `allow | deny | review`), each with its
+  own numbers; the component list itself is read-only in the panel so a bad path cannot be typed in
+  from the UI. `PUT` replaces the whole config file, so the form spreads `config.file` and overrides
+  only `harness` — otherwise saving this section would erase every other section's settings.
+  In `review` mode **Approve next promotion** (`POST /api/rsi/approvals`) issues a one-shot
+  pre-authorization token: improvement ids are generated per run, so an id-bound approval could
+  never be reused. The same section reads `/api/rsi/status?cwd=` for the ledger/authority tail and
+  offers **Drain retry queue** (`POST /api/rsi/retry-queue`).
 
 **Transfers (R6, 2026-10-29)** sit above the experience filters rather than in a fifth sub-section,
 because they act on the whole store and not on the filtered view below them:
@@ -377,11 +681,12 @@ group, so an unlabeled switch fails the flywheel check rather than shipping.
 - Gate: `PI_RSI_GATE_MIN_CASES`, `PI_RSI_GATE_MIN_RUNS`, `PI_RSI_GATE_MIN_GAIN`,
   `PI_RSI_GATE_MIN_WIN_FRACTION`, `PI_RSI_GATE_MAX_REGRESSIONS`.
 
-## Known gaps (as-built, 2026-10-30)
+## Known gaps (as-built, 2026-11-30)
 
-Closure gaps as they stand today. All R1–R13 are closed; the only remaining open items are the
-deliberately-not-planned ones (R14 operator recipes, a sync service, and self-tuning gates) listed
-in [`rsi-roadmap.md`](rsi-roadmap.md). This list is only the snapshot.
+Closure gaps as they stand today. All R1–R13 and the 2026-11-27 → 11-30 loop-closure wave are
+closed; the only remaining open items are the deliberately-not-planned ones (R14 operator recipes, a
+sync service, and self-tuning gates) listed in [`rsi-roadmap.md`](rsi-roadmap.md). This list is only
+the snapshot.
 
 - **No improve-report UI** — *closed (2026-10-28, A1)*: `GET /api/rsi/improvements` lists every run and
   `?id=` returns the full report + a `baseline ↔ candidate` diff; `components/RsiImprovementsSection.tsx`
@@ -447,6 +752,58 @@ in [`rsi-roadmap.md`](rsi-roadmap.md). This list is only the snapshot.
   gains a parent-version picker (`lib/rsi-improve-service.ts` records `parentImprovementId` and reads
   `parentBaselineText` from the parent's candidate). All fork glue — the vendored engine is untouched
   except for the R12 surface/guardrail patches already listed above.
+- **Adoption was unmeasurable** — *closed (2026-11-28)*: the vendored extension wrote `rsi-usage`
+  session entries and nothing consumed them, so `stats.adopted` had no writer and conversion was
+  structurally 0. `lib/rsi-recall-log.ts` copies them into `recall.jsonl` (cursor in
+  `recall-state.json`), and `adopted` means injected ∧ not penalised ∧ completed — "not refuted",
+  not causal.
+- **A lesson could not become an eval case** — *closed (2026-11-29/30)*:
+  `lib/rsi-experience-source.ts` records the `rsi_remember` session key and
+  `lib/rsi-experience-case.ts` derives a `train` case with `via ∈ memory | adoption | match`,
+  refusing to let a lesson's own case verify it. `contracts/experience-cases.jsonl` keeps the
+  bindings, so the case→lesson edge exists without the loop grading its own homework.
+- **Evidence could not be withdrawn, and a third of the runs counted as a flip** — *closed
+  (2026-11-30)*: a rollback now retracts the round's `necessary` records (kept, flagged
+  `retractedAt`), demotes the case to `train`, skips it in `promoteMeasuredFailures`, blocks the
+  same (case, lesson, hash) from re-asserting, and cancels the `+0.05` weight credit exactly.
+  `necessary` itself now needs baseline `0/runs` and a candidate majority; ≥1/3 was noise.
+- **The held-out set was a token** — *closed (2026-11-30)*: `lib/rsi-holdout.ts` grows the sealed
+  split to `SEALED_FLOOR = 8` from honestly holdable cases (decidable `train` cases with
+  `contract-policy` / `adversarial` provenance, never refuted or retracted), deterministically,
+  while reserving `GATE_FLOORS.minCases` for the gate. Promoted cases freeze on the spot.
+- **Digest and contract contended for one block** — *closed (2026-11-30)*: the digest moved to
+  `<!-- rsi:digest:begin/end -->`, so a summary refresh cannot erase an earned contract, and a
+  digest-only skill is still a legal harness target.
+- **No graduation state** — *closed (2026-11-30)*: `graduation.jsonl` separates "learned" from
+  "landed" (and `revoked` when the carrying version is rolled back), so the digest stops repeating
+  a lesson that already reached the skill and the funnel can count the hop.
+- **No automatic rollback from real use** — *closed (2026-11-30)*: `lib/rsi-regression.ts` rolls a
+  promoted skill back on two failing sessions whose recall penalty names one of its graduated
+  lessons, hash-guarded so a human edit is never overwritten; `reverts.jsonl` then refuses the same
+  bytes for seven days so the loop does not re-promote what the world just rejected.
+- **Scope was inert** — *closed (2026-11-30)*: `originCwd` was never changed, so lessons could
+  neither travel nor be locally suppressed. Two independent `necessary` flips promote a lesson to
+  global; two failing sessions block it in that project only (`scope.jsonl`).
+- **The loop had no funnel** — *closed (2026-11-30)*: `rsi_evidence_status` reports seven lesson-counted hops
+  with per-hop rates and a `rejectedStreak` / `stalled` flag, so "no gain for N rounds" points at a
+  hop instead of being read as bad luck.
+- **Recall reached 15% of the store** — *closed (2026-11-30)*: CJK bigrams, a `MIN_SCORE` floor and
+  an opt-in rotation fallback (own project first, whole store to fill) replace a tokenizer that kept
+  a Chinese sentence as one token. `rsi:sync:check` is now 28 files / 8 patches.
+- **Success was never recorded** — *closed (2026-11-30)*: `agent_settled` credits the adopted
+  lessons when the turn contains a successful `toolResult`; a turn that only talked records adoption
+  and no success, so the rotation fallback cannot inflate weights on chatter.
+- **The measuring stick could not separate two arms** — *closed (2026-11-30)*: an auto-derived
+  `assert` needs two distinct anchors, and a `model_rubric` case is demoted to `train` instead of
+  deciding a promotion (23 of 43 real cases were rubrics; 15 of 49 rounds reported `+0.0%`).
+
+Still open, deliberately: real-session recall is vendored and graduation does not silence it (the
+`score.ts` patch now covers reach, but the "already graduated" filter still lives only in the digest
+path); a project cannot auto-rollback before its first graduation; the re-promotion cooldown matches
+whole-file bytes, so a manual edit outside the managed block makes the same block eligible again; and
+the rotation fallback deliberately injects cross-project lessons, so `stats.succeeded` on a
+cross-project row means "this turn worked", not "that lesson helped here" — the weight ceiling of
+`maxWeight = 1` is what keeps that ambiguity from being read as proof.
 
 ## Pitfalls
 
@@ -481,3 +838,31 @@ in [`rsi-roadmap.md`](rsi-roadmap.md). This list is only the snapshot.
   back automatically. Recovering from a bad replace is a manual `mv`.
 - To try the whole thing without touching real data or a real model, point `PI_RSI_DIR` at a
   scratch directory whose `models.json` names a local OpenAI-compatible endpoint.
+- **The proposer is deliberately not shown eval case ids.** `failureEvidence` prints the failing
+  prompt and the lesson, never the id: the leak guard treats a benchmark id in the candidate as
+  copied benchmark content, so handing ids to the proposer turned "cite your evidence" into a
+  guaranteed rejection.
+- **Growing the held-out set changes the comparison identity.** `ensureSealedFloor` moves cases
+  from `train` to `sealed`, which changes `evalSetHash`; two runs on either side of the promotion
+  are not comparable by design (R9). It runs before cases are loaded in a real round and is skipped
+  in proposal-only / dry runs.
+- **Auto-rollback needs graduation records.** A project that has never landed a lesson can never
+  trigger it — the guard requires a penalised *graduated* lesson, so unrelated crashes cannot roll
+  back a good version. Measurement regressions are covered by the gate and sealed set instead.
+- **A scope block is per project, on purpose.** Do not "clean it up" by deleting the lesson or
+  zeroing its weight: another workspace may have verified it. `scope.jsonl` is the record of which
+  project disagreed.
+- Deleting `recall-state.json` re-copies every `rsi-usage` entry it had already consumed; the log
+  is append-only and has no unique index, so the cursor is the only dedupe.
+- **`piBin` is not a free-text preference.** The vendored default is `"pi"`, and the settings panel
+  persists it on first save. A bare name that is not on `PATH` is dropped so the in-process runner
+  takes over; do not "fix" a failing replay by pointing at an absolute path that may move — a stale
+  absolute path is honoured and fails loudly on every replay.
+- **Never add a verifier to the component list.** Evals, the gate, the judge, the sealed lock,
+  `rsi-config.json`, lineage, `ledger.jsonl`, `authority.jsonl` and `approvals/` are deliberately
+  outside the mutation surface. Adding one would let the loop edit what judges it, and
+  `checkSurface` would still pass.
+- **Meta-policy only loosens.** `minWinFraction` / `minAbsoluteGain` can move down one step at a
+  time and are reverted by the next round's held-out result; they can never move up, and
+  `maxRegressions` is not mutable. To raise the bar, edit `rsi-config.json` as a human — asking the
+  loop to tighten its own gate is not supported on purpose.

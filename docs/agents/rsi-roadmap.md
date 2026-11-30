@@ -40,6 +40,9 @@ R14 (swappable operators), a cross-machine sync service, and gate auto-tuning ar
 planned — see "Deliberately not planned". The **second (robustness) wave R13 → R12 → R11 is now closed**
 as well, in that order. An evidence row for every closed item is below.
 
+The later **loop-closure wave (2026-11-27 → 2026-11-30)** is tracked in its own table below the
+closed list; it has no R ids because it came from an audit of the loop's hops, not from this plan.
+
 ### Closed (kept here so the list is trustworthy)
 
 | Item | Closed | Evidence |
@@ -62,6 +65,33 @@ as well, in that order. An evidence row for every closed item is below.
 | R13 — frozen evaluator | 2026-10-30 | `lib/rsi-sealed-lock.ts` (lock / checksum / freeze), `lib/rsi-eval-ingest.ts` (write choke-point intercept), `app/api/rsi/evals/route.ts` (sealed integrity in GET, 403 on conflicting writes, freeze entry, DELETE guard), `lib/rsi-improve-service.ts` (defense-in-depth before improve); `lib/rsi-sealed-lock.test.mjs` (+20 tests); `rsi:sync:check` still *28 files, 6 patches* (zero vendored changes) |
 | R12 — declared mutation surface + guardrails | 2026-10-30 | `lib/rsi-guardrail.ts` (`resolveGuardrailConfig` / `createGuardrail` / `checkSurface` / Novelty, default managed block `<!--rsi:begin/end-->`), `ImproveGateOptions.guardrail?` + hard block before `force` in `lib/pi-rsi/improve/gate.ts`, recorded patch; `lib/rsi-config.ts` + `app/api/rsi/config/route.ts` expose `guardrail`; `components/RsiSettingsSection.tsx` draft/save/UI, `components/RsiImprovementsSection.tsx` report badge; i18n `rsi.guardrail*` in 3 locales; `lib/rsi-guardrail.test.mjs` (+16 tests) |
 | R11 — candidate genealogy + parent selection | 2026-10-30 | `lib/rsi-genealogy.ts` (`lineage.json`, version numbers, parent/children, champion, evolution tree, parent baseline reader), `lib/rsi-improve-service.ts` (record lineage, branch from selected parent baseline), `app/api/rsi/route.ts` (`parentImprovementId` passthrough), new `app/api/rsi/lineage/route.ts`; `components/RsiImprovementsSection.tsx` (evolution-tree viewer + parent block) and `components/RsiSettingsSection.tsx` (parent `<select>` in the improve form); i18n `rsi.lineage*`/`rsi.impParentId`/`rsi.impBaselineHash` in 3 locales; `lib/rsi-genealogy.test.mjs` (+9 tests) |
+
+---
+
+## Loop closure wave, 2026-11-27 → 2026-11-30 (closed, not R-numbered)
+
+The R-series closed the *evidence* around a single run. This wave closed the *hops* between runs;
+it was driven by an audit of the loop's final form (input → recall → verification → evidence →
+ingest → skill → reuse) rather than by a roadmap item, so it carries no R id. As-built detail is in
+[`rsi.md`](rsi.md#loop-closure--recall-earned-evidence-and-scope-2026-11-27--2026-11-30).
+
+| Item | Closed | Evidence |
+|------|--------|----------|
+| Recall → adoption foreign key (`recall.jsonl`, cursor) | 2026-11-28 | `lib/rsi-recall-log.ts` (+ tests), `lib/rsi-extension.ts` copy step |
+| Experience ↔ session key + derived eval case | 2026-11-29/30 | `lib/rsi-experience-source.ts`, `lib/rsi-experience-case.ts`, `contracts/experience-{source,cases}.jsonl` |
+| Earned provenance, majority `necessary`, retraction | 2026-11-30 | `lib/rsi-eval-provenance.ts` (`retractEvidenceForImprovement`), `lib/rsi-feedback.ts` (`necessary-revoked`) |
+| Held-out floor of 8 | 2026-11-30 | `lib/rsi-holdout.ts`, `ensureSealedFloor` in `lib/rsi-harness-improve.ts`, `writeEvalSplit` |
+| Digest region split from the measured block | 2026-11-30 | `lib/rsi-skill-gen.ts`, `lib/rsi-harness-surface.ts`, `lib/rsi-skill-segments.test.mjs` |
+| Graduation state (`graduation.jsonl`) | 2026-11-30 | `lib/rsi-graduation.ts`, consumers in `rsi-skill-gen` / `rsi-route` / `rsi-status` |
+| Regression auto-rollback + 7-day revert cooldown | 2026-11-30 | `lib/rsi-regression.ts`, `lib/rsi-reverts.ts`, `reverts.jsonl` |
+| Cross-project scope (`scope.jsonl`) | 2026-11-30 | `lib/rsi-scope.ts`, `promoteFromEvidence`, `blockInProject` |
+| Per-component routing frames | 2026-11-30 | `lib/rsi-route.ts` (skill / rules / prompt / default) |
+| Funnel + stall signal | 2026-11-30 | `lib/rsi-status.ts` (`funnel.steps`, `STALLED_ROUNDS`) |
+
+Verification for the wave: `lib/rsi-*.test.mjs` **442/442**, app/components RSI suites 46/46,
+`npx tsc --noEmit` clean, `npm run lint` exit 0, `rsi:sync:check` still *28 files, 6 patches*,
+`rsi:smoke` proposal-only pass. A real scoring round on the fork's own store reports
+`cases 45 (gate 6, train 31, sealed 8)` with a frozen, integrity-ok holdout.
 
 ---
 
@@ -677,7 +707,10 @@ code plus the `run.ts` parent-baseline hook and the `gate.ts` guardrail hook alr
   gate is the only thing keeping a bad self-modification out; tune it by hand with data from R2.
   R10 adds a *measured* noise floor to that decision, not a self-adjusting threshold.
 - **Per-project experience stores** — one global store is a deliberate choice (cross-project recall);
-  splitting it would need a scoping design first.
+  splitting it would need a scoping design first. The 2026-11-30 wave built the *scoping* half
+  (`scope.jsonl`: a lesson becomes global after two independent `necessary` flips, and is hidden in
+  one project after two failing sessions) while keeping a single `experience.jsonl`. Separate stores
+  per project are still not planned.
 - **Reformatting `lib/pi-rsi/`** — would invalidate `patches/` on every sync.
 
 The **robustness wave is closed and ordered R13 → R12 → R11**: the sealed evaluator is frozen first
@@ -695,6 +728,22 @@ no roadmap.
 
 ## Change log
 
+- 2026-11-30 — **conduction pass** (after the loop-closure wave): the seven hops existed but only
+  15% of the store was reachable and no turn ever recorded a success. Four fixes, measured against a
+  real store (418 lessons, 49 rounds, all rejected): CJK bigrams + a `MIN_SCORE` floor + an opt-in
+  rotation fallback that prefers the project and spills over to fill (two new vendored patches,
+  `score.ts` and `types.ts` — `rsi:sync:check` is now *28 files, 8 patches*); automatic credit on a
+  settled turn that contains a successful `toolResult`; two-anchor `assert` plus "a `model_rubric`
+  case may be measured but never decides"; and the independent refuter moved onto the unattended
+  path (daily, epoch-throttled, veto-only, skipped for proposal/dry rounds).
+- 2026-11-30 — loop-closure wave closed (no R ids; table above the R sections). Ten hops gained a
+  writer and a file: recall attribution (`recall.jsonl`), the `rsi_remember` experience↔session key
+  + derived `train` cases, earned provenance with majority `necessary` and sticky retraction, a
+  held-out floor of 8, digest/measured region split, graduation (`graduation.jsonl`), regression
+  auto-rollback with a 7-day re-promotion cooldown (`reverts.jsonl`), cross-project scope
+  (`scope.jsonl`), per-component routing frames, and a seven-hop funnel + `stalled` signal in
+  `rsi_evidence_status`. Fork glue only — `rsi:sync:check` stays *28 files, 6 patches*; `lib/rsi-*.test.mjs`
+  442/442.
 - 2026-10-30 — R11 / R12 / R13 closed as the "robustness wave", done in that order at the user's
   direction: R13 froze the sealed evaluator (read-only + checksum, write choke-point at `rsi-eval-ingest`,
   defense-in-depth before improve), R12 added the declared mutation surface + `checkSurface` + Novelty
