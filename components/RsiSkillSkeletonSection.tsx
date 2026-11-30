@@ -59,6 +59,7 @@ export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
 	const [busy, setBusy] = useState<"" | "preview" | "generate" | "list">("");
 	const [configFile, setConfigFile] = useState<Record<string, unknown> | null>(null);
 	const [skillCwd, setSkillCwd] = useState("");
+	const [globalScope, setGlobalScope] = useState(false);
 	// The folder actually in use. Separate from the input so typing does not
 	// refetch the skill list on every keystroke; only load/save update it.
 	const [activeCwd, setActiveCwd] = useState(cwd ?? "");
@@ -78,6 +79,7 @@ export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
 					setSkillCwd(saved);
 					if (saved.trim().length > 0) setActiveCwd(saved.trim());
 				}
+				setGlobalScope(body.file?.skillScope === "global");
 			} catch {
 				// A config read failure just leaves the field at its default.
 			}
@@ -122,7 +124,11 @@ export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
 			const res = await fetch("/api/rsi/config", {
 				method: "PUT",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ ...configFile, skillCwd: skillCwd.trim() || undefined }),
+				body: JSON.stringify({
+					...configFile,
+					skillCwd: skillCwd.trim() || undefined,
+					skillScope: globalScope ? "global" : "project",
+				}),
 			});
 			if (!res.ok) {
 				setError(await readError(res));
@@ -139,7 +145,7 @@ export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
 		} finally {
 			setCwdBusy(false);
 		}
-	}, [configFile, cwd, loadSkills, skillCwd, t]);
+	}, [configFile, cwd, globalScope, loadSkills, skillCwd, t]);
 
 	const submit = useCallback(
 		async (previewOnly: boolean) => {
@@ -230,11 +236,19 @@ export function RsiSkillSkeletonSection({ cwd }: { cwd?: string | null }) {
 				</ConfigField>
 			</div>
 
+			<div className="settings-rsi-inline-switch">
+				<span className="settings-rsi-switch">
+					<ConfigSwitch checked={globalScope} onChange={setGlobalScope} label={t("rsi.skillScopeGlobal")} />
+					<span className="settings-rsi-switch-label">{t("rsi.skillScopeGlobal")}</span>
+				</span>
+			</div>
+			<p className="settings-rsi-muted">{t("rsi.skillScopeHint")}</p>
 			<div className="settings-rsi-form">
 				<ConfigField label={t("rsi.skillCwdLabel")}>
 					<input
 						className="settings-rsi-input"
 						value={skillCwd}
+						disabled={globalScope}
 						placeholder={t("rsi.skillCwdPlaceholder")}
 						onChange={(event) => setSkillCwd(event.target.value)}
 					/>

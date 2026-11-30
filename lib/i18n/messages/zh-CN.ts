@@ -430,6 +430,8 @@ export const zhCNLocale: LocalePlugin = {
     "rsi.skillNameHint": "小写字母、数字、点和连字符；保存为 .pi/skills/<name>/SKILL.md",
     "rsi.skillCwd": "项目目录",
     "rsi.skillCwdHint": "技能写入的位置；改进流水线从这里读取技能。",
+    "rsi.skillScopeGlobal": "全局技能（所有项目）",
+    "rsi.skillScopeHint": "开启后写入 ~/.pi/agent/skills，任何对话都能加载学到的技能；关闭则只保存在本项目的 .pi/skills。",
     "rsi.skillCwdLabel": "技能写入位置",
     "rsi.skillCwdPlaceholder": "留空则使用当前项目",
     "rsi.skillCwdSave": "保存位置",

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { isCwdAllowed } from "@/lib/file-access";
-import { effectiveSkillCwd, readRsiFileConfig } from "@/lib/rsi-config";
+import { effectiveSkillCwd, readRsiFileConfig, skillsRootFor } from "@/lib/rsi-config";
 import { resolvePiRsiDataDir } from "@/lib/rsi-extension";
 import {
 	generateSkill,
@@ -73,10 +73,12 @@ export async function GET(req: Request) {
 	const { searchParams } = new URL(req.url);
 	const requested = searchParams.get("cwd");
 	if (!requested) return errorResponse("cwd required");
-	const cwd = effectiveSkillCwd(requested, readRsiFileConfig(resolvePiRsiDataDir({ env: process.env })));
+	const file = readRsiFileConfig(resolvePiRsiDataDir({ env: process.env }));
+	const cwd = effectiveSkillCwd(requested, file);
 	if (!(await isCwdAllowed(cwd))) return errorResponse("Access denied", 403);
 	try {
-		return NextResponse.json({ cwd, skills: await listProjectSkills(cwd) });
+		const skillsRoot = skillsRootFor(requested, file);
+		return NextResponse.json({ cwd, skills: await listProjectSkills(cwd, skillsRoot) });
 	} catch (error) {
 		return failure(error);
 	}
@@ -93,9 +95,11 @@ export async function POST(req: Request) {
 	if (!isRecord(body)) return errorResponse("invalid body");
 	try {
 		const parsed = parseOptions(body);
+		const file = readRsiFileConfig(resolvePiRsiDataDir({ env: process.env }));
 		const options: SkillGenOptions = {
 			...parsed,
-			cwd: effectiveSkillCwd(parsed.cwd, readRsiFileConfig(resolvePiRsiDataDir({ env: process.env }))),
+			cwd: effectiveSkillCwd(parsed.cwd, file),
+			skillsRoot: skillsRootFor(parsed.cwd, file),
 		};
 		if (!(await isCwdAllowed(options.cwd))) return errorResponse("Access denied", 403);
 		const preview = body.preview === true;

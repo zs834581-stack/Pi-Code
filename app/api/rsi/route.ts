@@ -4,7 +4,7 @@ import { NextResponse } from "next/server";
 import type { ImprovementReport } from "@/lib/pi-rsi/improve/types";
 import { isCwdAllowed } from "@/lib/file-access";
 import { rsiArchive, rsiDelete, rsiList, rsiRunConsolidate, rsiStatus, rsiUpdate, type RsiListFilter } from "@/lib/rsi-api";
-import { effectiveRsiSettings, effectiveSkillCwd, readRsiFileConfig, rsiConfigPath } from "@/lib/rsi-config";
+import { effectiveRsiSettings, effectiveSkillCwd, readRsiFileConfig, rsiConfigPath, skillsRootFor } from "@/lib/rsi-config";
 import { readRsiJob, startRsiJob } from "@/lib/rsi-jobs";
 import { resolvePiRsiDataDir } from "@/lib/rsi-extension";
 import { openRsiCompletion } from "@/lib/rsi-runtime";
@@ -325,7 +325,7 @@ export async function POST(req: Request) {
         }
         const result = await rollbackImprovement({
           rsiDir: dir,
-          skillRoot: join(body.cwd, ".pi", "skills"),
+          skillRoot: skillsRootFor(body.cwd, readRsiFileConfig(dir)),
           id: candidateId,
           now: new Date(),
         });

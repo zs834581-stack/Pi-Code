@@ -154,6 +154,8 @@ export interface HarnessImproveOptions {
 	piBin?: string;
 	/** Name of the skill component to resolve (same meaning as PI_RSI_SKILL). */
 	envSkill?: string;
+	/** Explicit skills root, e.g. the agent's user-level skills dir for global scope. */
+	skillsRoot?: string;
 	proposalOnly?: boolean;
 	dryRun?: boolean;
 	force?: boolean;
@@ -534,7 +536,11 @@ export async function runHarnessImprovement(
 	// enabled and the project has no managed skill yet.
 	if (settings.components.some((component) => component.kind === "skill" && component.enabled !== false)) {
 		try {
-			await ensureProjectSkill({ cwd: options.cwd, dir: options.rsiDir });
+			await ensureProjectSkill({
+			cwd: options.cwd,
+			dir: options.rsiDir,
+			...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
+		});
 		} catch {
 			// A read-only project still reports "no writable components" below.
 		}
@@ -646,6 +652,7 @@ export async function runHarnessImprovement(
 		rsiDir: options.rsiDir,
 		config: options.harness,
 		envSkill: options.envSkill ?? process.env.PI_RSI_SKILL,
+		...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
 	});
 	if (specs.length === 0) {
 		return earlyFailure(`no writable harness components (skipped: ${skipped.join(", ")})`);
@@ -1324,12 +1331,14 @@ export async function rollbackHarnessRun(options: {
 	improvementId: string;
 	cwd: string;
 	harness?: RsiHarnessConfig;
+	skillsRoot?: string;
 }): Promise<{ ok: boolean; reason: string }> {
 	const { specs } = await resolveHarnessSurface({
 		cwd: options.cwd,
 		rsiDir: options.rsiDir,
 		config: options.harness,
 		envSkill: process.env.PI_RSI_SKILL,
+		...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
 	});
 	const result = await rollbackHarnessImprovement({ dir: options.rsiDir, improvementId: options.improvementId, specs });
 	// A restored skill no longer contains the lessons it claimed: make them

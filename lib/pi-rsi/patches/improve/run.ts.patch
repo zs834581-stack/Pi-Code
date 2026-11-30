@@ -1,8 +1,7 @@
 diff --git "a\\improve\\run.ts" "b\\improve\\run.ts"
-index 22c562a..0e68ad0 100644
 --- "a\\improve\\run.ts"
 +++ "b\\improve\\run.ts"
-@@ -20,6 +20,10 @@ import { renderBlockBody, selectProposalItems } from "./proposal.ts";
+@@ -20,6 +20,10 @@
  import { hashText, replaceManagedBlock, resolveSkill } from "./skill-block.ts";
  import type {
  	EvalTask,
@@ -13,7 +12,7 @@ index 22c562a..0e68ad0 100644
  	ImprovementReport,
  	ImprovementSummary,
  	ImprovementTaskResult,
-@@ -31,6 +35,12 @@ export interface ImproveDeps {
+@@ -31,6 +35,12 @@
  	runner: ReplayRunner;
  	judge: Judge;
  	now: () => Date;
@@ -26,7 +25,14 @@ index 22c562a..0e68ad0 100644
  }
  
  export interface ImproveRequest {
-@@ -45,6 +55,10 @@ export interface ImproveRequest {
+@@ -40,11 +50,17 @@
+ 	deps: ImproveDeps;
+ 	skill?: string;
+ 	envSkill?: string;
++	/** Explicit skills root, e.g. the agent's user-level skills dir for global scope. */
++	skillsRoot?: string;
+ 	proposalOnly?: boolean;
+ 	dryRun?: boolean;
  	force?: boolean;
  	runs?: number;
  	modelAvailable: boolean;
@@ -37,7 +43,7 @@ index 22c562a..0e68ad0 100644
  }
  
  export interface ImproveOutcome {
-@@ -89,6 +103,133 @@ export function clampImprovementRuns(value: number | undefined, fallback: number
+@@ -89,6 +105,133 @@
  	return Math.min(5, Math.max(1, raw));
  }
  
@@ -171,7 +177,15 @@ index 22c562a..0e68ad0 100644
  function errorOutcome(message: string): ImproveOutcome {
  	return { ok: false, status: "error", message };
  }
-@@ -150,6 +291,11 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+@@ -135,6 +278,7 @@
+ 	try {
+ 		resolved = await resolveSkill({
+ 			cwd: request.cwd,
++			...(request.skillsRoot === undefined ? {} : { skillsRoot: request.skillsRoot }),
+ 			...(request.skill === undefined ? {} : { name: request.skill }),
+ 			...(request.envSkill === undefined ? {} : { envSkill: request.envSkill }),
+ 		});
+@@ -150,6 +294,11 @@
  	}
  	if (tasks.length === 0) return errorOutcome("no eval tasks in .pi/rsi/evals");
  
@@ -183,7 +197,7 @@ index 22c562a..0e68ad0 100644
  	let experiences: Experience[];
  	try {
  		experiences = await loadExperiences(experienceFilePath(request.rsiDir));
-@@ -158,13 +304,19 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+@@ -158,13 +307,19 @@
  	}
  	const items = selectProposalItems(experiences, tasks, request.config.maxExperiences);
  	if (items.length === 0) return errorOutcome("no experiences relevant to the eval corpus");
@@ -205,7 +219,7 @@ index 22c562a..0e68ad0 100644
  	} catch (error) {
  		return errorOutcome(`cannot prepare improvement workspace: ${messageOf(error)}`);
  	}
-@@ -176,13 +328,14 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+@@ -176,13 +331,14 @@
  	const details: ImprovementTaskResult[] = tasks.map((task) => ({
  		id: task.id,
  		check: task.check.type,
@@ -221,7 +235,7 @@ index 22c562a..0e68ad0 100644
  		tasks: tasks.length,
  		runs: runCount,
  		baselinePassRate: 0,
-@@ -192,6 +345,13 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+@@ -192,6 +348,13 @@
  		complete: false,
  		missingRuns: tasks.length * runCount * 2,
  	};
@@ -235,7 +249,7 @@ index 22c562a..0e68ad0 100644
  
  	const build = (
  		status: ImprovementReport["status"],
-@@ -216,6 +376,13 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+@@ -216,6 +379,13 @@
  		durationMs: Date.now() - started,
  		tasksDetail: details,
  		summary,
@@ -249,7 +263,7 @@ index 22c562a..0e68ad0 100644
  		gate,
  		errors,
  	});
-@@ -262,6 +429,7 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+@@ -262,6 +432,7 @@
  
  	const deadline = started + request.config.totalTimeoutMs;
  	let judged = 0;
@@ -257,7 +271,7 @@ index 22c562a..0e68ad0 100644
  	let fatal: string | undefined;
  	let totalTimedOut = false;
  	let budgetExceeded = false;
-@@ -280,6 +448,27 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+@@ -280,6 +451,27 @@
  		},
  	};
  
@@ -285,7 +299,7 @@ index 22c562a..0e68ad0 100644
  	const runArm = async (
  		task: EvalTask,
  		detail: ImprovementTaskResult,
-@@ -310,6 +499,7 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+@@ -310,6 +502,7 @@
  			}
  			const verdict = await evaluateCheck(task, outcome, budgetedJudge);
  			judged += 1;
@@ -293,7 +307,7 @@ index 22c562a..0e68ad0 100644
  			if (verdict.pass) {
  				if (arm === "baseline") detail.baselinePasses += 1;
  				else detail.candidatePasses += 1;
-@@ -348,25 +538,40 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
+@@ -348,25 +541,40 @@
  		}
  	}
  
@@ -345,9 +359,8 @@ index 22c562a..0e68ad0 100644
 -	summary.regressions = details.filter((detail) => detail.regression).length;
 -	summary.complete = fatal === undefined && !totalTimedOut && !budgetExceeded && judged === expectedChecks;
 -	summary.missingRuns = Math.max(0, expectedChecks - judged);
--
+ 
 -	const gate = decideImprovement(summary, request.config.gate, { force: request.force });
-+
 +	const gate = decideImprovement(summary, request.config.gate, { force: request.force, control, guardrail });
  	let status: ImprovementReport["status"] = request.dryRun === true ? "dry-run" : "rejected";
  	let appliedHash: string | undefined;

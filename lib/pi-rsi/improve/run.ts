@@ -50,6 +50,8 @@ export interface ImproveRequest {
 	deps: ImproveDeps;
 	skill?: string;
 	envSkill?: string;
+	/** Explicit skills root, e.g. the agent's user-level skills dir for global scope. */
+	skillsRoot?: string;
 	proposalOnly?: boolean;
 	dryRun?: boolean;
 	force?: boolean;
@@ -276,6 +278,7 @@ export async function runImprovement(request: ImproveRequest): Promise<ImproveOu
 	try {
 		resolved = await resolveSkill({
 			cwd: request.cwd,
+			...(request.skillsRoot === undefined ? {} : { skillsRoot: request.skillsRoot }),
 			...(request.skill === undefined ? {} : { name: request.skill }),
 			...(request.envSkill === undefined ? {} : { envSkill: request.envSkill }),
 		});

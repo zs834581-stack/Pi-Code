@@ -430,6 +430,8 @@ export const enLocale: LocalePlugin = {
     "rsi.skillNameHint": "Lowercase letters, digits, dots and hyphens; saved as .pi/skills/<name>/SKILL.md",
     "rsi.skillCwd": "Project folder",
     "rsi.skillCwdHint": "Where the skill is written; the improve pipeline reads skills from here.",
+    "rsi.skillScopeGlobal": "Global skill (all projects)",
+    "rsi.skillScopeHint": "Global writes to ~/.pi/agent/skills so every conversation can load the learned skill; off keeps it in this project's .pi/skills.",
     "rsi.skillCwdLabel": "Skill folder",
     "rsi.skillCwdPlaceholder": "Leave empty to use the current project",
     "rsi.skillCwdSave": "Save folder",

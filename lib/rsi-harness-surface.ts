@@ -194,8 +194,8 @@ function defaultMode(kind: HarnessKind): HarnessMode {
  * first promotion appends the managed block, after which normal resolution
  * works again.
  */
-async function singleProjectSkill(cwd: string): Promise<string | undefined> {
-	const root = join(cwd, ".pi", "skills");
+async function singleProjectSkill(cwd: string, skillsRoot?: string): Promise<string | undefined> {
+	const root = skillsRoot ?? join(cwd, ".pi", "skills");
 	let entries: string[];
 	try {
 		entries = await readdir(root);
@@ -229,6 +229,7 @@ export async function resolveHarnessSurface(options: {
 	rsiDir: string;
 	config: RsiHarnessConfig | undefined;
 	envSkill?: string;
+	skillsRoot?: string;
 }): Promise<{ specs: HarnessComponentSpec[]; skipped: string[] }> {
 	const settings = resolveHarnessSettings(options.config);
 	const specs: HarnessComponentSpec[] = [];
@@ -249,7 +250,11 @@ export async function resolveHarnessSurface(options: {
 		try {
 			if (kind === "skill") {
 				try {
-					const found = await resolveSkill({ cwd, ...(options.envSkill ? { name: options.envSkill } : {}) });
+					const found = await resolveSkill({
+						cwd,
+						...(options.skillsRoot ? { skillsRoot: options.skillsRoot } : {}),
+						...(options.envSkill ? { name: options.envSkill } : {}),
+					});
 					path = found.path;
 				} catch {
 					// The vendored default refuses a project whose only skill has no
@@ -257,7 +262,7 @@ export async function resolveHarnessSurface(options: {
 					// Dropping the skill arm there would make the loop unable to
 					// measure the skill it just generated, so pick the project's
 					// single skill and let the first promotion append the block.
-					path = await singleProjectSkill(cwd);
+					path = await singleProjectSkill(cwd, options.skillsRoot);
 				}
 			} else if (raw.path !== undefined && raw.path.trim().length > 0) {
 				if (resolve(raw.path) === raw.path) throw new Error("absolute path is not allowed");

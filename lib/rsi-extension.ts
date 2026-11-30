@@ -12,7 +12,7 @@ import { Type } from "typebox";
 import rsiExtension, { type RsiOptions } from "./pi-rsi/extension.ts";
 import { consolidateStore } from "./pi-rsi/consolidate.ts";
 import { EXTRACTION_SYSTEM_PROMPT } from "./pi-rsi/extract.ts";
-import { effectiveRsiSettings } from "./rsi-config.ts";
+import { effectiveRsiSettings, skillsRootFor } from "./rsi-config.ts";
 import type { PiRsiResolverOptions } from "./rsi-pi-bin.ts";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay.ts";
 import { retryPendingExperiences, writePendingReport } from "./rsi-maintenance.ts";
@@ -438,14 +438,26 @@ function registerAutoLearn(
         // Default false: an improve rule with requireEvals then no-ops this round.
       }
       const now = new Date();
-      // A configured skill folder owns `.pi/skills` regardless of the session's cwd.
+      // Resolve the skills root once: global scope points at the user skills dir
+      // (loaded by every project), project scope at `<skillCwd>/.pi/skills`.
       let skillCwd: string | undefined;
+      let skillsRoot: string | undefined;
       try {
-        skillCwd = effectiveRsiSettings(dataDir).file.skillCwd?.trim() || undefined;
+        const file = effectiveRsiSettings(dataDir).file;
+        skillCwd = file.skillCwd?.trim() || undefined;
+        skillsRoot = skillsRootFor(cwd, file);
       } catch {
-        // Unreadable config just falls back to the session cwd.
+        // Unreadable config just falls back to the session cwd defaults.
       }
-      const ruleCtx = { dir: dataDir, cwd, sessionId, hasEvals, now, ...(skillCwd === undefined ? {} : { skillCwd }) };
+      const ruleCtx = {
+        dir: dataDir,
+        cwd,
+        sessionId,
+        hasEvals,
+        now,
+        ...(skillCwd === undefined ? {} : { skillCwd }),
+        ...(skillsRoot === undefined ? {} : { skillsRoot }),
+      };
       for (const rule of autoLearn.rules) {
         if (rule.on !== trigger) continue;
         void runAutoLearnRuleWithRetry(rule, autoLearn, ruleCtx).catch(
@@ -569,7 +581,7 @@ function registerRsiAgentTools(
     name: "rsi_self_correct",
     label: "Run a self-correction pass",
     description:
-      "Drive the full RSI closed loop in one pass: consolidate & retire stale experiences, re-verify validity with the model, improve the skill from eval cases, and solidify the current session into a new eval case. Use to self-correct the experience base after meaningful work.",
+      "Drive the full RSI closed loop right now, inside this session: consolidate & retire stale experiences, re-verify validity with the model, improve the skill from eval cases (writing to the configured skills root, global or project), and solidify the current session into a new eval case. The automatic improve/solidify rules are bound to session_end, so in a long-lived conversation this tool is the way to actually produce landed/graduated/cased evidence before the session closes. Use after meaningful work or when rsi_evidence_status shows the second half of the loop at zero.",
     parameters: Type.Object({}),
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
       const lines: string[] = [];

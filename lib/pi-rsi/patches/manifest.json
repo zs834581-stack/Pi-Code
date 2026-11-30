@@ -25,6 +25,10 @@
       "description": "Adds the `EvalSplit` (`train`/`gate`/`sealed`) provenance division to eval tasks/results, plus `ImprovementIdentity`, `ImprovementControl`, the `sealedSummary`/`sealedDetail`/`identity`/`control` report fields (R8/R9/R10), the declared-surface guardrail result, and the parent-selection / parent-baseline-hash fields for candidate genealogy (R12/R11). Intended for upstream sync."
     },
     {
+      "file": "improve/skill-block.ts.patch",
+      "description": "Adds an optional `skillsRoot` override to `resolveSkill` so fork glue can point the improvement pipeline at the agent's user-level skills dir for global-scope skills. Intended for upstream sync."
+    },
+    {
       "file": "score.ts.patch",
       "description": "Splits CJK runs into overlapping bigrams so a Chinese prompt can recall a Chinese lesson by partial overlap (the whitespace split left a whole sentence as one token, making 44% of a real store unreachable), scales a bigram below a whole word, drops a coincidental single-`action` overlap, and adds the opt-in rotation fallback for automatic recall. Intended for upstream sync."
     },

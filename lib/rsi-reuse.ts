@@ -1,15 +1,15 @@
 /**
  * Reuse telemetry — the last hop of the loop, the one that used to be one-way.
  *
- * A promoted skill is copied into `.pi/skills/<name>/SKILL.md` and then loaded by
- * the agent whenever it opens that project. Until now nothing recorded that this
- * had happened: the loop could push changes out and never learn whether they were
+ * A promoted skill is copied into the active skills root (`.pi/skills` in a
+ * project, `~/.pi/agent/skills` in global scope) and then loaded by the agent
+ * whenever it opens that project. Until now nothing recorded that this had
+ * happened: the loop could push changes out and never learn whether they were
  * ever read, so "landed and reused" was an assumption rather than an observation.
  *
  * This module reads the session transcript (already captured by the host) and
- * records which project skill the session actually touched. Detection is
- * deliberately mechanical: a `SKILL.md` path under `.pi/skills/` appearing in a
- * tool call. That is a proxy — the host may inject a skill without a read — so the
+ * records which skill the session actually touched. Detection is deliberately
+ * mechanical: a `SKILL.md` path under a `skills/` root appearing in a tool call. That is a proxy — the host may inject a skill without a read — so the
  * record is labelled with its signal and never used to credit a score. Its job is
  * to answer "was this skill used at all", which is the question that decides
  * whether a promotion had any effect in real work.
@@ -28,13 +28,18 @@ export interface SkillUse {
 }
 
 /**
- * `C:\repo\.pi\skills\<name>\SKILL.md` or `/repo/.pi/skills/<name>/SKILL.md`.
+ * `C:\repo\.pi\skills\<name>\SKILL.md` (project scope) or
+ * `C:\Users\me\.pi\agent\skills\<name>\SKILL.md` (global scope).
  *
+ * Both pi skill roots end in `skills/<name>/SKILL.md`; requiring a path
+ * separator before `skills` keeps unrelated folders such as `myskills` out.
  * Separators are matched as runs because the transcript is searched as JSON: a
  * Windows path arrives backslash-doubled, so a single-separator pattern would
- * silently miss every native path.
+ * silently miss every native path. Without the global form, a skill written to
+ * the user-level dir could be loaded by every conversation yet never counted
+ * as reused — the loop would look unrun even while working.
  */
-const SKILL_PATH = /\.pi[\\/]+skills[\\/]+([A-Za-z0-9][A-Za-z0-9._-]*)[\\/]+SKILL\.md/gi;
+const SKILL_PATH = /(?:^|[\\/])skills[\\/]+([A-Za-z0-9][A-Za-z0-9._-]*)[\\/]+SKILL\.md/gi;
 
 /**
  * Distinct project skills named anywhere in the transcript.

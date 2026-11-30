@@ -1,5 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_RSI_CONFIG, loadConfig, type RsiConfig } from "./pi-rsi/config.ts";
 import {
 	DEFAULT_IMPROVE_CONFIG,
@@ -60,6 +62,15 @@ export interface RsiFileConfig {
 	 * projects. Empty/absent means "use the session cwd".
 	 */
 	skillCwd?: string;
+	/**
+	 * Where RSI skills live. "project" (default) writes to `<cwd>/.pi/skills`
+	 * and is only loaded by that project's sessions. "global" writes to the
+	 * agent's user-level skills dir (`getAgentDir()/skills`, normally
+	 * `~/.pi/agent/skills`) which pi loads in every project, so lessons learned
+	 * in one conversation are available to all of them. `skillCwd` is ignored
+	 * in global mode.
+	 */
+	skillScope?: "project" | "global";
 }
 
 export interface EffectiveRsiSettings {
@@ -311,6 +322,9 @@ export function sanitizeRsiFileConfig(value: unknown): RsiFileConfig {
 
 	const skillCwd = stringField(value.skillCwd, 1000);
 	if (skillCwd !== undefined) result.skillCwd = skillCwd;
+	if (value.skillScope === "project" || value.skillScope === "global") {
+		result.skillScope = value.skillScope;
+	}
 
 	return result;
 }
@@ -326,6 +340,34 @@ export function rsiConfigPath(dir: string = defaultRsiDir()): string {
 export function effectiveSkillCwd(sessionCwd: string, file: RsiFileConfig): string {
 	const configured = file.skillCwd?.trim();
 	return configured !== undefined && configured.length > 0 ? configured : sessionCwd;
+}
+
+/**
+ * The user-level skills directory pi loads in every project. Kept in one place
+ * so the writer (skill-gen), the reader (list) and the improver all agree.
+ * Falls back to `~/.pi/agent/skills` when the agent dir cannot be resolved.
+ */
+export function globalSkillsDir(): string {
+	try {
+		return join(getAgentDir(), "skills");
+	} catch {
+		return join(homedir(), ".pi", "agent", "skills");
+	}
+}
+
+/**
+ * Single source of truth for the RSI skills root.
+ *
+ * - `skillScope: "global"` → the agent's user skills dir, loaded by every
+ *   conversation in every project.
+ * - otherwise → `<effectiveSkillCwd>/.pi/skills`, the project-scoped default.
+ *
+ * Every RSI consumer (generation, listing, harness surface, improve) resolves
+ * through here so a single config switch moves the whole loop to global scope.
+ */
+export function skillsRootFor(sessionCwd: string, file: RsiFileConfig): string {
+	if (file.skillScope === "global") return globalSkillsDir();
+	return join(effectiveSkillCwd(sessionCwd, file), ".pi", "skills");
 }
 
 export interface RsiFileConfigRead {

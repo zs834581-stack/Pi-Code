@@ -24,6 +24,8 @@ export interface ResolveSkillOptions {
 	cwd: string;
 	name?: string;
 	envSkill?: string;
+	/** Explicit skills root (e.g. the agent's user-level skills dir). */
+	skillsRoot?: string;
 }
 
 function linesOf(text: string): string[] {
@@ -149,7 +151,7 @@ async function findDefaultSkill(root: string): Promise<{ name: string; path: str
 }
 
 export async function resolveSkill(options: ResolveSkillOptions): Promise<ResolvedSkill> {
-	const root = join(options.cwd, ".pi", "skills");
+	const root = options.skillsRoot ?? join(options.cwd, ".pi", "skills");
 	const requested = options.name ?? options.envSkill;
 	let name: string;
 	let path: string;

@@ -155,6 +155,8 @@ export interface RuleContext {
 	 * across sessions.
 	 */
 	skillCwd?: string;
+	/** Resolved skills root (global dir when skillScope=global). */
+	skillsRoot?: string;
 }
 
 /** Pure guardrail decision — exported so the UI and tests can preview behaviour. */
@@ -310,18 +312,30 @@ export async function executeAutoLearnAction(
 		return { evalId: task.id };
 	}
 	if (rule.action === "improve") {
+		// The improve pipeline reads/writes the skill at the configured skills
+		// root (global scope: `~/.pi/agent/skills`). Use the configured skill
+		// folder when present, otherwise an unattended round silently repairs
+		// `recall-prompt` in the session cwd while the real skill elsewhere is
+		// never improved. `skillsRoot` keeps generation and improvement aligned.
+		const skillCwd = ctx.skillCwd?.trim() || ctx.cwd;
 		return deps.runImprove({
 			dir: ctx.dir,
-			cwd: ctx.cwd,
+			cwd: skillCwd,
+			...(ctx.skillsRoot === undefined ? {} : { skillsRoot: ctx.skillsRoot }),
 			...(rule.rsiSkill ? { skill: rule.rsiSkill } : {}),
 			proposalOnly: rule.proposalOnly === true,
 		});
 	}
 	if (rule.action === "generate_skill") {
-		// Distil the project's proven experiences into `.pi/skills/<name>/SKILL.md`.
+		// Distil the project's proven experiences into a SKILL.md at the
+		// configured skills root (global scope writes to `~/.pi/agent/skills`).
 		// A project with no usable experiences is a skip, not a failed round: the
 		// next session retries once the store has grown.
-		const generated = await deps.generateSkill({ cwd: ctx.skillCwd?.trim() || ctx.cwd, dir: ctx.dir });
+		const generated = await deps.generateSkill({
+			cwd: ctx.skillCwd?.trim() || ctx.cwd,
+			dir: ctx.dir,
+			...(ctx.skillsRoot === undefined ? {} : { skillsRoot: ctx.skillsRoot }),
+		});
 		return generated.ok
 			? {
 					ok: true,

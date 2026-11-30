@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { completeRsiText } from "./rsi-completion";
-import { effectiveRsiSettings } from "./rsi-config";
+import { effectiveRsiSettings, skillsRootFor } from "./rsi-config";
 import { dedupeEvalTasks, listEvalTasksSafe, readSealedIntegrity } from "./rsi-eval-ingest";
 import { seedDecidableEvals } from "./rsi-eval-seeds";
 import { backfillEvalFixtures } from "./rsi-eval-fixtures.ts";
@@ -62,6 +62,8 @@ export interface ImproveRunOptions {
 	proposalOnly?: boolean;
 	dryRun?: boolean;
 	force?: boolean;
+	/** Explicit skills root override; otherwise resolved from `skillScope`/`skillCwd`. */
+	skillsRoot?: string;
 	/** R11 — branch the proposal from a chosen parent improvement's candidate. */
 	parentImprovementId?: string;
 	/** ③ — recursive harness rounds (1 = unchanged single round); clamped to 5. */
@@ -178,13 +180,18 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
  * silently skips the skill component and keeps editing `recall-prompt`. Seed one
  * from the experience store first so the round has a real target.
  */
-async function ensureSeedSkill(cwd: string, dir: string, harness: HarnessSettings): Promise<void> {
+async function ensureSeedSkill(cwd: string, dir: string, harness: HarnessSettings, skillsRoot?: string): Promise<void> {
 	const enabled = harness.components.some((component) => component.kind === "skill" && component.enabled !== false);
 	if (!enabled) return;
 	// Seed from the workspace contract, at the epoch the loop has reached: the
 	// skill starts as a fact sheet, and the behaviours the probes demand are the
 	// headroom the improver has to close.
-	await ensureProjectSkill({ cwd, dir, epoch: await contractEpoch(dir) });
+	await ensureProjectSkill({
+		cwd,
+		dir,
+		epoch: await contractEpoch(dir),
+		...(skillsRoot === undefined ? {} : { skillsRoot }),
+	});
 }
 
 /**
@@ -315,6 +322,13 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		};
 	}
 
+	const settings = effectiveRsiSettings(options.dir);
+	// One skills root for the whole round: generation, contract discovery,
+	// harness discovery and the legacy improver must all target the same place.
+	// `skillScope: global` moves the entire loop to the user-level skills dir so
+	// any project's session can load the result. An explicit override wins.
+	const skillsRoot = options.skillsRoot ?? skillsRootFor(options.cwd, settings.file);
+
 	// Cold start: a feedback set made entirely of long model_rubric cases is
 	// effectively unscorable — baseline and candidate both ~0, so no gain and no
 	// regression can ever be measured. Seed neutral decidable format regressions
@@ -333,7 +347,11 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	//     as a held-out regression guard. An ablation showed 10/12 of them pass
 	//     with the skill removed, so they cannot gate anything.
 	try {
-		await ensureContractEvals(options.dir, { cwd: options.cwd, epoch: await contractEpoch(options.dir) });
+		await ensureContractEvals(options.dir, {
+			cwd: options.cwd,
+			epoch: await contractEpoch(options.dir),
+			skillsRoot,
+		});
 	} catch {
 		// Probing is an improvement of the measurement, never a gate.
 	}
@@ -366,7 +384,6 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		// Snapshotting is an optimisation of the measurement, never a gate.
 	}
 
-	const settings = effectiveRsiSettings(options.dir);
 	// Refutation runs before anything is scored, because `admitGateTasks` reads
 	// the resulting `adversarial` provenance when it loads the store. Writes are
 	// skipped for a proposal-only or dry round: both promise not to change state.
@@ -450,7 +467,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	if (harness.enabled) {
 		// Best-effort: a read-only project must not turn into an improve failure.
 		try {
-			await ensureSeedSkill(options.cwd, options.dir, harness);
+			await ensureSeedSkill(options.cwd, options.dir, harness, skillsRoot);
 		} catch {
 			// The harness will report "no writable components" on its own if this fails.
 		}
@@ -476,6 +493,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 				model: settings.improve.model,
 				piBin: replayBin,
 				envSkill: options.skill,
+				skillsRoot,
 				proposalOnly: options.proposalOnly,
 				dryRun: options.dryRun,
 				force: options.force,
@@ -584,6 +602,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	const outcome = await runImprovement({
 		cwd: options.cwd,
 		rsiDir: options.dir,
+		skillsRoot,
 		// The legacy engine throws when the store holds more cases than
 		// `maxTasks` ("count exceeds maximum 20"), and that throw was recorded as
 		// a rejection even though nothing had been measured. Keep the per-round

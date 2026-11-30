@@ -62,9 +62,25 @@ export const DEFAULT_AUTO_LEARN_RULES: readonly RsiAutoLearnRule[] = [
 		requireEvals: true,
 	},
 	{ id: "solidify-on-session", enabled: true, on: "session_end", action: "eval_solidify", cooldownMin: 30 },
+	// R15 — in-session progress. The session_end rules only fire when a session
+	// closes, so a long single conversation never advanced cased/landed/graduated
+	// and status reported an "unrun" loop even though the capability was ready.
+	// These task_complete mirrors keep the loop turning mid-session. They have
+	// their own cooldown state (id-based, like every rule) and a longer window
+	// than their session counterparts, so an automatic round is still bounded;
+	// concurrent improvements are additionally serialized by tryClaimImprovementCwd.
+	{
+		id: "improve-on-task",
+		enabled: true,
+		on: "task_complete",
+		action: "improve",
+		cooldownMin: 180,
+		requireEvals: true,
+	},
+	{ id: "solidify-on-task", enabled: true, on: "task_complete", action: "eval_solidify", cooldownMin: 45 },
 ];
 
-/** Merge stored rules over the preset template so the panel always shows all four. */
+/** Merge stored rules over the preset template so the panel always shows every preset. */
 export function mergedAutoLearnRules(config: RsiAutoLearnConfig): RsiAutoLearnRule[] {
 	const byId = new Map(config.rules.map((rule) => [rule.id, rule]));
 	return DEFAULT_AUTO_LEARN_RULES.map((preset) => byId.get(preset.id) ?? { ...preset });

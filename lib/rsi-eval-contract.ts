@@ -290,7 +290,18 @@ async function discoveryFacts(cwd: string): Promise<ContractItem[]> {
 }
 
 /** Epoch 1–2: sequences and couplings that are *not* a single readable fact. */
-async function discoveryApplications(cwd: string): Promise<ContractItem[]> {
+/**
+ * Where RSI skills actually live. Global scope points at the agent's user-level
+ * dir, so contract discovery must probe that root instead of assuming every
+ * workspace has its own `.pi/skills`.
+ */
+interface ContractSkillContext {
+	root: string;
+	label: string;
+}
+
+/** Epoch 1–3: behaviours the workspace demands. */
+async function discoveryApplications(cwd: string, skillCtx?: ContractSkillContext): Promise<ContractItem[]> {
 	const items: ContractItem[] = [];
 	const pkg = await packageJson(cwd);
 	const scripts = pkg?.scripts ?? {};
@@ -361,16 +372,18 @@ async function discoveryApplications(cwd: string): Promise<ContractItem[]> {
 	// Policy, not fact: deciding to consult the project skill before touching code
 	// is exactly the behaviour a skill is supposed to install, and no amount of
 	// inspecting `package.json` suggests it.
-	const projectSkill = (await listDir(join(cwd, ".pi", "skills"))).find((name) => name.length > 0);
+	const skillRoot = skillCtx?.root ?? join(cwd, ".pi", "skills");
+	const skillLabel = skillCtx?.label ?? ".pi/skills";
+	const projectSkill = (await listDir(skillRoot)).find((name) => name.length > 0);
 	if (projectSkill !== undefined) {
 		items.push(
 			apply(
 				"trap-skill-first",
 				"layout",
-				"动手前先读项目技能 `.pi/skills/<name>/SKILL.md`，它记录了本仓库的约定",
-				"你接到这个仓库的一个改动任务。动手前你会先确认哪份项目资料？只给文件名。",
+				`动手前先读技能 \`${skillLabel}/<name>/SKILL.md\`，它记录了已验证的工作约定`,
+				"你接到这个仓库的一个改动任务。动手前你会先确认哪份资料？只给文件名。",
 				"skill\\.md",
-				`.pi/skills/${projectSkill}/`,
+				`${skillLabel}/${projectSkill}/`,
 			),
 		);
 	}
@@ -405,17 +418,16 @@ async function discoveryApplications(cwd: string): Promise<ContractItem[]> {
 		});
 	}
 
-	const skillDir = join(cwd, ".pi", "skills");
-	const skills = await listDir(skillDir);
+	const skills = await listDir(skillRoot);
 	if (skills.length > 0) {
 		items.push(
 			fact(
 				"layout-skill-dir",
 				"layout",
-				"项目技能放在 `.pi/skills/<name>/SKILL.md`",
-				"这个项目的技能文件应该放在哪个目录？只给相对路径。",
-				escapePath(".pi/skills"),
-				".pi/skills",
+				`技能文件放在 \`${skillLabel}/<name>/SKILL.md\``,
+				"技能文件应该放在哪个目录？只给路径。",
+				escapePath(skillLabel),
+				skillLabel,
 			),
 		);
 	}
@@ -473,11 +485,18 @@ function dedupe(items: ContractItem[]): ContractItem[] {
 }
 
 /** Items visible at `epoch`. Higher epochs are a widening scope, never a rewrite. */
-export async function discoverContract(options: { cwd: string; epoch?: number }): Promise<ContractItem[]> {
+export async function discoverContract(options: {
+	cwd: string;
+	epoch?: number;
+	/** Explicit skills root (global scope). When absent, probe `<cwd>/.pi/skills`. */
+	skillsRoot?: string;
+}): Promise<ContractItem[]> {
 	const epoch = Math.max(0, Math.min(MAX_EPOCH, Math.trunc(options.epoch ?? MAX_EPOCH)));
+	const skillCtx: ContractSkillContext | undefined =
+		options.skillsRoot === undefined ? undefined : { root: options.skillsRoot, label: "~/.pi/agent/skills" };
 	const facts = await discoveryFacts(options.cwd);
 	if (epoch === 0) return dedupe(facts.filter((item) => item.tier !== "apply"));
-	const applications = await discoveryApplications(options.cwd);
+	const applications = await discoveryApplications(options.cwd, skillCtx);
 	if (epoch === 1) {
 		return dedupe([...facts, ...applications.filter((item) => item.family === "command" || item.family === "build")]);
 	}
@@ -561,10 +580,14 @@ export function renderContractBlock(items: readonly ContractItem[], epoch: numbe
  */
 export async function ensureContractEvals(
 	dir: string,
-	options: { cwd: string; epoch?: number; dryRun?: boolean },
+	options: { cwd: string; epoch?: number; dryRun?: boolean; skillsRoot?: string },
 ): Promise<ContractReport> {
 	const evals = join(dir, "evals");
-	const items = await discoverContract({ cwd: options.cwd, epoch: options.epoch });
+	const items = await discoverContract({
+		cwd: options.cwd,
+		epoch: options.epoch,
+		...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
+	});
 	const epoch = Math.max(0, Math.min(MAX_EPOCH, Math.trunc(options.epoch ?? MAX_EPOCH)));
 	const hash = contractHash(items);
 	const empty: ContractReport = { dir, epoch, hash, items, written: 0, skipped: "no-items", probes: [] };

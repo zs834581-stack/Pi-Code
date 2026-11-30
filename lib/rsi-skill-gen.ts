@@ -72,6 +72,12 @@ export interface SkillGenOptions {
 	 * the rest of RSI instead of falling back to `~/.pi/agent/rsi`.
 	 */
 	dir?: string;
+	/**
+	 * Explicit skills root (global skills dir when skillScope=global). When set,
+	 * the skill is written here instead of `<cwd>/.pi/skills`, and the safety
+	 * check is anchored on this root.
+	 */
+	skillsRoot?: string;
 }
 
 export interface SkillGenResult {
@@ -84,12 +90,12 @@ export interface SkillGenResult {
 	created: boolean;
 }
 
-export function skillsRoot(cwd: string): string {
-	return join(cwd, ".pi", "skills");
+export function skillsRoot(cwd: string, rootOverride?: string): string {
+	return rootOverride ?? join(cwd, ".pi", "skills");
 }
 
-export function skillPath(cwd: string, name: string): string {
-	return join(skillsRoot(cwd), name, SKILL_FILE);
+export function skillPath(cwd: string, name: string, rootOverride?: string): string {
+	return join(skillsRoot(cwd, rootOverride), name, SKILL_FILE);
 }
 
 function normalizeName(raw: string): string {
@@ -123,9 +129,9 @@ function readFrontmatter(text: string): { name?: string; description?: string } 
 	return { name: frontmatterField(head, "name"), description: frontmatterField(head, "description") };
 }
 
-/** Lists project skills under `<cwd>/.pi/skills`, tolerating a missing folder. */
-export async function listProjectSkills(cwd: string): Promise<SkillSummary[]> {
-	const root = skillsRoot(cwd);
+/** Lists skills under `<cwd>/.pi/skills` (or an explicit root), tolerating a missing folder. */
+export async function listProjectSkills(cwd: string, rootOverride?: string): Promise<SkillSummary[]> {
+	const root = skillsRoot(cwd, rootOverride);
 	let entries: string[];
 	try {
 		entries = await readdir(root);
@@ -343,8 +349,9 @@ export function replaceDigestRegion(original: string, body: string): string {
 /** Renders the skill without touching disk — powers the settings preview. */
 export async function previewSkill(options: SkillGenOptions): Promise<SkillGenResult> {
 	const name = normalizeName(options.name);
-	const path = skillPath(options.cwd, name);
-	if (!isInside(options.cwd, path)) throw new SkillGenError("unsafe-path", `skill escapes project: ${path}`);
+	const path = skillPath(options.cwd, name, options.skillsRoot);
+	const rootAnchor = options.skillsRoot ?? options.cwd;
+	if (!isInside(rootAnchor, path)) throw new SkillGenError("unsafe-path", `skill escapes project: ${path}`);
 	const experiences = await selectExperiences(options);
 	const description =
 		options.description?.trim() ||
@@ -444,6 +451,7 @@ export async function autoGenerateProjectSkill(options: {
 	dir?: string;
 	name?: string;
 	limit?: number;
+	skillsRoot?: string;
 }): Promise<
 	| { ok: true; name: string; path: string; created: boolean; experiences: number }
 	| {
@@ -461,6 +469,7 @@ export async function autoGenerateProjectSkill(options: {
 			dir: options.dir,
 			overwrite: true,
 			...(options.limit === undefined ? {} : { limit: options.limit }),
+			...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
 		});
 		return { ok: true, name: result.name, path: result.path, created: result.created, experiences: result.experiences.length };
 	} catch (error) {
@@ -491,19 +500,20 @@ export async function ensureContractSkill(options: {
 	cwd: string;
 	dir?: string;
 	epoch?: number;
+	skillsRoot?: string;
 }): Promise<{ seeded: boolean; created: boolean; path?: string; facts: number; epoch: number }> {
 	const items = await discoverContract({ cwd: options.cwd, epoch: options.epoch });
 	const epoch = Math.max(0, Math.min(MAX_EPOCH, Math.trunc(options.epoch ?? MAX_EPOCH)));
 	const facts = seedItems(items);
 	if (facts.length === 0) return { seeded: false, created: false, facts: 0, epoch };
 
-	const skills = await listProjectSkills(options.cwd);
+	const skills = await listProjectSkills(options.cwd, options.skillsRoot);
 	const target = skills.find((skill) => skill.hasBlock) ?? skills[0];
 	const block = renderContractBlock(items, epoch);
 
 	if (target === undefined) {
 		const name = deriveSkillName(options.cwd);
-		const path = skillPath(options.cwd, name);
+		const path = skillPath(options.cwd, name, options.skillsRoot);
 		const description = `Workspace contract for ${name}: ${facts.length} facts discovered from this repository.`;
 		const content = replaceManagedBlock(renderSkeleton(name, description, block), block);
 		await mkdir(dirname(path), { recursive: true });
@@ -563,15 +573,17 @@ export async function ensureProjectSkill(options: {
 	dir?: string;
 	name?: string;
 	epoch?: number;
+	skillsRoot?: string;
 }): Promise<{ generated: boolean; reason?: string; source?: "contract" | "empty" }> {
 	const contract = await ensureContractSkill({
 		cwd: options.cwd,
 		...(options.dir === undefined ? {} : { dir: options.dir }),
 		...(options.epoch === undefined ? {} : { epoch: options.epoch }),
+		...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
 	}).catch(() => undefined);
 	if (contract?.seeded === true) return { generated: contract.created, source: "contract" };
 
-	const existing = await listProjectSkills(options.cwd).catch(() => []);
+	const existing = await listProjectSkills(options.cwd, options.skillsRoot).catch(() => []);
 	if (existing.some((skill) => skill.hasBlock)) return { generated: false, source: "contract" };
 	if ((contract?.facts ?? 0) > 0) return { generated: false, source: "contract" };
 	const name = options.name ?? deriveSkillName(options.cwd);
@@ -580,7 +592,7 @@ export async function ensureProjectSkill(options: {
 		"",
 		"_No contract discovered in this workspace yet. The improvement pipeline fills this block only with changes it measured._",
 	].join("\n");
-	const path = skillPath(options.cwd, name);
+	const path = skillPath(options.cwd, name, options.skillsRoot);
 	const description = `Workspace practices for ${name}: no measured contract discovered yet.`;
 	await mkdir(dirname(path), { recursive: true });
 	await writeFile(path, replaceManagedBlock(renderSkeleton(name, description, block), block), "utf8");
