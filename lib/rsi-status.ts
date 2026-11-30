@@ -12,6 +12,13 @@
 
 import { appendFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { readRecallEvents } from "./rsi-recall-log.ts";
+import { readReuse, summarizeReuse } from "./rsi-reuse.ts";
+import { readAttribution } from "./rsi-attribution.ts";
+import { liveGraduations, readGraduations } from "./rsi-graduation.ts";
+import { readFeedback } from "./rsi-feedback.ts";
+import { readProvenance } from "./rsi-eval-provenance.ts";
+import { readExperienceBindings } from "./rsi-experience-case.ts";
 import { readLedger, type LedgerEntry } from "./rsi-ledger.ts";
 import { readBestScore, type BestScore } from "./rsi-evidence.ts";
 import { readAudit, APPROVALS_DIR, type AuditEntry } from "./rsi-authority.ts";
@@ -39,6 +46,8 @@ const EXPERIENCE_FILE = "experience.jsonl";
 const EVALS_DIR = "evals";
 const IMPROVEMENTS_DIR = "improvements";
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/** Consecutive rounds without a promotion that mean the current tactic is spent. */
+export const STALLED_ROUNDS = 3;
 
 async function lineCount(path: string): Promise<number> {
 	try {
@@ -139,6 +148,42 @@ export interface RsiStatus {
 	pendingApprovals: string[];
 	/** Durable auto-learn retry queue — failures survive a restart. */
 	retryQueue: RetryQueueSummary;
+	/** Cross-step attribution the round counters cannot express. */
+	edges: {
+		recallRuns: number;
+		recallAdopted: number;
+		skillsReused: number;
+		attributions: number;
+		creditedExperiences: number;
+		/** Lessons with causal evidence: the candidate arm flipped their case. */
+		necessaryLessons: number;
+		/** Distinct cases joined to a promoted lesson (see `rsi-attribution`). */
+		creditedCases: number;
+		/** Weight moves applied from evidence (see `rsi-feedback`). */
+		weightMoves: number;
+		/** Lessons that already live in a project skill (see `rsi-graduation`). */
+		graduated: number;
+		/** Skill versions restored after a real-session regression. */
+		rollbacks: number;
+		/** Claims withdrawn because the version they justified was rolled back. */
+		revokedEvidence: number;
+	};
+	/**
+	 * The loop as a funnel, not a set of counters.
+	 *
+	 * Every edge above answers "how many", never "how many of those". A loop
+	 * that injects forty lessons, adopts none, and still reports a healthy
+	 * `recallRuns` looks identical to one that is working. Each step here is
+	 * measured against the previous one, so the leaking hop is visible without
+	 * reading the raw jsonl files.
+	 */
+	funnel: {
+		steps: Array<{ hop: string; count: number; rate?: number }>;
+		/** Trailing ledger entries that ended without a promotion. */
+		rejectedStreak: number;
+		/** Consecutive rejections at which the next round should change tactics. */
+		stalled: boolean;
+	};
 }
 
 export function harnessCapabilities(settings: HarnessSettings): RsiCapability[] {
@@ -222,6 +267,13 @@ export async function readRsiStatus(options: {
 		evalTasks,
 		improvementRuns,
 		evalStore,
+		recallEvents,
+		reuseEvents,
+		attributions,
+		provenanceRecords,
+		feedbackMoves,
+		graduations,
+		bindings,
 	] = await Promise.all([
 		lineCount(join(dir, VERIFICATION_FILE)),
 		lineCount(join(dir, EXPERIENCE_FILE)),
@@ -230,6 +282,13 @@ export async function readRsiStatus(options: {
 		// Keep the parse error: a broken file used to read as "0 cases" here,
 		// which looked like an empty flywheel instead of an unreadable store.
 		readEvalStore(dir),
+		readRecallEvents(dir).catch(() => []),
+		readReuse(dir).catch(() => []),
+		readAttribution(dir).catch(() => []),
+		readProvenance(dir).catch(() => new Map()),
+		readFeedback(dir).catch(() => []),
+		readGraduations(dir).catch(() => []),
+		readExperienceBindings(dir).catch(() => []),
 	]);
 	// Status counts stored lines; the round scores one case per (split, prompt).
 	// Report both so a set with duplicated prompts cannot look bigger than what
@@ -238,6 +297,51 @@ export async function readRsiStatus(options: {
 	const evalQuality = evalSetQuality(uniqueTasks);
 
 	const last = ledger.at(-1) as LedgerEntry | undefined;
+
+	// Funnel arithmetic, lesson-centric end to end so the rates are comparable:
+	// every step counts *lessons* (or lesson-injections), never a mix of lessons
+	// and versions. `injected` counts injections rather than sessions because one
+	// session that receives five lessons is five chances to be adopted, and that
+	// is the rate the loop needs to know.
+	const live = liveGraduations(graduations, options.cwd === undefined ? {} : { cwd: options.cwd });
+	const injected = recallEvents.reduce((sum, event) => sum + event.ids.length, 0);
+	const adopted = recallEvents.reduce((sum, event) => sum + event.adopted.length, 0);
+	const cased = new Set(bindings.map((binding) => binding.experienceId)).size;
+	const necessary = new Set(
+		[...provenanceRecords.values()]
+			.filter((record) => record.kind === "experience" && record.necessary === true && record.retractedAt === undefined)
+			.map((record) => record.experienceId)
+			.filter((id): id is string => id !== undefined),
+	).size;
+	const landed = new Set(
+		attributions
+			.filter((triple) => triple.skillVersion !== undefined)
+			.map((triple) => triple.experienceId),
+	).size;
+	const reusedSkills = new Set(reuseEvents.map((use) => use.skill));
+	const reused = [...live.values()].filter((record) => reusedSkills.has(record.skill)).length;
+	const funnelSteps: Array<{ hop: string; count: number; rate?: number }> = [
+		{ hop: "injected", count: injected },
+		{ hop: "adopted", count: adopted },
+		{ hop: "cased", count: cased },
+		{ hop: "necessary", count: necessary },
+		{ hop: "landed", count: landed },
+		{ hop: "graduated", count: live.size },
+		{ hop: "reused", count: reused },
+	];
+	for (let index = 1; index < funnelSteps.length; index += 1) {
+		const from = funnelSteps[index - 1].count;
+		if (from === 0) continue;
+		funnelSteps[index] = { ...funnelSteps[index], rate: Number((funnelSteps[index].count / from).toFixed(2)) };
+	}
+	// A rejected round is information; three in a row without a promotion is a
+	// stuck loop. Counted from the ledger so it survives a restart and cannot be
+	// reset by a proposal-only run that writes no entry.
+	let rejectedStreak = 0;
+	for (let index = ledger.length - 1; index >= 0; index -= 1) {
+		if (ledger[index].accepted) break;
+		rejectedStreak += 1;
+	}
 	const surface = await (async () => {
 		try {
 			const resolved = await resolveHarnessSurface({
@@ -298,6 +402,30 @@ export async function readRsiStatus(options: {
 			...("error" in auditRead ? { auditError: auditRead.error } : {}),
 			...(best === undefined ? {} : { bestScore: best }),
 		},
+		// The loop's edges: injection, reuse and attribution. Counted separately
+		// from `evidence` because they answer different questions — "was the skill
+		// read in real work" and "which lesson is credited with which version" —
+		// that the round-level counters cannot.
+		edges: {
+			recallRuns: recallEvents.length,
+			recallAdopted: recallEvents.reduce((sum, event) => sum + event.adopted.length, 0),
+			skillsReused: Object.keys(summarizeReuse(reuseEvents)).length,
+			attributions: attributions.length,
+			creditedExperiences: new Set(attributions.map((triple) => triple.experienceId)).size,
+			necessaryLessons: necessary,
+			creditedCases: new Set(
+				attributions.map((triple) => triple.taskId).filter((task): task is string => task !== undefined),
+			).size,
+			weightMoves: feedbackMoves.length,
+			graduated: live.size,
+			rollbacks: audit.filter((entry) => entry.action === "rollback").length,
+			revokedEvidence: [...provenanceRecords.values()].filter((record) => record.retractedAt !== undefined).length,
+		},
+		funnel: {
+			steps: funnelSteps,
+			rejectedStreak,
+			stalled: rejectedStreak >= STALLED_ROUNDS,
+		},
 		harnessRanEver: ledger.length > 0,
 		...(last === undefined ? {} : {
 			lastRun: {
@@ -338,6 +466,21 @@ export function formatRsiStatus(status: RsiStatus): string {
 				: `cli (${status.replay.configuredBin})`}`,
 		`Evidence artifacts: ledger=${status.evidence.ledgerEntries} audit=${status.evidence.auditEntries} improvements=${status.evidence.improvementRuns} approvals=${status.evidence.approvals} experiences=${status.evidence.experiences} evals=${status.evidence.evalTasks} verifications=${status.evidence.verificationEntries}` +
 			(status.evidence.bestScore === undefined ? "" : ` best=${status.evidence.bestScore.score.toFixed(3)}`),
+		`Loop edges: recall runs=${status.edges.recallRuns} adopted=${status.edges.recallAdopted} skills reused=${status.edges.skillsReused} attributions=${status.edges.attributions} (${status.edges.creditedExperiences} lesson(s) credited with a version) necessary=${status.edges.necessaryLessons} cases=${status.edges.creditedCases} graduated=${status.edges.graduated} weight moves=${status.edges.weightMoves} rollbacks=${status.edges.rollbacks} revoked=${status.edges.revokedEvidence}` +
+			(status.edges.recallRuns === 0 && status.edges.attributions === 0
+				? " — no injection, reuse or citation has been observed yet; these appear only after real sessions, not from tests or proposal-only runs"
+				: ""),
+		// The counters above say how much happened; this line says where it stopped.
+		`Funnel: ${status.funnel.steps
+			.map((step, index) =>
+				index === 0
+					? `${step.hop} ${step.count}`
+					: `${step.hop} ${step.count}${step.rate === undefined ? "" : ` (${Math.round(step.rate * 100)}%)`}`,
+			)
+			.join(" → ")}` +
+			(status.funnel.stalled
+				? ` — ${status.funnel.rejectedStreak} consecutive rounds added no measurable gain; the next round should widen the eval set or change the proposal lens instead of re-proposing the same shape`
+				: ""),
 		// An unreadable store has no meaningful quality numbers: saying "0 unique,
 		// duplicate lines are not a failure" or "all-opaque, add cases" next to the
 		// unreadable error would send the agent after the wrong fix.

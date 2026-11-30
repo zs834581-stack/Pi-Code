@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { readFile } from "node:fs/promises";
+import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   getAgentDir,
@@ -31,6 +31,9 @@ import { runRsiVerify, retireStaleExperiences } from "./rsi-verify.ts";
 import { runImproveForProject } from "./rsi-improve-service.ts";
 import { formatRsiStatus, readRsiStatus } from "./rsi-status.ts";
 import { applyCredit } from "./pi-rsi/credit.ts";
+import { adoptedIds, appendRecallEvent, applyAdoption, readRecallEvents, type RecallOutcome } from "./rsi-recall-log.ts";
+import { appendReuse, detectSkillUse, readReuse } from "./rsi-reuse.ts";
+import { detectRememberedIds, readExperienceSources, recordExperienceSources } from "./rsi-experience-source.ts";
 import { withStoreLock } from "./pi-rsi/lock.ts";
 import {
   experienceFilePath,
@@ -180,6 +183,174 @@ const RSI_STATUS_GUIDANCE = [
 	"中文：八项 RRSI 证据制度已在后端默认启用，不属于 agent 工具；回答「RSI/RRSI 是否具备」前必须先调用 rsi_evidence_status，禁止仅凭工具清单或历史答案断言「未具备」。自动学习另有持久化重试队列：瞬时失败落盘、退避重放、重启可恢复，耗尽后仍可见。已入队重试的 last=error 属瞬时故障，应说明「正在重试」，不要判成闭环断裂；dead 只表示重试预算耗尽，不等于闭环断裂：本版已修复的故障类型（eval 超过 maxTasks、评分集过大导致的 total timeout，现已按 totalTimeoutMs 自动裁剪评分集）会在 eval 集健康时于下次 drain 自动重新排队，每个条目最多 3 次、间隔 30 分钟；用满 3 次或 eval 集不健康时不会自动复活，需调用 rsi_retry_now 工具，且不要未确认就断言已自愈；其余需按报告修根因后调用 rsi_retry_now 工具（或设置面板 retry_now 按钮），retry_now 不是 CLI 命令。不要判成瞬时故障，也不要在未调用 rsi_evidence_status 确认是否已自愈前断言闭环断裂。in-process replay runner 是内置回放器，配置的 'pi' 不在 PATH 时自动兜底且功能完整，不要当成缺陷。",
 ].join(" ");
 
+/** Cursor for the recall log: the last `rsi-usage` entry already recorded. */
+const RECALL_STATE_FILE = "recall-state.json";
+
+interface SessionEntryLike {
+  id?: string;
+  customType?: string;
+  data?: unknown;
+  message?: { role?: string; isError?: boolean; toolName?: string };
+}
+
+/**
+ * Did this window do anything beyond talk?
+ *
+ * The automatic path has exactly one positive signal available: a settlement
+ * where a tool call succeeded. Without that gate every chat turn would credit
+ * whatever lesson the rotation fallback injected, and a store whose weights all
+ * sit at the ceiling would drift upward on noise alone.
+ */
+function didRealWork(window: readonly SessionEntryLike[]): boolean {
+  for (const entry of window) {
+    if (entry.message?.role === "toolResult" && entry.message.isError !== true) return true;
+  }
+  return false;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+async function readRecallCursor(dir: string): Promise<string | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(join(dir, RECALL_STATE_FILE), "utf8")) as unknown;
+    return isPlainRecord(parsed) && typeof parsed.lastEntryId === "string" ? parsed.lastEntryId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeRecallCursor(dir: string, lastEntryId: string): Promise<void> {
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, RECALL_STATE_FILE), `${JSON.stringify({ lastEntryId })}\n`, "utf8");
+}
+
+/**
+ * Copy the vendored `rsi-usage` session entries into `<rsiDir>/recall.jsonl`.
+ *
+ * The vendored extension already counts injections and penalties but keeps them
+ * in the session, where only the chat UI can see them; `stats.adopted` therefore
+ * had no writer. This hook reads the same entries one settle later and records
+ * them where the rest of the loop can query them, then credits survival to the
+ * adoption counter. It never changes weight — see `rsi-recall-log.ts`.
+ */
+function registerRecallAttribution(pi: ExtensionAPI, dataDir: string): void {
+  pi.on("agent_settled", async (_event, ctx) => {
+    try {
+      const branch = ctx.sessionManager.getBranch() as unknown as SessionEntryLike[];
+      const cursor = await readRecallCursor(dataDir);
+      const startIndex = cursor === undefined ? 0 : branch.findIndex((entry) => entry.id === cursor) + 1;
+      const window = branch.slice(startIndex < 0 ? 0 : startIndex);
+      if (window.length === 0) return;
+      const fresh = window.filter((entry) => entry.customType === "rsi-usage" && isPlainRecord(entry.data));
+      const rawSessionId = ctx.sessionManager.getSessionId?.() ?? "";
+      // The cursor is the fast path; the entry ids are the guarantee. If a settle
+      // arrives without a usable id the cursor cannot advance, and re-reading the
+      // same entry would credit adoption twice.
+      const logged = new Set(
+        (await readRecallEvents(dataDir)).map((event) => event.entryId).filter((id): id is string => id !== undefined),
+      );
+      for (const entry of fresh) {
+        if (entry.id !== undefined && logged.has(entry.id)) continue;
+        const data = entry.data as Record<string, unknown>;
+        const ids = stringList(data.ids);
+        if (ids.length === 0) continue;
+        const outcome = (
+          data.outcome === "completed" || data.outcome === "aborted" || data.outcome === "error"
+            ? data.outcome
+            : "unknown"
+        ) as RecallOutcome;
+        const penalized = stringList(data.penalized);
+        const adopted = adoptedIds(ids, penalized, outcome);
+        await appendRecallEvent(dataDir, {
+          at: typeof data.at === "string" ? data.at : new Date().toISOString(),
+          ...(rawSessionId.length === 0 ? {} : { sessionId: rawSessionId }),
+          ...(entry.id === undefined ? {} : { entryId: entry.id }),
+          ids,
+          outcome,
+          penalized,
+          adopted,
+        });
+        if (adopted.length === 0) continue;
+        // `adopted` only means "injected, unpenalised, finished". That is not a
+        // success, so it used to bump a counter and stop. Credit the turn's
+        // lessons for real only when some tool call actually succeeded; this is
+        // what keeps `stats.succeeded` from staying 0 forever and what gives
+        // `scoreExperience`'s reliability term something to measure.
+        const credited = didRealWork(window) ? adopted : [];
+        await withStoreLock(dataDir, async () => {
+          const file = experienceFilePath(dataDir);
+          const list = await loadExperiences(file);
+          const adoptedList = applyAdoption(list, adopted);
+          const target = new Set(credited);
+          await rewriteExperiences(
+            file,
+            target.size === 0 ? adoptedList : adoptedList.map((experience) => (target.has(experience.id) ? applyCredit(experience, "good") : experience)),
+          );
+        });
+      }
+      // Reuse telemetry: a skill under `.pi/skills` that this session touched is
+      // the only observation that a promotion landed in real work. Recorded once
+      // per session and skill — repeated reads are one reuse event.
+      const used = detectSkillUse(window);
+      if (used.length > 0) {
+        const existing = await readReuse(dataDir);
+        const known = new Set(
+          existing
+            .filter((entry) => rawSessionId.length === 0 || entry.sessionId === rawSessionId)
+            .map((entry) => entry.skill),
+        );
+        const at = new Date().toISOString();
+        await appendReuse(
+          dataDir,
+          used
+            .filter((skill) => !known.has(skill))
+            .map((skill) => ({
+              at,
+              ...(rawSessionId.length === 0 ? {} : { sessionId: rawSessionId }),
+              skill,
+              signal: "read" as const,
+            })),
+        );
+      }
+      // Source binding: a lesson stored in this session gets the session id the
+      // producer never wrote. Without it, "which case proves this lesson" can only
+      // be guessed from wording.
+      const remembered = detectRememberedIds(window);
+      if (remembered.length > 0) {
+        const known = await readExperienceSources(dataDir);
+        const outcome = (() => {
+          const latest = fresh.at(-1)?.data;
+          const value = isPlainRecord(latest) ? latest.outcome : undefined;
+          return value === "completed" || value === "aborted" || value === "error" ? value : "unknown";
+        })();
+        const at = new Date().toISOString();
+        await recordExperienceSources(
+          dataDir,
+          remembered
+            .filter((id) => !known.has(id))
+            .map((experienceId) => ({
+              at,
+              experienceId,
+              ...(rawSessionId.length === 0 ? {} : { sessionId: rawSessionId }),
+              ...(ctx.cwd === undefined || ctx.cwd.length === 0 ? {} : { cwd: ctx.cwd }),
+              outcome,
+            })),
+        );
+      }
+      const last = window.at(-1);
+      if (last?.id !== undefined) await writeRecallCursor(dataDir, last.id);
+    } catch {
+      // Attribution is bookkeeping: it must never break a session.
+    }
+  });
+}
+
 export function createPiWebRsiExtension(
   options: PiWebRsiExtensionOptions = {},
 ): InlineExtension {
@@ -224,6 +395,11 @@ export function createPiWebRsiExtension(
       registerRsiAgentTools(pi, dataDir, settings);
     } catch (error) {
       console.error("[pi-web] RSI agent tools failed to register:", error);
+    }
+    try {
+      registerRecallAttribution(pi, dataDir);
+    } catch (error) {
+      console.error("[pi-web] RSI recall attribution failed to register:", error);
     }
   };
   return { name: "rsi", factory, replaceable: true, builtin: true };

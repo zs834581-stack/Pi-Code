@@ -131,3 +131,38 @@ export async function readGateCalibrations(dir: string): Promise<GateCalibration
 		return [];
 	}
 }
+
+/**
+ * Re-base the win requirement onto the cases that can actually move.
+ *
+ * `minWinFraction` is a fraction of *all* scored cases, but a replay-consistency
+ * case asserts strings from one recorded session: no skill edit can flip it. With
+ * 40 replay cases and 6 policy probes, `30% of 46 = 14` wins is unreachable while
+ * the real headroom is 6 — the gate is then correct and the loop is dead.
+ *
+ * This keeps the configured fraction as the *intent* ("a third of what can move")
+ * and applies it to the addressable set instead of the whole pool. It never
+ * lowers the gain line, the zero-regression rule, the run count or the noise
+ * band, and every rebase is written to the calibration audit.
+ */
+export function rebaseWinFraction(input: {
+	policy: ImproveGatePolicy;
+	/** Non-sealed cases the round scores. */
+	gateTasks: number;
+	/** Cases whose check depends on behaviour the skill controls. */
+	addressable: number;
+}): { policy: ImproveGatePolicy; adjusted: boolean; required: number; reason?: string } {
+	const { policy, addressable } = input;
+	const gateTasks = Math.max(1, Math.floor(input.gateTasks));
+	const pool = Math.max(0, Math.floor(addressable));
+	if (pool === 0) return { policy, adjusted: false, required: 0 };
+	const required = Math.max(1, Math.ceil(policy.minWinFraction * pool));
+	const fraction = Math.min(policy.minWinFraction, required / gateTasks);
+	if (fraction >= policy.minWinFraction) return { policy, adjusted: false, required };
+	return {
+		policy: { ...policy, minWinFraction: fraction },
+		adjusted: true,
+		required,
+		reason: `wins re-based to ${required} of ${pool} addressable case(s) instead of ${Math.ceil(policy.minWinFraction * gateTasks)} of ${gateTasks}`,
+	};
+}

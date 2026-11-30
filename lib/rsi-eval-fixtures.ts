@@ -1,0 +1,484 @@
+/**
+ * Reproducible workspaces for solidified eval cases.
+ *
+ * A case that asserts on `catalog.ts` or `git.exe` was recorded against the
+ * session's real project. Replaying it in an empty temp dir scores zero for
+ * both arms no matter what the candidate says, so the case cannot contribute
+ * signal — it only dilutes the pass rate. Instead of dropping such a case (which
+ * loses the capability it was meant to protect), this module snapshots the files
+ * the assertion points at into `<rsiDir>/fixtures/<taskId>/` and replays from a
+ * throwaway copy of that snapshot.
+ *
+ * Design rules:
+ *   - read-only towards the source project: files are copied out, never written;
+ *   - bounded: depth, file count and byte budget keep a snapshot finite;
+ *   - honest: a token that cannot be located is reported as `missing`, never
+ *     fabricated, so a round can still say why a case stayed flat.
+ */
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
+import type { EvalTask } from "./pi-rsi/improve/types.ts";
+
+export const FIXTURES_DIR = "fixtures";
+
+/** Directories that never belong to a case's workspace snapshot. */
+const SKIP_DIRS = new Set([
+	"node_modules",
+	".git",
+	".next",
+	".next-desktop",
+	".turbo",
+	"dist",
+	"build",
+	"coverage",
+	".cache",
+	"test-results",
+	"playwright-report",
+]);
+
+const MAX_DEPTH = 5;
+const MAX_SCAN_ENTRIES = 4_000;
+const MAX_FIXTURE_FILES = 40;
+const MAX_FIXTURE_BYTES = 8 * 1024 * 1024;
+/** Replaying from a recorded project copies at most this much of it. */
+const MAX_WORKSPACE_FILES = 400;
+const MAX_WORKSPACE_BYTES = 24 * 1024 * 1024;
+
+export interface FixtureResult {
+	taskId: string;
+	sourceCwd: string;
+	/** Paths copied into the snapshot, relative to the source workspace. */
+	copied: string[];
+	/** Tokens the assertion referenced that could not be found. */
+	missing: string[];
+	fixtureCwd: string;
+	skippedReason?: string;
+}
+
+export interface FixtureBackfillReport {
+	dir: string;
+	dryRun: boolean;
+	tasks: FixtureResult[];
+	/** Cases whose assertion referenced nothing file-shaped (explanatory only). */
+	notFileShaped: string[];
+	written: number;
+	file?: string;
+	backup?: string;
+}
+
+/** A token is file-shaped when it looks like a path or carries a file suffix. */
+export function looksLikePath(token: string): boolean {
+	const value = token.trim();
+	if (value.length < 3 || value.length > 200) return false;
+	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return false; // URL
+	if (/\s/.test(value)) return false;
+	if (value.includes("/") || value.includes("\\")) return true;
+	return /\.[a-z0-9]{1,8}$/i.test(value);
+}
+
+/**
+ * Pull file-shaped tokens out of an assertion. Only `assert` and `regex` checks
+ * can reference workspace artefacts; a rubric never does.
+ */
+export function fixtureTargets(task: EvalTask): string[] {
+	const tokens: string[] = [];
+	const push = (value: string): void => {
+		// Split on whitespace and wrapping punctuation only. Splitting on `:`
+		// turned `https://host/a.ts` into `//host/a.ts`, which looks like a path.
+		for (const piece of value.split(/[\s,;()"'`]+/)) {
+			const token = piece.replace(/^[.\\/]+/, "").replace(/[.\\/]+$/, "");
+			if (token.length === 0) continue;
+			if (looksLikePath(token) && !tokens.includes(token)) tokens.push(token);
+		}
+	};
+	if (task.check.type === "assert") {
+		for (const value of task.check.contains ?? []) push(value);
+		for (const value of task.check.notContains ?? []) push(value);
+	} else if (task.check.type === "regex") {
+		// Strip regex metacharacters so `^ANSWER:(.+)$` does not look like a path.
+		push(task.check.pattern.replace(/[\\^$*+?()[\]{}|]/g, " "));
+	}
+	return tokens.slice(0, 20);
+}
+
+function inside(parent: string, child: string): boolean {
+	const rel = relative(parent, child);
+	return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function safeTaskId(id: string): string | undefined {
+	if (id.length === 0 || id.length > 96) return undefined;
+	if (id.includes("..") || id.includes("/") || id.includes("\\")) return undefined;
+	if (!/^[A-Za-z0-9._-]+$/.test(id)) return undefined;
+	return id;
+}
+
+export function fixtureDirFor(dir: string, taskId: string): string | undefined {
+	const safe = safeTaskId(taskId);
+	return safe === undefined ? undefined : join(dir, FIXTURES_DIR, safe);
+}
+
+async function isFile(path: string): Promise<boolean> {
+	try {
+		return (await stat(path)).isFile();
+	} catch {
+		return false;
+	}
+}
+
+async function isDir(path: string): Promise<boolean> {
+	try {
+		return (await stat(path)).isDirectory();
+	} catch {
+		return false;
+	}
+}
+
+/** Breadth-first search for a file by name, bounded in depth and visit count. */
+async function findByBasename(root: string, name: string): Promise<string | undefined> {
+	const queue: Array<{ path: string; depth: number }> = [{ path: root, depth: 0 }];
+	let visited = 0;
+	let best: string | undefined;
+	while (queue.length > 0) {
+		const current = queue.shift() as { path: string; depth: number };
+		let entries;
+		try {
+			entries = await readdir(current.path, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		for (const entry of entries) {
+			visited += 1;
+			if (visited > MAX_SCAN_ENTRIES) return best;
+			const path = join(current.path, entry.name);
+			if (entry.isFile() && entry.name === name) {
+				// Prefer the shallowest match; ties keep the first seen.
+				if (best === undefined || path.length < best.length) best = path;
+			} else if (entry.isDirectory() && current.depth < MAX_DEPTH && !SKIP_DIRS.has(entry.name)) {
+				queue.push({ path, depth: current.depth + 1 });
+			}
+		}
+	}
+	return best;
+}
+
+async function locate(sourceCwd: string, token: string): Promise<{ abs: string; rel: string } | undefined> {
+	// Store the relative path with forward slashes: it is written into JSONL and
+	// read on machines other than the one that produced it.
+	const posix = (value: string): string => value.split(sep).join("/");
+	const direct = resolve(sourceCwd, token);
+	if (inside(sourceCwd, direct) && (await isFile(direct))) {
+		return { abs: direct, rel: posix(relative(sourceCwd, direct)) };
+	}
+	const found = await findByBasename(sourceCwd, basename(token));
+	if (found === undefined || !inside(sourceCwd, found)) return undefined;
+	return { abs: found, rel: posix(relative(sourceCwd, found)) };
+}
+
+/**
+ * Snapshot the files a case asserts on. Idempotent: an existing snapshot is
+ * refreshed, never duplicated. Returns `skippedReason` instead of throwing when
+ * the source workspace is gone, so a backfill can report every case at once.
+ */
+export async function buildEvalFixture(options: {
+	dir: string;
+	task: EvalTask;
+	sourceCwd?: string;
+	/** Locate and report only; never create the snapshot. */
+	dryRun?: boolean;
+}): Promise<FixtureResult> {
+	const sourceCwd = options.sourceCwd ?? options.task.cwd ?? "";
+	const fixtureCwd = fixtureDirFor(options.dir, options.task.id);
+	const result: FixtureResult = {
+		taskId: options.task.id,
+		sourceCwd,
+		copied: [],
+		missing: [],
+		fixtureCwd: fixtureCwd ?? "",
+	};
+	if (fixtureCwd === undefined) {
+		result.skippedReason = "task id is not fixture-safe";
+		return result;
+	}
+	if (sourceCwd.length === 0 || !(await isDir(sourceCwd))) {
+		result.skippedReason = `source workspace is missing: ${sourceCwd || "(none)"}`;
+		result.missing = fixtureTargets(options.task);
+		return result;
+	}
+	const targets = fixtureTargets(options.task);
+	if (targets.length === 0) {
+		result.skippedReason = "assertion references no file";
+		return result;
+	}
+	let bytes = 0;
+	for (const token of targets) {
+		const found = await locate(sourceCwd, token);
+		if (found === undefined) {
+			result.missing.push(token);
+			continue;
+		}
+		if (result.copied.length >= MAX_FIXTURE_FILES) {
+			result.skippedReason = `file budget reached (${MAX_FIXTURE_FILES})`;
+			break;
+		}
+		let size = 0;
+		try {
+			size = (await stat(found.abs)).size;
+		} catch {
+			result.missing.push(token);
+			continue;
+		}
+		if (bytes + size > MAX_FIXTURE_BYTES) {
+			result.skippedReason = `byte budget reached (${MAX_FIXTURE_BYTES})`;
+			break;
+		}
+		const dest = resolve(fixtureCwd, found.rel);
+		if (!inside(fixtureCwd, dest) && dest !== fixtureCwd) {
+			result.missing.push(token);
+			continue;
+		}
+		if (options.dryRun !== true) {
+			await mkdir(dirname(dest), { recursive: true });
+			await copyFile(found.abs, dest);
+		}
+		bytes += size;
+		if (!result.copied.includes(found.rel)) result.copied.push(found.rel);
+	}
+	return result;
+}
+
+async function copyTree(from: string, to: string): Promise<number> {
+	let files = 0;
+	let bytes = 0;
+	const walk = async (source: string, target: string, depth: number): Promise<void> => {
+		if (files >= MAX_WORKSPACE_FILES || bytes >= MAX_WORKSPACE_BYTES) return;
+		let entries;
+		try {
+			entries = await readdir(source, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			if (files >= MAX_WORKSPACE_FILES || bytes >= MAX_WORKSPACE_BYTES) return;
+			const sourcePath = join(source, entry.name);
+			const targetPath = join(target, entry.name);
+			if (entry.isDirectory()) {
+				if (depth >= 4 || SKIP_DIRS.has(entry.name)) continue;
+				await mkdir(targetPath, { recursive: true });
+				await walk(sourcePath, targetPath, depth + 1);
+			} else if (entry.isFile()) {
+				let size = 0;
+				try {
+					size = (await stat(sourcePath)).size;
+				} catch {
+					continue;
+				}
+				if (bytes + size > MAX_WORKSPACE_BYTES) continue;
+				await mkdir(dirname(targetPath), { recursive: true });
+				await copyFile(sourcePath, targetPath);
+				files += 1;
+				bytes += size;
+			}
+		}
+	};
+	await walk(from, to, 0);
+	return files;
+}
+
+export interface ReplayWorkspace {
+	cwd: string;
+	source: "fixture" | "cwd" | "empty";
+	files: number;
+	cleanup: () => Promise<void>;
+}
+
+/**
+ * Materialise a throwaway copy of the case's workspace. The snapshot wins over
+ * the recorded project: the snapshot is what the assertion was written against
+ * and cannot be mutated by a replay.
+ */
+export async function prepareReplayWorkspace(options: {
+	dir: string;
+	task: EvalTask;
+	tmpRoot?: string;
+}): Promise<ReplayWorkspace> {
+	const scratch = await mkdtemp(join(options.tmpRoot ?? tmpdir(), "rsi-eval-"));
+	const cleanup = async (): Promise<void> => {
+		await rm(scratch, { recursive: true, force: true });
+	};
+	const fixtureCwd = fixtureDirFor(options.dir, options.task.id);
+	if (fixtureCwd !== undefined && (await isDir(fixtureCwd))) {
+		const files = await copyTree(fixtureCwd, scratch);
+		return { cwd: scratch, source: "fixture", files, cleanup };
+	}
+	if (options.task.cwd !== undefined && (await isDir(options.task.cwd))) {
+		const files = await copyTree(options.task.cwd, scratch);
+		return { cwd: scratch, source: "cwd", files, cleanup };
+	}
+	return { cwd: scratch, source: "empty", files: 0, cleanup };
+}
+
+export interface BackfillOptions {
+	/** Only report, never touch the store. */
+	dryRun?: boolean;
+	/** Refuse to snapshot a workspace larger than this (guard against a wrong cwd). */
+	maxSourceFiles?: number;
+}
+
+/**
+ * Attach snapshots to every solidified case that still points at a real project
+ * and rewrite its `cwd` to the snapshot. The store is rewritten line by line so
+ * ordering, comments and hand-written cases survive; a timestamped backup is
+ * written first.
+ */
+export async function backfillEvalFixtures(
+	dir: string,
+	options: BackfillOptions = {},
+): Promise<FixtureBackfillReport> {
+	const evalsDir = join(dir, "evals");
+	let names: string[] = [];
+	try {
+		names = (await readdir(evalsDir)).filter((name) => name.endsWith(".jsonl")).sort();
+	} catch {
+		return { dir, dryRun: options.dryRun === true, tasks: [], notFileShaped: [], written: 0 };
+	}
+	const report: FixtureBackfillReport = {
+		dir,
+		dryRun: options.dryRun === true,
+		tasks: [],
+		notFileShaped: [],
+		written: 0,
+	};
+	for (const name of names) {
+		const path = join(evalsDir, name);
+		const text = await readFile(path, "utf8");
+		const lines = text.split(/\r?\n/);
+		let changed = false;
+		const next: string[] = [];
+		for (const line of lines) {
+			const trimmed = line.trim();
+			if (trimmed.length === 0) {
+				next.push(line);
+				continue;
+			}
+			let raw: Record<string, unknown>;
+			try {
+				raw = JSON.parse(trimmed) as Record<string, unknown>;
+			} catch {
+				next.push(line);
+				continue;
+			}
+			const task = raw as unknown as EvalTask;
+			if (typeof task.id !== "string" || typeof task.prompt !== "string") {
+				next.push(line);
+				continue;
+			}
+			const targets = fixtureTargets(task);
+			if (targets.length === 0) {
+				report.notFileShaped.push(task.id);
+				next.push(line);
+				continue;
+			}
+			if (typeof raw.cwd !== "string" || raw.cwd.length === 0) {
+				report.tasks.push({
+					taskId: task.id,
+					sourceCwd: "",
+					copied: [],
+					missing: targets,
+					fixtureCwd: fixtureDirFor(dir, task.id) ?? "",
+					skippedReason: "case records no cwd",
+				});
+				next.push(line);
+				continue;
+			}
+			const existing = fixtureDirFor(dir, task.id);
+			if (existing !== undefined && resolve(raw.cwd) === resolve(existing)) {
+				// Already snapshotted: rebuilding from the snapshot would copy a
+				// directory onto itself on the next run.
+				next.push(line);
+				continue;
+			}
+			if (options.maxSourceFiles !== undefined) {
+				const count = await countFiles(raw.cwd);
+				if (count > options.maxSourceFiles) {
+					report.tasks.push({
+						taskId: task.id,
+						sourceCwd: raw.cwd,
+						copied: [],
+						missing: targets,
+						fixtureCwd: fixtureDirFor(dir, task.id) ?? "",
+						skippedReason: `source workspace has ${count} files (limit ${options.maxSourceFiles})`,
+					});
+					next.push(line);
+					continue;
+				}
+			}
+			const result = await buildEvalFixture({
+				dir,
+				task: { ...task, cwd: raw.cwd },
+				sourceCwd: raw.cwd,
+				dryRun: report.dryRun,
+			});
+			report.tasks.push(result);
+			if (result.copied.length === 0) {
+				next.push(line);
+				continue;
+			}
+			report.written += 1;
+			if (!report.dryRun) {
+				const rewritten = JSON.stringify({ ...raw, cwd: result.fixtureCwd });
+				next.push(rewritten);
+				changed = true;
+			} else {
+				next.push(line);
+			}
+		}
+		if (changed && !report.dryRun) {
+			const backup = `${path}.bak-${Date.now()}`;
+			// Keep the original in place until the rewrite is on disk, so a failed
+			// write cannot leave the store missing.
+			await copyFile(path, backup);
+			await writeFile(path, next.join("\n"), "utf8");
+			report.backup ??= backup;
+			report.file ??= path;
+		}
+	}
+	return report;
+}
+
+async function countFiles(root: string): Promise<number> {
+	let files = 0;
+	const walk = async (path: string, depth: number): Promise<void> => {
+		if (files > MAX_SCAN_ENTRIES) return;
+		let entries;
+		try {
+			entries = await readdir(path, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			if (entry.isFile()) files += 1;
+			else if (entry.isDirectory() && depth < 2 && !SKIP_DIRS.has(entry.name)) {
+				await walk(join(path, entry.name), depth + 1);
+			}
+			if (files > MAX_SCAN_ENTRIES) return;
+		}
+	};
+	await walk(root, 0);
+	return files;
+}
+
+/** True when a task would replay from a snapshot rather than an empty dir. */
+export async function hasFixture(dir: string, taskId: string): Promise<boolean> {
+	const path = fixtureDirFor(dir, taskId);
+	return path !== undefined && (await isDir(path));
+}
+
+/** Describe a snapshot for the settings panel without leaking absolute paths. */
+export function describeFixture(result: FixtureResult): string {
+	if (result.skippedReason !== undefined) return result.skippedReason;
+	const parts = [`${result.copied.length} file(s)`];
+	if (result.missing.length > 0) parts.push(`missing: ${result.missing.slice(0, 3).join(", ")}`);
+	return parts.join("; ");
+}

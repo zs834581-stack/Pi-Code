@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { replaceFileAtomicSync } from "./atomic-file";
 import { openSessionManager, resolveSessionPath } from "./session-reader";
@@ -115,6 +115,56 @@ export function dedupeEvalTasks(tasks: readonly EvalTask[]): EvalTask[] {
 		}
 	}
 	return unique;
+}
+
+/**
+ * Rewrite the split of existing cases in place.
+ *
+ * Only used to grow the sealed holdout (see `rsi-holdout`): `train` cases may be
+ * promoted, and the caller never passes an id that is already frozen — a frozen
+ * sealed case is protected by its own lock, which this function deliberately does
+ * not touch. Returns how many stored lines changed, so a caller can tell "the
+ * selection was already applied" from "the ids were not in the store".
+ */
+export async function writeEvalSplit(
+	dir: string,
+	ids: ReadonlySet<string>,
+	split: EvalSplit,
+): Promise<number> {
+	if (ids.size === 0) return 0;
+	const folder = evalsDir(dir);
+	let names: string[];
+	try {
+		names = (await readdir(folder)).filter((name) => name.endsWith(".jsonl"));
+	} catch {
+		return 0;
+	}
+	let changed = 0;
+	for (const name of names) {
+		const path = join(folder, name);
+		const text = await readFile(path, "utf8").catch(() => undefined);
+		if (text === undefined) continue;
+		let touched = false;
+		const lines = text.split(/\r?\n/).map((line) => {
+			const trimmed = line.trim();
+			if (trimmed.length === 0) return line;
+			try {
+				const parsed = JSON.parse(trimmed) as { id?: unknown; split?: unknown };
+				if (typeof parsed.id !== "string" || !ids.has(parsed.id)) return line;
+				if (parsed.split === split) return line;
+				touched = true;
+				changed += 1;
+				return JSON.stringify({ ...parsed, split });
+			} catch {
+				return line;
+			}
+		});
+		if (!touched) continue;
+		const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+		await writeFile(tmp, lines.join("\n"), "utf8");
+		await rename(tmp, path);
+	}
+	return changed;
 }
 
 /**
@@ -345,6 +395,12 @@ export interface SolidifyResult {
 }
 
 const ASSERT_TOKEN_LIMIT = 80;
+/**
+ * How many distinct anchors an auto-derived `assert` requires. Two is enough to
+ * prove the run reproduced the artifact *and* its symptom; three starts to fail
+ * the baseline for reasons unrelated to the skill.
+ */
+const ASSERT_ANCHORS = 2;
 
 /**
  * POSIX errno names. The token pattern `E[A-Z]{3,}` also matches ordinary
@@ -417,11 +473,18 @@ export function extractDecidableCheck(answer: string): Check | undefined {
 	}
 
 	// 3. A filename, URL or error code the answer had to mention.
+	//
+	// One token is a weak assertion: a candidate that merely repeats the word
+	// passes, so the case cannot separate a better skill from the same skill.
+	// Requiring two distinct anchors makes a pass mean "the run reproduced both
+	// the artifact and the symptom", which a prompt-only tweak cannot fake.
 	const tokens = text.match(
 		/\b(?:[\w.-]+\.(?:js|ts|tsx|jsx|mjs|cjs|json|md|py|sh|yml|yaml|toml|ini|cfg|exe|dll|zip|tar|gz|log)|https?:\/\/[^\s)>\]]+|E[A-Z]{3,})\b/g,
 	) ?? [];
-	const token = tokens.find((value) => value.length >= 3 && value.length <= ASSERT_TOKEN_LIMIT && isErrorCode(value));
-	if (token !== undefined) return { type: "assert", contains: [token] };
+	const anchors = [...new Set(tokens)]
+		.filter((value) => value.length >= 3 && value.length <= ASSERT_TOKEN_LIMIT && isErrorCode(value))
+		.slice(0, ASSERT_ANCHORS);
+	if (anchors.length > 0) return { type: "assert", contains: anchors };
 
 	// 4. The first line of a fenced command block.
 	const command = /```(?:bash|sh|shell|powershell|cmd)?\s*\n\s*([^\n]{3,120})\n/.exec(text)?.[1]?.trim();

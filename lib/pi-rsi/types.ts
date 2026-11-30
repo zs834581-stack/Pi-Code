@@ -42,4 +42,10 @@ export interface ExperienceQuery {
 	tags?: string[];
 	cwd?: string;
 	limit?: number;
+	/**
+	 * Automatic recall only: when no lesson shares a token with the prompt,
+	 * inject a rotation of the least-exposed lessons instead of nothing.
+	 * An explicit `rsi_recall` search must stay exact, so it omits this.
+	 */
+	fallback?: boolean;
 }

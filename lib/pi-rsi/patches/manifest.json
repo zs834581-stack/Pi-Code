@@ -2,7 +2,7 @@
   "patches": [
     {
       "file": "extension.ts.patch",
-      "description": "Redacts `trigger`/`action`/`evidence`/`bounds`/`tags` before `rsi_remember` and `/rsi-remember` write, and adds the `rsi_recall` tool. Intended for upstream sync."
+      "description": "Redacts `trigger`/`action`/`evidence`/`bounds`/`tags` before `rsi_remember` and `/rsi-remember` write, adds the `rsi_recall` tool, and lets automatic recall opt into the rotation fallback (`fallback: true`). Intended for upstream sync."
     },
     {
       "file": "improve/replay.ts.patch",
@@ -23,6 +23,14 @@
     {
       "file": "improve/types.ts.patch",
       "description": "Adds the `EvalSplit` (`train`/`gate`/`sealed`) provenance division to eval tasks/results, plus `ImprovementIdentity`, `ImprovementControl`, the `sealedSummary`/`sealedDetail`/`identity`/`control` report fields (R8/R9/R10), the declared-surface guardrail result, and the parent-selection / parent-baseline-hash fields for candidate genealogy (R12/R11). Intended for upstream sync."
+    },
+    {
+      "file": "score.ts.patch",
+      "description": "Splits CJK runs into overlapping bigrams so a Chinese prompt can recall a Chinese lesson by partial overlap (the whitespace split left a whole sentence as one token, making 44% of a real store unreachable), scales a bigram below a whole word, drops a coincidental single-`action` overlap, and adds the opt-in rotation fallback for automatic recall. Intended for upstream sync."
+    },
+    {
+      "file": "types.ts.patch",
+      "description": "Adds the optional `fallback` flag to `ExperienceQuery` so only automatic recall rotates; an explicit `rsi_recall` search stays exact. Intended for upstream sync."
     }
   ]
 }

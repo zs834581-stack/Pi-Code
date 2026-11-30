@@ -8,6 +8,7 @@ import {
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import type { ReplayOutcome, ReplayRequest, ReplayRunner } from "./pi-rsi/improve/types.ts";
+import { summarizeTrajectory, type Trajectory } from "./rsi-trace.ts";
 import { createReplayRunner } from "./pi-rsi/improve/replay.ts";
 import { resolvePiRsiReplayCommand, type PiRsiResolverOptions } from "./rsi-pi-bin.ts";
 
@@ -93,6 +94,16 @@ export async function pickReplayModel(
   return available.find((model) => model.id === id && (provider === undefined || model.provider === provider));
 }
 
+/**
+ * A run plus the tool history behind it.
+ *
+ * `ReplayOutcome` is the vendored print-mode contract and stays untouched; the
+ * trajectory rides alongside it for the fork's behavioural checks. The CLI
+ * runner cannot capture one, so a consumer must treat absence as "not measured"
+ * rather than "passed".
+ */
+export type TracedOutcome = ReplayOutcome & { trace?: Trajectory };
+
 export interface PrintOutput {
   stdout: string;
   stderr: string;
@@ -165,7 +176,7 @@ async function defaultDeps(agentDir: string): Promise<InProcessReplayDeps> {
   };
 }
 
-export function createInProcessReplayRunner(options: InProcessReplayOptions = {}): ReplayRunner {
+export function createInProcessReplayRunner(options: InProcessReplayOptions = {}): { run(request: ReplayRequest): Promise<TracedOutcome> } {
   const maxOutput = Math.max(1_000, options.maxOutputChars ?? MAX_OUTPUT);
   const abortGraceMs = Math.max(1, options.abortGraceMs ?? ABORT_GRACE_MS);
   const now = options.now ?? Date.now;
@@ -178,9 +189,9 @@ export function createInProcessReplayRunner(options: InProcessReplayOptions = {}
   };
 
   return {
-    async run(request: ReplayRequest): Promise<ReplayOutcome> {
+    async run(request: ReplayRequest): Promise<TracedOutcome> {
       const started = now();
-      const outcome = (fields: Partial<ReplayOutcome> & { exitCode: number | null }): ReplayOutcome => ({
+      const outcome = (fields: Partial<TracedOutcome> & { exitCode: number | null }): TracedOutcome => ({
         timedOut: false,
         ...fields,
         stdout: truncate(fields.stdout ?? "", maxOutput),
@@ -257,7 +268,12 @@ export function createInProcessReplayRunner(options: InProcessReplayOptions = {}
         }
         if (failure !== undefined) return outcome({ exitCode: 1, stderr: failure });
         const printed = renderPrintOutput(active.messages);
-        return outcome({ exitCode: printed.exitCode, stdout: printed.stdout, stderr: printed.stderr });
+        return outcome({
+          exitCode: printed.exitCode,
+          stdout: printed.stdout,
+          stderr: printed.stderr,
+          trace: summarizeTrajectory(active.messages, now() - started),
+        });
       } finally {
         if (timer !== undefined) clearTimeout(timer);
         if (graceTimer !== undefined) clearTimeout(graceTimer);

@@ -1,0 +1,15 @@
+diff --git a/types.ts b/types.ts
+index d14366a9..7d52a935 100644
+--- a/types.ts
++++ b/types.ts
+@@ -42,4 +42,10 @@ export interface ExperienceQuery {
+ 	tags?: string[];
+ 	cwd?: string;
+ 	limit?: number;
++	/**
++	 * Automatic recall only: when no lesson shares a token with the prompt,
++	 * inject a rotation of the least-exposed lessons instead of nothing.
++	 * An explicit `rsi_recall` search must stay exact, so it omits this.
++	 */
++	fallback?: boolean;
+ }

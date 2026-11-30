@@ -153,6 +153,25 @@ interface SummaryLite {
 	missingRuns: number;
 }
 
+/**
+ * What a round recorded before `report.json` existed can actually prove.
+ *
+ * The ledger keeps the score, the two deltas, the gate reason and the contrast,
+ * but not the per-task pass counts, so the old handler filled the summary with
+ * zeros and the UI showed "0.0% vs 0.0%" next to "wins: 1 < 2" — numbers that
+ * were never measured. Returning `null` lets the UI say "no report for this
+ * round" instead of inventing a measurement.
+ */
+interface LedgerEvidence {
+	score: number;
+	deltaS: number;
+	deltaC: number;
+	reason: string;
+	contrast?: string;
+	components: string[];
+	round: number;
+}
+
 function summaryLite(report: ImprovementReport): SummaryLite {
 	const summary = report.summary ?? EMPTY_SUMMARY;
 	return {
@@ -187,6 +206,15 @@ export async function GET(req: Request) {
 				const entry = isHarnessId(id) ? await findLedgerEntry(dir, id) : undefined;
 				if (entry === undefined) return errorResponse(`no report for ${id}`, 404);
 				const diff = baseline !== undefined && candidate !== undefined ? lineDiff(baseline, candidate) : [];
+				const ledger: LedgerEvidence = {
+					score: entry.score,
+					deltaS: entry.deltaS,
+					deltaC: entry.deltaC,
+					reason: entry.reason,
+					components: entry.components,
+					round: entry.round,
+					...(entry.contrast === undefined ? {} : { contrast: entry.contrast }),
+				};
 				return NextResponse.json({
 					id,
 					createdAt: entry.createdAt,
@@ -199,7 +227,9 @@ export async function GET(req: Request) {
 					actualCalls: entry.deltaC,
 					durationMs: 0,
 					forced: false,
-					summary: EMPTY_SUMMARY,
+					// Deliberately null, not zeros: this round has no measurement on
+					// disk, and a fabricated 0.0% reads as "both arms scored zero".
+					summary: null,
 					tasksDetail: [],
 					gate: { promote: entry.accepted, reason: entry.reason },
 					errors: [],
@@ -208,6 +238,7 @@ export async function GET(req: Request) {
 					diff,
 					applied: null,
 					ledgerOnly: true,
+					ledger,
 				});
 			}
 			const diff = baseline !== undefined && candidate !== undefined ? lineDiff(baseline, candidate) : [];

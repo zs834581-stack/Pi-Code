@@ -14,10 +14,11 @@
  *  - every write is atomic and backed up so a promotion can be rolled back.
  */
 
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import {
 	findManagedBlock,
+	hasManagedBlock,
 	hashText,
 	isInside,
 	replaceManagedBlock,
@@ -184,6 +185,45 @@ function defaultMode(kind: HarnessKind): HarnessMode {
 }
 
 /** Resolve declared components to safe absolute paths. Skips unavailable ones. */
+/**
+ * The project's only skill, when default resolution cannot choose one.
+ *
+ * `resolveSkill` needs exactly one file with a managed block. A digest-only
+ * skill (`rsi-skill-gen` writes the digest outside that block) has none, so it
+ * is invisible to that lookup even though it is the file the agent loads. The
+ * first promotion appends the managed block, after which normal resolution
+ * works again.
+ */
+async function singleProjectSkill(cwd: string): Promise<string | undefined> {
+	const root = join(cwd, ".pi", "skills");
+	let entries: string[];
+	try {
+		entries = await readdir(root);
+	} catch {
+		return undefined;
+	}
+	const candidates: string[] = [];
+	for (const entry of entries.sort()) {
+		for (const candidate of [join(root, entry, "SKILL.md"), join(root, `${entry}.md`)]) {
+			try {
+				if ((await stat(candidate)).isFile()) {
+					candidates.push(candidate);
+					break;
+				}
+			} catch {
+				// Not this layout; try the next candidate.
+			}
+		}
+	}
+	if (candidates.length === 1) return candidates[0];
+	const blocked: string[] = [];
+	for (const candidate of candidates) {
+		const text = await readFile(candidate, "utf8").catch(() => "");
+		if (hasManagedBlock(text)) blocked.push(candidate);
+	}
+	return blocked.length === 1 ? blocked[0] : undefined;
+}
+
 export async function resolveHarnessSurface(options: {
 	cwd: string;
 	rsiDir: string;
@@ -208,8 +248,17 @@ export async function resolveHarnessSurface(options: {
 		let path: string | undefined;
 		try {
 			if (kind === "skill") {
-				const found = await resolveSkill({ cwd, ...(options.envSkill ? { name: options.envSkill } : {}) });
-				path = found.path;
+				try {
+					const found = await resolveSkill({ cwd, ...(options.envSkill ? { name: options.envSkill } : {}) });
+					path = found.path;
+				} catch {
+					// The vendored default refuses a project whose only skill has no
+					// managed block — which is exactly what a digest-only skill is.
+					// Dropping the skill arm there would make the loop unable to
+					// measure the skill it just generated, so pick the project's
+					// single skill and let the first promotion append the block.
+					path = await singleProjectSkill(cwd);
+				}
 			} else if (raw.path !== undefined && raw.path.trim().length > 0) {
 				if (resolve(raw.path) === raw.path) throw new Error("absolute path is not allowed");
 				path = resolve(root, raw.path);
@@ -280,20 +329,25 @@ export interface ComponentWrite {
 	hash: string;
 }
 
-/** Write one component atomically, preserving the surrounding hand-written text. */
-export async function writeComponentBody(spec: HarnessComponentSpec, body: string): Promise<ComponentWrite> {
+/**
+ * The exact bytes a write would produce, without writing them.
+ *
+ * Extracted so a caller can ask "what would this change turn into?" — the
+ * re-promotion guard compares those bytes against versions the world already
+ * rejected, and it must make that decision before anything touches disk.
+ */
+export async function composeComponentText(spec: HarnessComponentSpec, body: string): Promise<string> {
 	if (body.includes(HARNESS_END)) throw new Error(`component ${spec.id} contains a reserved bundle marker`);
-	const before = await readComponentBody(spec);
 	let current = "";
 	try {
 		current = await readFile(spec.path, "utf8");
 	} catch {
 		current = "";
 	}
-	let text: string;
 	if (spec.mode === "managed-block") {
-		text = replaceManagedBlock(current, body);
-	} else if (spec.mode === "json-keys") {
+		return replaceManagedBlock(current, body);
+	}
+	if (spec.mode === "json-keys") {
 		let parsed: Record<string, unknown> = {};
 		try {
 			parsed = JSON.parse(current || "{}");
@@ -308,10 +362,15 @@ export async function writeComponentBody(spec: HarnessComponentSpec, body: strin
 		}
 		const illegal = Object.keys(patch).filter((key) => !spec.allowKeys.includes(key));
 		if (illegal.length > 0) throw new Error(`component ${spec.id} tried to write undeclared keys: ${illegal.join(", ")}`);
-		text = `${JSON.stringify({ ...parsed, ...patch }, null, 2)}\n`;
-	} else {
-		text = body;
+		return `${JSON.stringify({ ...parsed, ...patch }, null, 2)}\n`;
 	}
+	return body;
+}
+
+/** Write one component atomically, preserving the surrounding hand-written text. */
+export async function writeComponentBody(spec: HarnessComponentSpec, body: string): Promise<ComponentWrite> {
+	const before = await readComponentBody(spec);
+	const text = await composeComponentText(spec, body);
 	await mkdir(dirname(spec.path), { recursive: true });
 	const tmp = `${spec.path}.${process.pid}.${Date.now()}.tmp`;
 	try {

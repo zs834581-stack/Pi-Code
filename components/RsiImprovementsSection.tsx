@@ -48,6 +48,16 @@ interface ListItem {
 	applied: { appliedAt: string; rolledBackAt?: string } | null;
 }
 
+interface LedgerEvidence {
+	score: number;
+	deltaS: number;
+	deltaC: number;
+	reason: string;
+	contrast?: string;
+	components: string[];
+	round: number;
+}
+
 interface ReportDetail {
 	id: string;
 	createdAt: string;
@@ -60,7 +70,10 @@ interface ReportDetail {
 	actualCalls: number;
 	durationMs: number;
 	forced: boolean;
-	summary: SummaryLite;
+	/** Null when the round predates report.json; `ledger` then carries the evidence. */
+	summary: SummaryLite | null;
+	ledgerOnly?: boolean;
+	ledger?: LedgerEvidence;
 	tasksDetail: TaskRow[];
 	sealedSummary?: SummaryLite;
 	sealedDetail?: TaskRow[];
@@ -90,6 +103,9 @@ const STATUS_LABEL: Record<string, string> = {
 	"dry-run": "rsi.impStatusDryRun",
 	"proposal-only": "rsi.impStatusProposalOnly",
 };
+
+/** Same pattern as the rest of the RSI panel: the newest five, the rest on demand. */
+const DEFAULT_VISIBLE = 5;
 
 function formatDate(iso: string): string {
 	const d = new Date(iso);
@@ -129,29 +145,37 @@ interface LineageView {
 	currentVersion: number;
 }
 
-function LineageTreeRow({ node, onOpen }: { node: LineageTreeView; onOpen: (id: string) => void }) {
+function LineageRow({ node, onOpen }: { node: LineageTreeView; onOpen: (id: string) => void }) {
 	const { t } = useI18n();
 	return (
-		<>
-			<li className="settings-rsi-lineage-row" style={{ paddingLeft: `${node.depth * 16}px` }}>
-				{node.depth > 0 && <span className="settings-rsi-lineage-branch">└</span>}
-				<span className={`settings-rsi-lineage-version ${node.isChampion ? "settings-rsi-lineage-champion" : ""}`}>
-					{node.node.version === undefined ? "—" : `v${node.node.version}`}
-				</span>
-				{node.isChampion && <span className="settings-rsi-lineage-champion-tag">{t("rsi.lineageChampion")}</span>}
-				<code className="settings-rsi-id" title={node.node.id}>{shortHash(node.node.id)}</code>
-				<span className={`settings-rsi-badge settings-rsi-badge-${node.node.status}`}>
-					{t(STATUS_LABEL[node.node.status] ?? "rsi.impStatusUnknown")}
-				</span>
-				<ConfigButton variant="ghost" size="small" onClick={() => onOpen(node.node.id)}>
-					{t("rsi.lineageViewReport")}
-				</ConfigButton>
-			</li>
-			{node.children.map((child) => (
-				<LineageTreeRow key={child.node.id} node={child} onOpen={onOpen} />
-			))}
-		</>
+		<li className="settings-rsi-lineage-row" style={{ paddingLeft: `${node.depth * 16}px` }}>
+			{node.depth > 0 && <span className="settings-rsi-lineage-branch">└</span>}
+			<span className={`settings-rsi-lineage-version ${node.isChampion ? "settings-rsi-lineage-champion" : ""}`}>
+				{node.node.version === undefined ? "—" : `v${node.node.version}`}
+			</span>
+			{node.isChampion && <span className="settings-rsi-lineage-champion-tag">{t("rsi.lineageChampion")}</span>}
+			<code className="settings-rsi-id" title={node.node.id}>{shortHash(node.node.id)}</code>
+			<span className={`settings-rsi-badge settings-rsi-badge-${node.node.status}`}>
+				{t(STATUS_LABEL[node.node.status] ?? "rsi.impStatusUnknown")}
+			</span>
+			<ConfigButton variant="ghost" size="small" onClick={() => onOpen(node.node.id)}>
+				{t("rsi.lineageViewReport")}
+			</ConfigButton>
+		</li>
 	);
+}
+
+/** Depth-first order, so a collapsed tree still shows the newest rows first. */
+function flattenLineage(tree: readonly LineageTreeView[]): LineageTreeView[] {
+	const rows: LineageTreeView[] = [];
+	const visit = (nodes: readonly LineageTreeView[]) => {
+		for (const node of nodes) {
+			rows.push(node);
+			visit(node.children);
+		}
+	};
+	visit(tree);
+	return rows;
 }
 
 export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
@@ -166,6 +190,8 @@ export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
 	const [notice, setNotice] = useState("");
 	const [lineage, setLineage] = useState<LineageView | null>(null);
 	const [lineageError, setLineageError] = useState("");
+	const [itemsExpanded, setItemsExpanded] = useState(false);
+	const [lineageExpanded, setLineageExpanded] = useState(false);
 
 	const loadLineage = useCallback(async () => {
 		try {
@@ -255,6 +281,11 @@ export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
 		void loadLineage();
 	}, [loadList, loadLineage]);
 
+	// Both lists keep the newest five rows and hide the rest until asked for.
+	const lineageRows = lineage === null ? [] : flattenLineage(lineage.tree);
+	const visibleLineage = lineageExpanded ? lineageRows : lineageRows.slice(0, DEFAULT_VISIBLE);
+	const visibleItems = itemsExpanded ? items : items.slice(0, DEFAULT_VISIBLE);
+
 	return (
 		<section className="settings-general-section">
 			<h3 className="settings-general-heading">{t("rsi.improvementsTitle")}</h3>
@@ -273,11 +304,22 @@ export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
 					<p className="settings-rsi-muted">{t("rsi.lineageEmpty")}</p>
 				)}
 				{lineage !== null && lineage.tree.length > 0 && (
-					<ul className="settings-rsi-lineage-tree">
-						{lineage.tree.map((root) => (
-							<LineageTreeRow key={root.node.id} node={root} onOpen={(id) => void openDetail(id)} />
-						))}
-					</ul>
+					<>
+						<ul className="settings-rsi-lineage-tree">
+							{visibleLineage.map((row) => (
+								<LineageRow key={row.node.id} node={row} onOpen={(id) => void openDetail(id)} />
+							))}
+						</ul>
+						{lineageRows.length > DEFAULT_VISIBLE && (
+							<div className="settings-rsi-actions">
+								<ConfigButton variant="ghost" size="small" onClick={() => setLineageExpanded((value) => !value)}>
+									{lineageExpanded
+										? t("rsi.showLess")
+										: t("rsi.showMore", { count: String(lineageRows.length - DEFAULT_VISIBLE) })}
+								</ConfigButton>
+							</div>
+						)}
+					</>
 				)}
 			</div>
 			<div className="settings-rsi-actions">
@@ -292,7 +334,7 @@ export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
 				<p className="settings-rsi-muted">{t("rsi.improvementsEmpty")}</p>
 			)}
 			<ul className="settings-rsi-improve-list">
-				{items.map((item) => {
+				{visibleItems.map((item) => {
 					const expanded = openId === item.id;
 					return (
 						<li key={item.id} className="settings-rsi-improve-item">
@@ -321,30 +363,57 @@ export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
 									{detail === null && detailError === "" && <p className="settings-rsi-muted">{t("rsi.loading")}</p>}
 									{detail !== null && (
 										<>
-											<div className="settings-rsi-grid">
-												<span>{t("rsi.impBaselineRate")}</span>
-												<span>{pct(detail.summary.baselinePassRate)}</span>
-												<span>{t("rsi.impCandidateRate")}</span>
-												<span>{pct(detail.summary.candidatePassRate)}</span>
-												<span>{t("rsi.impWins")}</span>
-												<span>{detail.summary.wins}</span>
-												<span>{t("rsi.impRegressions")}</span>
-												<span>{detail.summary.regressions}</span>
-												<span>{t("rsi.impRuns")}</span>
-												<span>{detail.runs}</span>
-												<span>{t("rsi.impTasks")}</span>
-												<span>{detail.tasks}</span>
-												<span>{t("rsi.impCalls")}</span>
-												<span>
-													{detail.actualCalls} / {detail.estimatedCalls}
-												</span>
-												<span>{t("rsi.impDuration")}</span>
-												<span>{(detail.durationMs / 1000).toFixed(1)}s</span>
-												<span>{t("rsi.impForced")}</span>
-												<span>{detail.forced ? t("rsi.yes") : t("rsi.no")}</span>
-												<span>{t("rsi.impComplete")}</span>
-												<span>{detail.summary.complete ? t("rsi.yes") : t("rsi.no")}</span>
+										{detail.summary === null ? (
+											<div className="settings-rsi-block">
+												<h4>{t("rsi.impNoReport")}</h4>
+												<p className="settings-rsi-muted">{t("rsi.impNoReportHint")}</p>
+												<div className="settings-rsi-grid">
+													<span>{t("rsi.impLedgerRound")}</span>
+													<span>{detail.ledger?.round ?? "—"}</span>
+													<span>{t("rsi.impLedgerScore")}</span>
+													<span>{detail.ledger === undefined ? "—" : detail.ledger.score.toFixed(3)}</span>
+													<span>{t("rsi.impLedgerDelta")}</span>
+													<span>
+														{detail.ledger === undefined
+															? "—"
+															: `${detail.ledger.deltaS.toFixed(3)} / ${detail.ledger.deltaC}`}
+													</span>
+													<span>{t("rsi.impReason")}</span>
+													<span>{detail.gate.reason}</span>
+													{detail.ledger?.contrast !== undefined && (
+														<>
+															<span>{t("rsi.impLedgerContrast")}</span>
+															<span>{detail.ledger.contrast}</span>
+														</>
+													)}
+												</div>
 											</div>
+										) : (
+										<div className="settings-rsi-grid">
+											<span>{t("rsi.impBaselineRate")}</span>
+											<span>{pct(detail.summary.baselinePassRate)}</span>
+											<span>{t("rsi.impCandidateRate")}</span>
+											<span>{pct(detail.summary.candidatePassRate)}</span>
+											<span>{t("rsi.impWins")}</span>
+											<span>{detail.summary.wins}</span>
+											<span>{t("rsi.impRegressions")}</span>
+											<span>{detail.summary.regressions}</span>
+											<span>{t("rsi.impRuns")}</span>
+											<span>{detail.runs}</span>
+											<span>{t("rsi.impTasks")}</span>
+											<span>{detail.tasks}</span>
+											<span>{t("rsi.impCalls")}</span>
+											<span>
+												{detail.actualCalls} / {detail.estimatedCalls}
+											</span>
+											<span>{t("rsi.impDuration")}</span>
+											<span>{(detail.durationMs / 1000).toFixed(1)}s</span>
+											<span>{t("rsi.impForced")}</span>
+											<span>{detail.forced ? t("rsi.yes") : t("rsi.no")}</span>
+											<span>{t("rsi.impComplete")}</span>
+											<span>{detail.summary.complete ? t("rsi.yes") : t("rsi.no")}</span>
+										</div>
+										)}
 
 											{detail.sealedSummary !== undefined && (
 												<div className="settings-rsi-block">
@@ -544,6 +613,13 @@ export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
 					);
 				})}
 			</ul>
+			{items.length > DEFAULT_VISIBLE && (
+				<div className="settings-rsi-actions">
+					<ConfigButton variant="ghost" size="small" onClick={() => setItemsExpanded((value) => !value)}>
+						{itemsExpanded ? t("rsi.showLess") : t("rsi.showMore", { count: String(items.length - DEFAULT_VISIBLE) })}
+					</ConfigButton>
+				</div>
+			)}
 		</section>
 	);
 }

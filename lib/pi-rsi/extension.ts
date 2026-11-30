@@ -340,7 +340,12 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
 	pi.on("before_agent_start", async (event, ctx) => {
 		if (event.messageType !== "user") return;
 		const list = await loadExperiences(file);
-		const selected = selectExperiences(list, { query: event.prompt, cwd: ctx.cwd, limit: maxItems });
+		const selected = selectExperiences(list, {
+			query: event.prompt,
+			cwd: ctx.cwd,
+			limit: maxItems,
+			fallback: true,
+		});
 		const section = formatExperienceSection(selected);
 		if (section === undefined) delete event.systemPromptOptions.sections[EXPERIENCE_SECTION];
 		else event.systemPromptOptions.sections[EXPERIENCE_SECTION] = section;

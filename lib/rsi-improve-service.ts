@@ -1,21 +1,43 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { completeRsiText } from "./rsi-completion";
 import { effectiveRsiSettings } from "./rsi-config";
 import { dedupeEvalTasks, listEvalTasksSafe, readSealedIntegrity } from "./rsi-eval-ingest";
 import { seedDecidableEvals } from "./rsi-eval-seeds";
+import { backfillEvalFixtures } from "./rsi-eval-fixtures.ts";
+import { ensureProbeEvals } from "./rsi-eval-probes.ts";
+import { deriveExperienceCases } from "./rsi-experience-case.ts";
+import { experienceFilePath, loadExperiences } from "./pi-rsi/store.ts";
+import { contractEpoch, discoverContract, ensureContractEvals, MAX_EPOCH, setContractEpoch } from "./rsi-eval-contract.ts";
+import { admitPropositions, propositionsFromItems } from "./rsi-adversarial.ts";
+import { createCompletionRefuter } from "./rsi-refuter.ts";
 import { readParentBaseline, recordLineage } from "./rsi-genealogy";
 import { tryClaimImprovementCwd } from "./rsi-jobs";
 import { createGuardrail, resolveGuardrailConfig } from "./rsi-guardrail";
 import { recordHarnessPreflightFailure, runHarnessImprovement, type HarnessImproveReport } from "./rsi-harness-improve";
 import { resolveHarnessSettings, type HarnessSettings } from "./rsi-harness-surface";
-import { autoGenerateProjectSkill, listProjectSkills } from "./rsi-skill-gen.ts";
-import { appendGateCalibration, calibrateGate, type GateCalibration } from "./rsi-gate-auto.ts";
+import { ensureProjectSkill } from "./rsi-skill-gen.ts";
+import { promoteFromEvidence } from "./rsi-scope.ts";
+import { settleFeedback } from "./rsi-feedback.ts";
+import { settleSkillRegression } from "./rsi-regression.ts";
+import { appendGateCalibration, calibrateGate, rebaseWinFraction, type GateCalibration } from "./rsi-gate-auto.ts";
+import {
+	applyMetaChange,
+	describeMetaResult,
+	policyFromHistory,
+	proposeMetaChange,
+	readMetaState,
+	settleMetaChanges,
+} from "./rsi-meta.ts";
 import { openRsiCompletion } from "./rsi-runtime";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay";
 import { configuredReplayBin } from "./rsi-replay-bin";
 import { createJudge } from "./pi-rsi/improve/judge";
 import { runImprovement } from "./pi-rsi/improve/run";
 import type { ImprovementReport } from "./pi-rsi/improve/types";
-import type { ImproveConfig } from "./pi-rsi/improve/config.ts";
+import type { HarnessImproveResult } from "./rsi-harness-improve.ts";
+import type { MetaRecord } from "./rsi-meta.ts";
+import type { ImproveConfig, ImproveGatePolicy } from "./pi-rsi/improve/config.ts";
 import {
 	clampRecursiveDepth,
 	runRecursiveSteps,
@@ -54,6 +76,51 @@ export interface ImproveRunResult {
 	report?: ImprovementReport;
 	/** RRSI multi-component pipeline report (present instead of `report`). */
 	harnessReport?: HarnessImproveReport;
+}
+
+const REFUTER_STATE_FILE = "refuter-state.json";
+/** The refuter spends real model calls, so an unchanged contract is re-checked daily. */
+const REFUTER_INTERVAL_MS = 24 * 60 * 60 * 1000;
+/** Claims interrogated per pass. A refuter that runs forever is a stall, not evidence. */
+const REFUTER_LIMIT = 4;
+
+/**
+ * Put the independent refuter on the unattended path.
+ *
+ * `ensureContractEvals` re-derives every claim from the workspace, which catches
+ * a claim the repository stopped making but not a claim *worded* so its regex
+ * probe passes while the statement is false. Until now only the manual
+ * `scripts/rsi-eval-contract.mjs` pass ran a reviewer, so every automatic round
+ * gated on claims nobody had tried to break.
+ *
+ * The reviewer is a veto, never a grant: it may only return a counterexample,
+ * and `verifyCounterexample` re-checks that counterexample against the
+ * workspace. A refutation is stored as `adversarial` provenance; the next
+ * `admitGateTasks` demotes the case from `gate` by itself.
+ */
+async function refuteContractClaims(
+	dir: string,
+	options: { cwd: string; model?: string },
+): Promise<{ checked: number; refuted: number }> {
+	const statePath = join(dir, "contracts", REFUTER_STATE_FILE);
+	const epoch = await contractEpoch(dir);
+	const previous = await readFile(statePath, "utf8")
+		.then((text) => JSON.parse(text) as { at?: unknown; epoch?: unknown })
+		.catch(() => undefined);
+	if (previous !== undefined && previous.epoch === epoch && typeof previous.at === "string") {
+		const age = Date.now() - Date.parse(previous.at);
+		if (Number.isFinite(age) && age >= 0 && age < REFUTER_INTERVAL_MS) return { checked: 0, refuted: 0 };
+	}
+	const items = await discoverContract({ cwd: options.cwd, epoch });
+	const propositions = propositionsFromItems(items);
+	if (propositions.length === 0) return { checked: 0, refuted: 0 };
+	const completion = await openRsiCompletion(options.model);
+	if (completion === undefined) return { checked: 0, refuted: 0 };
+	const refute = createCompletionRefuter({ completion, cwd: options.cwd, limit: REFUTER_LIMIT });
+	const admission = await admitPropositions({ dir, items, propositions, refute });
+	await mkdir(join(dir, "contracts"), { recursive: true }).catch(() => undefined);
+	await writeFile(statePath, `${JSON.stringify({ at: new Date().toISOString(), epoch })}\n`, "utf8").catch(() => undefined);
+	return { checked: propositions.length, refuted: admission.refuted.length };
 }
 
 function judgeFor(
@@ -114,9 +181,83 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 async function ensureSeedSkill(cwd: string, dir: string, harness: HarnessSettings): Promise<void> {
 	const enabled = harness.components.some((component) => component.kind === "skill" && component.enabled !== false);
 	if (!enabled) return;
-	const existing = await listProjectSkills(cwd);
-	if (existing.some((skill) => skill.hasBlock)) return;
-	await autoGenerateProjectSkill({ cwd, dir });
+	// Seed from the workspace contract, at the epoch the loop has reached: the
+	// skill starts as a fact sheet, and the behaviours the probes demand are the
+	// headroom the improver has to close.
+	await ensureProjectSkill({ cwd, dir, epoch: await contractEpoch(dir) });
+}
+
+/**
+ * Contract-epoch ratchet.
+ *
+ * A round can only be promoted if enough cases actually flip, and a case that
+ * already passes at baseline can never flip. When the remaining failures are
+ * fewer than the gate demands, the measurement surface is saturated — no
+ * candidate, however good, can pass. The fix is not a lower bar but a wider
+ * contract: move to the next epoch, which discovers facts that were out of scope
+ * (build shape, docs coupling, CI, other ecosystems). That is the recursion:
+ * each adopted round makes the skill more specific, and each saturated epoch
+ * gives the next round something new to be measured against.
+ */
+/**
+ * P2 — settle the previous meta change, then propose the next one.
+ *
+ * Order is deliberate. The change already in force is judged first: if the
+ * sealed split fell, it is reverted *and* no new proposal is made, so a bad
+ * relaxation cannot be followed by another. Only a clean, still-bottlenecked
+ * round is allowed to move the bar again, and only `proposeMetaChange` decides
+ * that — a regression, a guardrail or an incomplete run never qualifies.
+ */
+async function settleAndProposeMeta(input: {
+	dir: string;
+	base: ImproveGatePolicy;
+	policy: ImproveGatePolicy;
+	history: readonly MetaRecord[];
+	last: HarnessImproveResult | undefined;
+}): Promise<string> {
+	const report = input.last?.report;
+	const holdout = report?.sealedScore;
+	if (report === undefined || holdout === undefined) return "";
+	const settled = await settleMetaChanges(input.dir, { holdoutAfter: holdout, base: input.base });
+	const notes = [describeMetaResult(settled)];
+	if (settled.reverted.length > 0 || input.last?.status !== "rejected") {
+		return notes.filter((note) => note.length > 0).map((note) => `; ${note}`).join("");
+	}
+	const { records } = await readMetaState(input.dir);
+	const tasks = Math.max(1, report.summary.tasks);
+	const headroom = Math.max(0, Math.round(tasks * (1 - report.summary.baselinePassRate)));
+	const required = Math.max(1, Math.ceil(tasks * input.policy.minWinFraction));
+	const proposal = proposeMetaChange({
+		policy: input.policy,
+		history: records.length === 0 ? input.history : records,
+		evidence: { round: report.round, rejection: report.gateReason, headroom, required },
+	});
+	if (proposal === undefined) return notes.filter((note) => note.length > 0).map((note) => `; ${note}`).join("");
+	await applyMetaChange(input.dir, {
+		policy: input.policy,
+		proposal,
+		round: report.round,
+		holdoutBefore: holdout,
+	});
+	notes.push(`meta applied: ${proposal.reason} (held-out ${holdout} guarded, auto-revert if it drops)`);
+	return notes.filter((note) => note.length > 0).map((note) => `; ${note}`).join("");
+}
+
+async function ratchetContractEpoch(
+	dir: string,
+	summary: { tasks: number; baselinePassRate: number },
+	gate: { minWinFraction: number },
+): Promise<{ epoch: number; advanced: boolean; headroom: number; required: number }> {
+	const epoch = await contractEpoch(dir);
+	if (summary.tasks === 0) return { epoch, advanced: false, headroom: 0, required: 0 };
+	// Cases the current skill still fails: the only ones a candidate can flip.
+	const headroom = Math.round(summary.tasks * (1 - summary.baselinePassRate));
+	const required = Math.max(1, Math.ceil(summary.tasks * gate.minWinFraction));
+	// Headroom of one case is noise, not a surface: keep the ladder moving until
+	// a new epoch hands the next round a meaningfully different test.
+	if (headroom > 1 || epoch >= MAX_EPOCH) return { epoch, advanced: false, headroom, required };
+	await setContractEpoch(dir, epoch + 1);
+	return { epoch: epoch + 1, advanced: true, headroom, required };
 }
 
 /**
@@ -183,21 +324,97 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	} catch {
 		// Best-effort: a locked or read-only eval set must not block improve.
 	}
+	// A replay-consistency corpus cannot be moved by a skill rewrite: its
+	// assertions name strings from one session, so every round measures 0.0% and
+	// the gate correctly rejects. Seed two kinds of case instead:
+	//   * contract probes (`split: gate`) — facts only this workspace can supply,
+	//     ranked ahead of the replay cases, so a skill edit is measurable;
+	//   * practice probes (`split: sealed`) — general engineering practice, kept
+	//     as a held-out regression guard. An ablation showed 10/12 of them pass
+	//     with the skill removed, so they cannot gate anything.
+	try {
+		await ensureContractEvals(options.dir, { cwd: options.cwd, epoch: await contractEpoch(options.dir) });
+	} catch {
+		// Probing is an improvement of the measurement, never a gate.
+	}
+	try {
+		await ensureProbeEvals(options.dir);
+	} catch {
+		// Probing is an improvement of the measurement, never a gate.
+	}
+	// The experience→case edge: without a producer, `recordExperienceProvenance`
+	// could never fire, because no case ever carried an experience binding.
+	// Capped per round and silent on failure — a workspace with no matching
+	// sessions should simply keep the cases it has.
+	try {
+		await deriveExperienceCases({
+			dir: options.dir,
+			cwd: options.cwd,
+			experiences: await loadExperiences(experienceFilePath(options.dir)),
+			limit: 4,
+		});
+	} catch {
+		// A derived case is measurement, never a gate.
+	}
+	// A case that asserts on a project file is only measurable in a workspace
+	// that contains it. Snapshot those files once, then every later round replays
+	// from the snapshot; a case already snapshotted is skipped, so this stays
+	// cheap on the hot path.
+	try {
+		await backfillEvalFixtures(options.dir, { maxSourceFiles: 20_000 });
+	} catch {
+		// Snapshotting is an optimisation of the measurement, never a gate.
+	}
 
 	const settings = effectiveRsiSettings(options.dir);
+	// Refutation runs before anything is scored, because `admitGateTasks` reads
+	// the resulting `adversarial` provenance when it loads the store. Writes are
+	// skipped for a proposal-only or dry round: both promise not to change state.
+	if (options.proposalOnly !== true && options.dryRun !== true) {
+		await refuteContractClaims(options.dir, {
+			cwd: options.cwd,
+			model: settings.improve.model ?? settings.config.model,
+		}).catch(() => ({ checked: 0, refuted: 0 }));
+	}
 	// Automatic gate calibration: the sample-size requirement follows the eval
 	// pool that actually exists. A small project no longer needs a human to edit
 	// thresholds before anything can be promoted; a too-small pool (< 5) still
 	// keeps the configured bar and waits for the automatic solidify rule.
 	const gate = await calibrateGateForStore(options.dir, settings.improve);
-	const improve = gate.adjusted ? { ...settings.improve, gate: gate.policy } : settings.improve;
+	// `minWinFraction` is a fraction of all scored cases, and most of them are
+	// replay-consistency assertions no skill edit can move. Apply the same intent
+	// to the addressable set, or the required win count is unreachable by
+	// construction (40 replay cases * 30% = 12 wins, 6 probes to win).
+	let addressable = 0;
+	try {
+		const epoch = await contractEpoch(options.dir);
+		addressable = (await discoverContract({ cwd: options.cwd, epoch })).filter((item) => item.tier !== "fact").length;
+	} catch {
+		addressable = 0;
+	}
+	const rebased = gate.gateTasks > 0 ? rebaseWinFraction({ policy: gate.policy, gateTasks: gate.gateTasks, addressable }) : undefined;
+	const gatePolicy = rebased?.adjusted === true ? rebased.policy : gate.policy;
+	// P2 — the loop may have lowered its own bar in an earlier round. Replay that
+	// audit onto the policy instead of trusting a stored "current" value; a
+	// reverted change simply stops contributing.
+	const meta = await readMetaState(options.dir).catch(() => ({ records: [], overrides: {} }));
+	const effectiveGate = policyFromHistory(gatePolicy, meta.records);
+	const metaChanged =
+		effectiveGate.minWinFraction !== gatePolicy.minWinFraction ||
+		effectiveGate.minAbsoluteGain !== gatePolicy.minAbsoluteGain;
+	const improve = gate.adjusted || rebased?.adjusted === true || metaChanged
+		? { ...settings.improve, gate: effectiveGate }
+		: settings.improve;
 	const gateNote = options.proposalOnly === true
 		? ""
-		: gate.adjusted
-			? `; gate auto-calibrated: minCases ${settings.improve.gate.minCases}→${gate.policy.minCases} for ${gate.gateTasks} eval case(s)`
-			: gate.reason === undefined
-				? ""
-				: `; ${gate.reason}`;
+		: [
+				gate.adjusted
+					? `; gate auto-calibrated: minCases ${settings.improve.gate.minCases}→${gate.policy.minCases} for ${gate.gateTasks} eval case(s)`
+					: gate.reason === undefined
+						? ""
+						: `; ${gate.reason}`,
+				rebased?.adjusted === true ? `; ${rebased.reason}` : "",
+			].join("");
 	// A configured bare `pi` that is not on PATH would otherwise select the CLI
 	// runner and make every replay fail with spawnError. Resolve it once for both
 	// pipelines so the replay and the status report never disagree.
@@ -207,6 +424,29 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	// A run that explicitly branches from a parent improvement keeps the original
 	// single-skill pipeline, which is the only path that understands parent text.
 	const harness = resolveHarnessSettings(settings.harness);
+	// Real-session regression: a version that passed replay and then made live
+	// sessions fail is removed *before* this round measures on top of it,
+	// otherwise every later round refines a baseline the world already rejected.
+	// Only the latest promotion is eligible, only when its bytes are still the
+	// ones on disk, and only in a writing round — see `rsi-regression.ts`.
+	const regression = options.proposalOnly === true || options.dryRun === true
+		? { rolledBack: false, reason: "not a writing round" }
+		: await settleSkillRegression({
+				dir: options.dir,
+				cwd: options.cwd,
+				harness: settings.harness,
+			});
+	const regressionNote = regression.rolledBack ? `; ${regression.reason}` : "";
+	// Cross-project scope: a lesson that flipped two independent cases here is not
+	// repository-specific, so it stops being pinned to this cwd and becomes
+	// offerable to other projects. Writing rounds only — a proposal-only round
+	// must not rewrite the store.
+	const promotion = options.proposalOnly === true || options.dryRun === true
+		? { promoted: [] as string[] }
+		: await promoteFromEvidence(options.dir, { cwd: options.cwd }).catch(() => ({ promoted: [] as string[] }));
+	const scopeNote = promotion.promoted.length === 0
+		? ""
+		: `; ${promotion.promoted.length} lesson(s) promoted to global (${promotion.promoted.slice(0, 3).join(", ")})`;
 	if (harness.enabled) {
 		// Best-effort: a read-only project must not turn into an improve failure.
 		try {
@@ -256,10 +496,32 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		const anonymousIndex = last === undefined ? -1 : selectBestAnonymously(
 			reports.map((report) => ({ score: report.report?.score ?? 0 })),
 		);
+		const ratchet =
+			last?.report === undefined
+				? { epoch: 0, advanced: false, headroom: 0, required: 0 }
+				: await ratchetContractEpoch(options.dir, last.report.summary, improve.gate).catch(() => ({
+						epoch: 0,
+						advanced: false,
+						headroom: 0,
+						required: 0,
+					}));
+		const epochNote = ratchet.advanced
+			? `; contract epoch → ${ratchet.epoch} (only ${ratchet.headroom} case(s) could still flip, gate needs ${ratchet.required})`
+			: "";
+		const metaNote = await settleAndProposeMeta({
+			dir: options.dir,
+			base: settings.improve.gate,
+			policy: effectiveGate,
+			history: meta.records,
+			last,
+		}).catch(() => "");
+		// The only edge from evidence back into the store: a lesson the rounds
+		// proved or dropped changes how likely it is to be recalled next time.
+		await settleFeedback(options.dir).catch(() => ({ applied: [], skipped: 0 }));
 		return {
 			ok: last?.promoted === true,
 			status: last?.status ?? "rejected",
-			message: `recursive harness run: ${reports.filter((report) => report.promoted).length}/${reports.length} step(s) promoted (anonymous best: ${anonymousIndex + 1})${gateNote}`,
+			message: `recursive harness run: ${reports.filter((report) => report.promoted).length}/${reports.length} step(s) promoted (anonymous best: ${anonymousIndex + 1})${gateNote}${scopeNote}${epochNote}${metaNote}${regressionNote}`,
 			improvementId: last?.improvementId,
 			...(last?.report === undefined ? {} : { harnessReport: last.report }),
 		};
@@ -303,10 +565,31 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		}
 	}
 
+	// The legacy engine replays every loaded case (it has no scoring plan), so a
+	// store that grew past the wall clock used to end in `total timeout`, which
+	// then read like a rejected candidate. Refuse up front with a reason a human
+	// can act on instead of burning the whole window first.
+	const legacyTasks = dedupeEvalTasks(await listEvalTasksSafe(options.dir));
+	const legacyRuns = Math.max(3, options.runs ?? improve.runs);
+	const legacyPerCall = Math.max(1_000, Math.min(improve.timeoutMs, improve.totalTimeoutMs) / 4);
+	const legacyNeed = legacyTasks.length * legacyRuns * 2 * legacyPerCall;
+	if (legacyTasks.length > 0 && legacyNeed > improve.totalTimeoutMs * 0.8) {
+		return {
+			ok: false,
+			status: "error",
+			message: `legacy pipeline cannot score ${legacyTasks.length} case(s) x ${legacyRuns} runs within ${Math.round(improve.totalTimeoutMs / 1000)}s; enable the harness path or raise improve.totalTimeoutMs`,
+		};
+	}
+
 	const outcome = await runImprovement({
 		cwd: options.cwd,
 		rsiDir: options.dir,
-		config: improve,
+		// The legacy engine throws when the store holds more cases than
+		// `maxTasks` ("count exceeds maximum 20"), and that throw was recorded as
+		// a rejection even though nothing had been measured. Keep the per-round
+		// budget but lift the loader cap to the configuration maximum: the engine
+		// still stops itself on `totalTimeoutMs`, so this cannot hang a job.
+		config: { ...improve, maxTasks: Math.max(improve.maxTasks, 100) },
 		deps: {
 			runner,
 			judge,
@@ -341,10 +624,11 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		}
 	}
 
+	await settleFeedback(options.dir).catch(() => ({ applied: [], skipped: 0 }));
 	return {
 		ok: outcome.ok,
 		status: outcome.status,
-		message: `${outcome.message}${gateNote}`,
+		message: `${outcome.message}${gateNote}${regressionNote}${scopeNote}`,
 		...(outcome.improvementId === undefined ? {} : { improvementId: outcome.improvementId }),
 		...(outcome.report === undefined ? {} : { report: outcome.report }),
 	};
