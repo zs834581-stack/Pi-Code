@@ -728,6 +728,19 @@ no roadmap.
 
 ## Change log
 
+- 2026-11-30 — **measured-surface pass** (user-directed fixes 1→4). The loop existed but every
+  gate case was demoted and both replay arms were identical by construction: (1) `ensureTraceEvals`
+  now repairs `trace-policy` provenance on an existing probe file instead of skipping forever, and
+  `recordContractProvenance` no longer reaps `trace-policy` records — a real-store copy went from
+  2/6 to 6/6 admitted gate cases; (2) `encodeHarnessBundle` emits pi-compatible frontmatter so the
+  replay skill is actually loaded (a bare `baseline.md` was dropped silently, so 49 rounds measured
+  nothing), asserted against pi's own `loadSkills`; (3) skill generation now admits only lessons with
+  `succeeded`, `adopted`, or `injected ≥ 2` and at most half blamed — weight cannot gate because
+  416/418 records sit at the ceiling — so an unearned digest refuses to generate instead of calling
+  itself "validated"; (4) recall now tries a *relevant* cross-project match before prompt-blind
+  rotation (`CROSS_PROJECT_MIN_SCORE`, floor raised so a lone bigram cannot inject), verified by
+  `scripts/rsi-recall-report.mjs`: 0/12 → 6/12 real prompts recall the matching lesson. Fork glue +
+  one rebuilt `score.ts` patch (still *28 files, 8 patches*); `lib/rsi-*.test.mjs` 466/466.
 - 2026-11-30 — **conduction pass** (after the loop-closure wave): the seven hops existed but only
   15% of the store was reachable and no turn ever recorded a success. Four fixes, measured against a
   real store (418 lessons, 49 rounds, all rejected): CJK bigrams + a `MIN_SCORE` floor + an opt-in

@@ -152,6 +152,12 @@ unaffected — all of it is fork glue.
   promotion; `composeComponentText(spec, body)` predicts the exact bytes without writing (the
   re-promotion guard uses it), and `restoreComponents` is what a rollback applies.
   Defaults: `skill` + `project-rules` (managed block) + `recall-prompt` (whole file).
+  `encodeHarnessBundle` prepends frontmatter (`name: rsi-harness-replay` + `description`): the
+  bundle is loaded by pi as a *skill*, and pi silently drops a free-standing markdown file with no
+  description. Without it `baseline.md`/`candidate.md` carried no skill text, both arms were
+  identical by construction and 49 rounds reported "no measurable gain" while measuring nothing.
+  The frontmatter is identical for both arms, so it cannot bias the comparison; a test asserts the
+  bundle against pi's own `loadSkills`, not against our idea of the format.
 - **Selector-side evidence** (`lib/rsi-evidence.ts`), all before replay budget is spent:
   *1 leakage* — `sensitiveFragments` collects case ids, reference answers, `contains`/
   `notContains` values, regex patterns, quoted rubric lines and long tokens (≥`minMatchChars`, default
@@ -340,7 +346,13 @@ files / 8 patches; the two added in this pass are `score.ts` and `types.ts`, for
   bigrams scored below a whole word (×0.4), `MIN_SCORE = 1` drops a lone `action` overlap, and an
   opt-in `fallback` rotates the least-injected lessons through the *whole* store — own project
   first, cross-project rows only to fill the remainder. The flag is opt-in on purpose: `rsi_recall`
-  is an exact search and must not answer with a rotation.
+  is an exact search and must not answer with a rotation. A fourth defect surfaced on a fresh
+  project: exact search is scoped to `originCwd === cwd`, so a project owning no lessons recalled
+  nothing forever (0/12 real prompts against a 418-row store). `selectExperiences` now tries a
+  *relevant* cross-project match first (`CROSS_PROJECT_MIN_SCORE = 8` on the best candidate — above
+  any single bigram or tag, so a weak overlap still rotates rather than injecting). Against the real
+  store this moved matching prompts from 0/12 to 6/12; `scripts/rsi-recall-report.mjs` reproduces
+  the measurement (`--json` for machine output, always exit 0).
 - **Automatic credit** (`registerRecallAttribution`). `stats.succeeded` was 0 across an entire real
   store because `applyCredit("good")` only ran when the model chose to call `rsi_feedback`, while
   `agent_settled` only ever penalised. A settled turn now credits the adopted lessons when the
@@ -361,7 +373,16 @@ files / 8 patches; the two added in this pass are `score.ts` and `types.ts`, for
   (a refuter failed to break it) and `experience`. The artifact hash covers id + prompt + check +
   cwd, so editing a case voids the evidence that justified it. `necessary` requires baseline
   `0/runs` **and** a candidate majority (`passes*2 > runs`, previously ≥1/3 — a third of the runs is
-  noise); the same (case, lesson, hash) cannot re-assert itself once withdrawn.
+  noise); the same (case, lesson, hash) cannot re-assert itself once withdrawn. A fifth kind,
+  `trace-policy`, covers trajectory probes. It is deliberately distinct from `contract-policy`:
+  `recordContractProvenance` reaps contract records whose case left `contract-probes.jsonl`, and a
+  trace case never appears there, so trace evidence written as `contract-policy` was deleted on the
+  next contract refresh — four gate cases were demoted "gate claim without provenance" every round
+  and the measured surface shrank from 6 to 2. `ensureTraceEvals` now also *repairs* evidence on an
+  existing probe file (skipped-before was not stability, it was data loss): it re-writes provenance
+  only for cases this workspace would still derive byte-for-byte, never rewrites the cases, and
+  never touches an existing record (so a retraction survives). On a real-store copy this restored
+  2/6 → 6/6 admitted gate cases.
 - **Held-out floor** (`lib/rsi-holdout.ts`). A sealed split of two cases decides nothing, so the
   floor is `SEALED_FLOOR = 8`. Candidates are `train` cases with a decidable check and
   `contract-policy` / `adversarial` provenance only — `experience` cases are the loop's own
@@ -465,7 +486,16 @@ the numbers the panel shows.
   `weight`, then `stats.adopted`, then `updatedAt`. Two filters were added with the scope work:
   a lesson with an `originCwd` only competes in that project (the store is global, the skill is
   not), and lessons `blocked` in this project (`scope.jsonl`) are excluded. Lessons already
-  graduated into this skill are skipped — the digest is for what has *not* landed yet.
+  graduated into this skill are skipped — the digest is for what has *not* landed yet. A third
+  filter is evidence, not scoping: `experienceQualifies` admits a lesson only with `stats.succeeded > 0`,
+  `stats.adopted > 0`, or `injected ≥ 2` with at most half of those exposures blamed (`failed*2 ≤ injected`).
+  Weight cannot gate — every lesson starts at `maxWeight = 1`, so 416/418 records in the real store
+  tied at the ceiling — and a skill shipping unverified prose labelled itself "validated", which the
+  harness then measured as an agent change. With nothing earned, `generateSkill` throws
+  `no-experiences` and `autoGenerateProjectSkill` returns `ok:false` (a skip, not a failed round).
+  The description says "recalled … that survived use", not "validated". On the real store this means
+  the experience→skill path generates nothing until a lesson is actually used; the *working* skill
+  bootstrap is `seedSkillFromContract`, which distils the workspace contract instead.
 - `previewSkill(options)` renders without touching disk; `generateSkill(options)` writes
   `<cwd>/.pi/skills/<name>/SKILL.md`. An existing file is refused (`SkillGenError.code === "exists"`)
   unless `overwrite: true`.
