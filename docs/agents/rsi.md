@@ -248,6 +248,20 @@ layer; none of them touches the vendored tree.
   `improvements-archive/`; the improvements list stops showing permanent "in progress" rows and the
   evidence is kept for forensics. A round holding `applied.json` is never moved: it is written just
   before the report, so that round did change the workspace and a later rollback reads it from there.
+- **The exam outlives the contract.** `sealed` is assigned by holdout promotion, not by discovery,
+  but `contract-probes.jsonl` used to be rewritten wholesale whenever the contract hash changed —
+  and discovery is scoped by caller (some entry points pass the global skills root, others see only
+  `<cwd>/.pi/skills`). A narrower round therefore demoted a sealed case to `train` and deleted one
+  whose item it no longer discovered; the sealed-lock checksum then failed and **every** later round
+  was refused at preflight. `withFrozenSealed` now keeps an unchanged probe's `sealed` split, keeps
+  the frozen content when the *question* changed (rewriting a frozen question is what the lock
+  forbids) and retains a case whose item disappeared, reporting it as `sealedDrift`. Only
+  `contracts/retired.json` can remove one.
+- **An improvement claim has a lease.** `tryClaimImprovementCwd` recorded claims in a `Set` released
+  only by the round's own `finally`, so a round killed without unwinding (ENOSPC rejection, killed
+  replay, restart) left the project claiming "already running" forever. Claims now carry their
+  timestamp and expire after `IMPROVEMENT_CLAIM_TTL_MS`, the same 2h05 cap the job registry uses, so
+  a leaked claim is recovered on the next attempt while two live rounds still cannot overlap.
 
 ## Replay and runtime (`lib/rsi-replay*.ts`, `lib/rsi-pi-bin.ts`)
 

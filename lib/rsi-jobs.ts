@@ -44,24 +44,49 @@ const jobs = new Map<string, JobRecord>();
  * scheduled task, auto-learn and the synchronous route. The job registry alone
  * only covers the background route, so two callers could still write the same
  * components at once (the second backup overwrote the first).
+ *
+ * The claim carries the time it was taken. A `Set` only released by the round's
+ * own `finally` leaks whenever the process loses the round without unwinding —
+ * a killed replay, an `ENOSPC` rejection in a fire-and-forget caller, or a
+ * machine restart. The project then reports "an improvement is already running"
+ * forever, and every later round, scheduled or manual, is refused. Expiring a
+ * claim after the same hard cap the job registry uses (`JOB_MAX_RUNNING_MS`)
+ * bounds that leak without letting two live rounds overlap: a real round cannot
+ * outlive the cap, because the job and the replay both abort at it.
  */
-const runningCwds = new Set<string>();
+const runningCwds = new Map<string, { at: number; token: number }>();
+let claimSeq = 0;
+
+/** How long a claim survives without being released. Mirrors the job cap. */
+export const IMPROVEMENT_CLAIM_TTL_MS = JOB_MAX_RUNNING_MS;
 
 function cwdKey(cwd: string): string {
 	const resolved = resolve(cwd.length === 0 ? "." : cwd);
 	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
+/** Drop claims whose owner can no longer be running. */
+function pruneImprovementClaims(now: number): void {
+	for (const [key, claim] of runningCwds) {
+		if (now - claim.at > IMPROVEMENT_CLAIM_TTL_MS) runningCwds.delete(key);
+	}
+}
+
 /** Returns a release function, or undefined when a round is already running. */
-export function tryClaimImprovementCwd(cwd: string): (() => void) | undefined {
+export function tryClaimImprovementCwd(cwd: string, now: number = Date.now()): (() => void) | undefined {
 	const key = cwdKey(cwd);
+	pruneImprovementClaims(now);
 	if (runningCwds.has(key)) return undefined;
-	runningCwds.add(key);
+	const token = ++claimSeq;
+	runningCwds.set(key, { at: now, token });
 	let released = false;
 	return () => {
 		if (released) return;
 		released = true;
-		runningCwds.delete(key);
+		// Only clear the claim this round took: once a leaked claim has expired
+		// and been replaced, a late `finally` from the dead round must not free
+		// the live one.
+		if (runningCwds.get(key)?.token === token) runningCwds.delete(key);
 	};
 }
 
@@ -150,9 +175,10 @@ export function readRsiJob(id: string, now: number = Date.now()): RsiJobInfo | u
   return job === undefined ? undefined : toInfo(job, now);
 }
 
-/** Test hook: forget every job. */
+/** Test hook: forget every job and every improvement claim. */
 export function resetRsiJobs(): void {
   jobs.clear();
+  runningCwds.clear();
 }
 
 /** Wait until a job is no longer running. Test hook; the UI polls instead. */

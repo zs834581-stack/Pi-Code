@@ -66,6 +66,13 @@ export interface ContractReport {
 	written: number;
 	skipped: "unchanged" | "no-items" | undefined;
 	probes: EvalTask[];
+	/**
+	 * Frozen sealed cases whose contract item changed or disappeared. They are
+	 * kept verbatim (an exam is not the contract's to rewrite); the names are
+	 * surfaced so a human can reconcile the workspace instead of the loop
+	 * silently grading a stale question.
+	 */
+	sealedDrift?: string[];
 }
 
 export const CONTRACT_FILE = "contract-probes.jsonl";
@@ -571,6 +578,74 @@ export function renderContractBlock(items: readonly ContractItem[], epoch: numbe
 	return [head, "", ...body].join("\n").replace(/\n+$/, "");
 }
 
+function parseStoredProbes(text: string | undefined): EvalTask[] {
+	if (text === undefined) return [];
+	const out: EvalTask[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		if (line.trim().length === 0) continue;
+		try {
+			const task = JSON.parse(line) as EvalTask;
+			if (typeof task.id === "string" && typeof task.prompt === "string" && task.check !== undefined) out.push(task);
+		} catch {
+			// A malformed line is not a case; the rewrite replaces the file anyway.
+		}
+	}
+	return out;
+}
+
+/** Same question, same rubric: only the split may differ. */
+function sameProbeContent(left: EvalTask, right: EvalTask): boolean {
+	return (
+		left.prompt === right.prompt &&
+		JSON.stringify(left.check) === JSON.stringify(right.check) &&
+		left.cwd === right.cwd &&
+		left.timeoutMs === right.timeoutMs
+	);
+}
+
+/**
+ * A frozen sealed case is the exam, not the contract.
+ *
+ * `sealed` is assigned by the holdout promotion, not by discovery, so a plain
+ * rewrite of this file demoted or deleted exam cases. Discovery is also scoped
+ * by caller — some entry points pass a global skills root, others see only
+ * `<cwd>/.pi/skills` — so a round with the narrower scope rewrote the file with
+ * fewer items, a sealed case whose item was not rediscovered vanished, and the
+ * sealed-lock checksum then failed, refusing every later round. That is exactly
+ * how the store ended up locked with 0 sealed cases against 2 locked entries.
+ *
+ * Three rules keep the exam out of the contract's reach:
+ *
+ *   1. an unchanged probe keeps its `sealed` split;
+ *   2. a changed probe keeps the *frozen* content — rewriting a frozen question
+ *      is what the lock exists to forbid — and is reported as drift;
+ *   3. a sealed case whose item is gone stays as-is, unless a human listed its
+ *      id in `contracts/retired.json`, which is the only way to remove one.
+ */
+function withFrozenSealed(
+	probes: readonly EvalTask[],
+	stored: readonly EvalTask[],
+	retired: ReadonlySet<string>,
+): { probes: EvalTask[]; drift: string[] } {
+	const frozen = new Map(
+		stored.filter((task) => task.split === "sealed" && !retired.has(task.id)).map((task) => [task.id, task]),
+	);
+	const drift: string[] = [];
+	const out = probes.map((task) => {
+		const sealed = frozen.get(task.id);
+		if (sealed === undefined) return task;
+		frozen.delete(task.id);
+		if (sameProbeContent(sealed, task)) return { ...task, split: "sealed" as const };
+		drift.push(task.id);
+		return sealed;
+	});
+	for (const sealed of frozen.values()) {
+		drift.push(sealed.id);
+		out.push(sealed);
+	}
+	return { probes: out, drift };
+}
+
 /**
  * Persist the contract probe set for `epoch`.
  *
@@ -594,22 +669,28 @@ export async function ensureContractEvals(
 	if (items.length === 0) return empty;
 
 	const target = join(evals, CONTRACT_FILE);
-	const previous = await readJson<{ hash?: string; count?: number }>(join(dir, "contracts", CONTRACT_MANIFEST));
-	if (previous?.hash === hash && (await readText(target)) !== undefined) {
-		const probes = contractTasks(items);
-		// Admission evidence is refreshed even when the probe file is stable: the
-		// workspace is the witness, and it has to keep testifying.
-		if (options.dryRun !== true) await recordContractProvenance(dir, { tasks: probes, cwd: options.cwd });
-		return { ...empty, skipped: "unchanged", probes };
-	}
-
+	const storedText = await readText(target);
 	// A human retires a probe by listing its id in `contracts/retired.json`; the
 	// rewrite below is otherwise total, because the contract is derived from the
 	// workspace and any partial merge would leave stale probes behind.
 	const retired = new Set((await readJson<string[]>(join(dir, "contracts", "retired.json"))) ?? []);
-	const probes = contractTasks(items).filter((task) => !retired.has(task.id));
-	if (probes.length === 0) return { ...empty, skipped: "no-items", probes: [] };
-	if (options.dryRun === true) return { ...empty, written: probes.length, skipped: undefined, probes };
+	const merged = withFrozenSealed(
+		contractTasks(items).filter((task) => !retired.has(task.id)),
+		parseStoredProbes(storedText),
+		retired,
+	);
+	const probes = merged.probes;
+	const report: ContractReport = merged.drift.length === 0 ? empty : { ...empty, sealedDrift: merged.drift };
+	const previous = await readJson<{ hash?: string; count?: number }>(join(dir, "contracts", CONTRACT_MANIFEST));
+	if (previous?.hash === hash && storedText !== undefined) {
+		// Admission evidence is refreshed even when the probe file is stable: the
+		// workspace is the witness, and it has to keep testifying.
+		if (options.dryRun !== true) await recordContractProvenance(dir, { tasks: probes, cwd: options.cwd });
+		return { ...report, skipped: "unchanged", probes };
+	}
+
+	if (probes.length === 0) return { ...report, skipped: "no-items", probes: [] };
+	if (options.dryRun === true) return { ...report, written: probes.length, skipped: undefined, probes };
 
 	await mkdir(evals, { recursive: true });
 	await mkdir(join(dir, "contracts"), { recursive: true });
@@ -622,7 +703,7 @@ export async function ensureContractEvals(
 		"utf8",
 	);
 	await recordContractProvenance(dir, { tasks: probes, cwd: options.cwd });
-	return { ...empty, written: probes.length, skipped: undefined, probes };
+	return { ...report, written: probes.length, skipped: undefined, probes };
 }
 
 /** Persist the epoch the next round should discover at. */

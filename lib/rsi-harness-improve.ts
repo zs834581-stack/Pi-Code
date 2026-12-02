@@ -392,10 +392,14 @@ export interface ScoringBudgetPlan {
  * the set up front keeps both arms symmetric, keeps runs>=3 (the gate hard
  * minimum) and produces a complete, measured round instead of an error.
  *
- * A healthy call finishes far below its hard timeout, so a quarter of it is
- * used as the cost estimate and 20% of the wall clock is reserved for the
- * proposer, judge and sealed work. Decide-first (non model_rubric) cases are
- * preferred because they need no extra judge round trip.
+ * A replay can consume its whole hard timeout (the router/LLM stalls until the
+ * deadline), so budgeting a quarter of it makes the plan fit on paper while a
+ * real round dies after ~2/3 of its calls. Reserve 60% of the per-call ceiling
+ * and 20% of the *remaining* wall clock. `spentMs` must account for work done
+ * before planning: the deadline is installed before the proposer runs, so a
+ * slow candidate generation otherwise leaves no time to finish the replays.
+ * Decide-first (non model_rubric) cases are preferred because they need no
+ * extra judge round trip.
  */
 export function planScoringBudget(input: {
 	feedback: readonly EvalTask[];
@@ -409,12 +413,15 @@ export function planScoringBudget(input: {
 	maxCasesCap?: number;
 	/** Ids whose trace rule exists, so their wildcard check is decidable. */
 	traced?: ReadonlySet<string>;
+	/** Milliseconds already spent before planning (proposer, judge probe, seeding). */
+	spentMs?: number;
 	gate: ImproveGatePolicy;
 }): ScoringBudgetPlan {
-	const perCallMs = Math.max(1_000, Math.ceil(Math.min(input.timeoutMs, input.totalTimeoutMs) / 4));
+	const perCallMs = Math.max(1_000, Math.ceil(Math.min(input.timeoutMs, input.totalTimeoutMs) * 0.6));
+	const spent = Math.max(0, Math.min(input.totalTimeoutMs, input.spentMs ?? 0));
 	const usableCalls = Math.max(1, Math.min(
 		Math.max(1, input.maxCalls - 1),
-		Math.floor((input.totalTimeoutMs * 0.8) / perCallMs),
+		Math.floor(((input.totalTimeoutMs - spent) * 0.8) / perCallMs),
 	));
 	// The gate rejects any round with fewer than 3 runs, so planning for 1 or 2
 	// would burn a full scored round on a verdict that can never promote.
@@ -774,7 +781,8 @@ export async function runHarnessImprovement(
 	// The vendored single-skill pipeline bounds a run by totalTimeoutMs; this
 	// path did not, so a slow judge could keep maxCalls * timeoutMs (hours) alive
 	// and leave the job registry with a permanently running entry.
-	const deadline = now().getTime() + options.config.totalTimeoutMs;
+	const roundStartedAt = now().getTime();
+	const deadline = roundStartedAt + options.config.totalTimeoutMs;
 	const order = specs.map((spec) => spec.id);
 	const baseline: Record<string, string> = {};
 	for (const spec of specs) baseline[spec.id] = await readComponentBody(spec);
@@ -968,6 +976,7 @@ export async function runHarnessImprovement(
 		maxCalls: options.config.maxCalls,
 		maxCasesCap: options.config.maxTasks,
 		traced: tracedIds,
+		spentMs: now().getTime() - roundStartedAt,
 		gate: options.config.gate,
 	});
 	if (scoringPlan.infeasible) {
@@ -1053,6 +1062,11 @@ export async function runHarnessImprovement(
 	let judgeChecks = 0;
 	let judgeErrors = 0;
 	let firstJudgeError: string | undefined;
+	// A replay that never starts must not be recorded as a failed case: without
+	// this counter a dead runner turns into a 0-vs-0 "no measurable gain" verdict
+	// and teaches the proposer a direction that was never actually measured.
+	let spawnErrors = 0;
+	let firstSpawnError: string | undefined;
 	const scoreArm = async (
 		arm: "baseline" | "candidate",
 		taskList: readonly EvalTask[],
@@ -1094,6 +1108,9 @@ export async function runHarnessImprovement(
 							}
 						}
 						if (result.pass) passes[task.id] = (passes[task.id] ?? 0) + 1;
+					} else {
+						spawnErrors += 1;
+						if (firstSpawnError === undefined) firstSpawnError = outcome.spawnError;
 					}
 				} finally {
 					await workspace.cleanup();
@@ -1146,7 +1163,13 @@ export async function runHarnessImprovement(
 	}
 	// ② capture the task-free behavioral contrast for this measured round.
 	const contrast: BehavioralContrast = behavioralContrast(details);
-	const timedOut = now().getTime() >= deadline;
+	// A round that finished every planned call is complete even if the last one
+	// landed exactly on the deadline. Marking it as a timeout replayed a fully
+	// measured round through the healed-fault queue and never reached the gate,
+	// authority and component write.
+	const wallClockExpired = now().getTime() >= deadline;
+	const completedAllPlannedCalls = calls >= scoringPlan.estimatedCalls;
+	const timedOut = wallClockExpired && !completedAllPlannedCalls;
 	const complete = calls < options.config.maxCalls && !timedOut;
 	const summary = summarize(details, feedback.length, runCount, complete);
 
@@ -1159,6 +1182,15 @@ export async function runHarnessImprovement(
 		const detail = firstJudgeError === undefined ? "no judge verdict" : firstJudgeError;
 		return earlyFailure(
 			`judge unavailable: ${judgeErrors}/${judgeChecks} graded checks failed (${detail})`,
+		);
+	}
+	// Same fault class on the replay side: if most calls never started, 0-vs-0
+	// is not a measurement. Return an error so the retry queue re-runs it rather
+	// than writing a false "no gain" direction into the negative evidence.
+	if (options.proposalOnly !== true && calls > 0 && spawnErrors * 2 >= calls) {
+		const detail = firstSpawnError === undefined ? "runner unavailable" : firstSpawnError;
+		return earlyFailure(
+			`replay unavailable: ${spawnErrors}/${calls} calls failed to start (${detail})`,
 		);
 	}
 
