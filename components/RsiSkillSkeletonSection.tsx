@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { rsiFetch as fetch } from "@/lib/rsi-client-data";
 import { useI18n } from "@/hooks/useI18n";
 import { AppSelect } from "./AppSelect";
 import { ConfigButton, ConfigField, ConfigSwitch } from "./SettingsUi";

@@ -10,14 +10,14 @@
  *   - aggregateRuns for the fan-in summary.
  */
 
-import { getSessionEntries } from "./session-reader.ts";
+import { statSync } from "node:fs";
+import { readSessionRelationEntries } from "./session-reader.ts";
 import { listExternalRuns } from "./external-agent-runner.ts";
 import { listSessionsForPolling } from "./session-list-polling.ts";
 import { listSessionFamilies, type SessionFamily } from "./session-family.ts";
 import { readSubagentRun, settleOrphanedSubagentStatus, type SubagentRunInfo } from "./subagents.ts";
 import { aggregateRuns, type AggregatedReport } from "./subagent-aggregation.ts";
-import type { SessionInfo } from "./types.ts";
-import type { SubagentSessionStatus } from "./types.ts";
+import type { SessionEntry, SessionInfo, SubagentSessionStatus } from "./types.ts";
 
 export interface MissionSubagent extends SubagentRunInfo {
   /** Display status with orphaned running/queued settled, as the UI shows elsewhere. */
@@ -151,13 +151,48 @@ export async function buildMissionControlData(
   return { families: missions, generatedAt: new Date().toISOString(), totals };
 }
 
+/**
+ * 看板 4 秒轮询一次；每个子会话只要开头一条子 Agent 元数据 + 结尾一条结果。
+ * 原来的 getSessionEntries() 会走 SessionManager.open() 反序列化整份 JSONL
+ * （用户目录里最大 17.7MB / 14MB 的会话尤其明显），首次打开指挥台因此卡顿。
+ * 这里改用定长头尾读取，并按 size+mtime  fingerprint 缓存，文件未变时后续轮询
+ * 连磁盘都不再读。缓存条目只保留看板需要的少量条目，且有数量上限。
+ */
+const MISSION_ENTRY_CACHE_LIMIT = 256;
+const missionEntryCache = new Map<string, { fingerprint: string; entries: readonly SessionEntry[] }>();
+
+function readMissionEntries(path: string): readonly SessionEntry[] {
+  let fingerprint = "";
+  try {
+    const stats = statSync(path);
+    fingerprint = `${stats.size}:${stats.mtimeMs}`;
+  } catch {
+    missionEntryCache.delete(path);
+    return [];
+  }
+  const cached = missionEntryCache.get(path);
+  if (cached?.fingerprint === fingerprint) return cached.entries;
+  try {
+    const entries = readSessionRelationEntries(path);
+    missionEntryCache.set(path, { fingerprint, entries });
+    if (missionEntryCache.size > MISSION_ENTRY_CACHE_LIMIT) {
+      const oldest = missionEntryCache.keys().next().value;
+      if (oldest !== undefined) missionEntryCache.delete(oldest);
+    }
+    return entries;
+  } catch {
+    missionEntryCache.delete(path);
+    return [];
+  }
+}
+
 /** Production deps: disk sessions + this process's live subagent status. */
 export function productionMissionControlDeps(
   getLiveStatus?: (sessionId: string) => SubagentSessionStatus | undefined,
 ): MissionControlDeps {
   return {
     listSessions: () => listSessionsForPolling(),
-    readEntries: (path) => getSessionEntries(path),
+    readEntries: readMissionEntries,
     ...(getLiveStatus ? { getLiveStatus } : {}),
     listExternalRuns: (rootId) => listExternalRuns(rootId),
   };

@@ -23,6 +23,10 @@ import { isActiveActivity, type AgentActivity } from "@/lib/agent-activity";
 import { ChatConfirmDialog } from "@/components/ChatConfirmDialog";
 import { ConsoleRowMenu, ConsoleRowMenuItem } from "@/components/console/ConsoleRowMenu";
 import { useFamilyDelete } from "@/hooks/useFamilyDelete";
+import { createDedupedFetch } from "@/lib/deduped-fetch";
+
+// 列表与详情在挂载/3 秒轮询时会被多处同时触发；短窗口内合并同一个 URL。
+const fetch = createDedupedFetch(1_500);
 
 const REFRESH_MS = 3000;
 
@@ -193,15 +197,18 @@ export function GroupChatView({ onOpenSession, defaultCwd, onOpenAgents }: Props
     setMentionIndex(0);
   }, [activeId]);
 
+  // 这个 effect 不能再依赖 activeId：loadGroups() 会设置 activeId，导致挂载时
+  // 列表请求发两遍、计时器反复重建。轮询时从 ref 读当前群即可。
   useEffect(() => {
     void loadGroups();
     const timer = setInterval(() => {
       if (document.visibilityState !== "visible") return;
       void loadGroups();
-      if (activeId) void loadDetail(activeId);
+      const current = activeIdRef.current;
+      if (current) void loadDetail(current);
     }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [loadGroups, loadDetail, activeId]);
+  }, [loadGroups, loadDetail]);
 
   useEffect(() => {
     activeIdRef.current = activeId;

@@ -155,9 +155,9 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ matrix.apple_signing_identity }}
         with:
           tagName: v__VERSION__
-          releaseName: pi-agent-desktop v__VERSION__
+          releaseName: Pi Code v__VERSION__
           releaseBody: |
-            ## Pi Agent Desktop 0.8.8
+            ## Pi Code 0.8.8
 
             ### New
 
@@ -185,7 +185,7 @@ jobs:
 
             ---
 
-            ## Pi Agent Desktop 0.8.8
+            ## Pi Code 0.8.8
 
             ### 新增
 
@@ -299,8 +299,8 @@ jobs:
           This issue is reused for subsequent failures; close it once a release is green."
           fi
 
-  # Keeps Casks/pi-agent.rb (the Homebrew tap: `brew tap abcwyc/pi-agent-desktop
-  # https://github.com/abcwyc/pi-agent-desktop`) on the release that was just
+  # Keeps Casks/pi-agent.rb (the Homebrew tap: `brew tap zs834581-stack/pi-agent-desktop-rsi
+  # https://github.com/zs834581-stack/pi-agent-desktop-rsi`) on the release that was just
   # published. Runs only after `manifest` has published it, so a draft or partly
   # failed release never reaches Homebrew users. Placed after `notify` because
   # release-workflows.test.mjs slices the manifest job up to `notify:`.

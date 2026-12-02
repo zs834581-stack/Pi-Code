@@ -1,5 +1,5 @@
 /**
- * "Enjoying Pi Agent? Star us on GitHub" prompt.
+ * "Enjoying Pi Code? Star us on GitHub" prompt.
  *
  * Shown at most once per install: after the app has been in use for
  * STAR_PROMPT_MIN_AGE_MS and a run that did real work (see isComplexRun)

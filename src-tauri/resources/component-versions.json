@@ -4,7 +4,7 @@
   "components": [
     {
       "id": "pi-agent-desktop",
-      "repository": "abcwyc/pi-agent-desktop",
+      "repository": "zs834581-stack/pi-agent-desktop-rsi",
       "version": "0.8.8"
     },
     {

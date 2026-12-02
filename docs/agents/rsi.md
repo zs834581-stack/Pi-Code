@@ -207,6 +207,48 @@ unaffected — all of it is fork glue.
   path, shared by the manual button and the regression detector; `recordHarnessPreflightFailure`
   keeps a round that could not even start visible instead of silently absent.
 
+## Round hygiene — what a round is allowed to spend its budget on (2026-12-01)
+
+Five defects made the loop look alive while it measured nothing. All five are fixed in the fork
+layer; none of them touches the vendored tree.
+
+- **Trace cases are classified, not inferred from the runner.** The cases live in
+  `evals/trace-probes.jsonl`, the rules in `contracts/trace-probes.jsonl`. The old code only read
+  the rules when `deps.trace === true`, so on the CLI path (`piBin: "pi"`) the rule map was empty,
+  the "exclude untraceable cases" filter never fired, and three `[\s\S]*` cases stayed in the pool:
+  both arms passed them, they consumed three of the case budget, and `wins` could not leave 0. The
+  rule store is now read unconditionally and the filter keys off `deps.trace` alone — plus, as a
+  second key, off the check's own shape: a case whose check passes every answer is dropped even when
+  the rule store is gone, so a lost `contracts/` directory cannot turn a placeholder into a
+  permanent regression under the fail-closed grader.
+- **A wildcard with no rule fails closed.** `evaluateWithTrace` fell back to `evaluateCheck` when a
+  case had no rule, and a `[\s\S]*` check passes anything. Since the case store and the rule store
+  can be lost independently, the placeholder now fails instead of grading. `checkCannotFail`
+  (`lib/rsi-eval-provenance.ts`) is the shared predicate for "this check passes any answer".
+- **A scored slot goes to a case that can flip.** `caseRank` orders both `selectEvalTasks` and
+  `planScoringBudget`: inert check last, then judge-graded, then no replay workspace, then `gate`
+  before `train`. The old order ranked `gate` first, which put the wildcard trace cases at the very
+  front of a budget-limited queue. A trace case whose rule exists is passed in as `traced` and
+  ranks with the deterministic cases — its wildcard is a loader requirement, the rule is the
+  decision — so a tight budget drops judged and inert cases before it.
+- **Leakage screens content, not matchers.** `sensitiveFragments` used to add `check.pattern` whole,
+  so a plain-literal probe pattern made ordinary vocabulary "benchmark content" and the round was
+  rejected before a single replay. Patterns now contribute only their literal tokens; phrases stay
+  covered by the prompt and by `reference` answers, which are written out in full. `minMatchChars`
+  is the phrase-length bar — the store here runs 16 (a technical token like `package.json` is
+  vocabulary, "you must cite the exit code" is not).
+- **The win denominator comes from one store.** `minWinFraction` is applied to `addressable`, which
+  used to be counted from the workspace *contract* (discovered items) while `gateTasks` counted
+  *eval cases* — two denominators, so the rebase fired on unrelated numbers in both directions. It
+  is now counted from the eval store (non-sealed, not judged, can fail), and `rebaseWinFraction`
+  caps the pool at `gateTasks` so a requirement can never exceed the cases that could win.
+- **Abandoned rounds are archived.** Every terminal path writes `report.json`, so a round directory
+  without one was killed mid-replay. `archiveAbandonedRounds` runs at the start of each round and
+  renames those (older than two hours, i.e. longer than `improve.totalTimeoutMs`) into
+  `improvements-archive/`; the improvements list stops showing permanent "in progress" rows and the
+  evidence is kept for forensics. A round holding `applied.json` is never moved: it is written just
+  before the report, so that round did change the workspace and a later rollback reads it from there.
+
 ## Replay and runtime (`lib/rsi-replay*.ts`, `lib/rsi-pi-bin.ts`)
 
 - `lib/rsi-replay.ts` (M2) replays a case **in process** instead of spawning `pi --print`. A packaged

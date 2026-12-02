@@ -22,6 +22,7 @@ export function ChatsSettingsSection() {
   const hintId = useId();
   const [settings, setSettings] = useState<Loaded | null>(null);
   const [models, setModels] = useState<ModelOption[]>([]);
+  const modelsLoadStarted = useRef(false);
   const [draft, setDraft] = useState("");
   const [toolsDraft, setToolsDraft] = useState("");
   const [saving, setSaving] = useState(false);
@@ -42,14 +43,26 @@ export function ChatsSettingsSection() {
         setToolsDraft(data.allowedTools.join("\n"));
       })
       .catch(() => { if (!cancelled) setFailed(true); });
-    // The model list is scoped by the same enabled-models setting a chat starts from.
-    fetch("/api/chat-workspace", { cache: "no-store" })
-      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
-      .then((data: { cwd?: string }) => fetch(`/api/models?cwd=${encodeURIComponent(data.cwd ?? "")}`, { cache: "no-store" }))
-      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
-      .then((data: { modelList?: ModelOption[] }) => { if (!cancelled) setModels(data.modelList ?? []); })
-      .catch(() => { /* the picker then offers only the global default */ });
     return () => { cancelled = true; };
+  }, []);
+
+  // 模型列表要等 /api/chat-workspace 拿到 cwd，冷启动还慢；改为真正打开下拉时
+  // 才取，设置页挂载时不再有这段串行瀑布。未加载时仍显示已保存的模型。
+  const loadModels = useCallback(async () => {
+    // onPointerDown 与 onFocus 可能同一次点击都触发，用 ref 同步挡住第二次。
+    if (modelsLoadStarted.current) return;
+    modelsLoadStarted.current = true;
+    try {
+      const workspaceRes = await fetch("/api/chat-workspace", { cache: "no-store" });
+      if (!workspaceRes.ok) return;
+      const workspace = await workspaceRes.json() as { cwd?: string };
+      const modelsRes = await fetch(`/api/models?cwd=${encodeURIComponent(workspace.cwd ?? "")}`, { cache: "no-store" });
+      if (!modelsRes.ok) return;
+      const data = await modelsRes.json() as { modelList?: ModelOption[] };
+      setModels(data.modelList ?? []);
+    } catch {
+      // The picker then offers only the saved / global default.
+    }
   }, []);
 
   const save = useCallback((patch: Partial<Pick<ChatSettings, "model" | "thinkingLevel" | "instructions" | "allowedTools">>) => {
@@ -92,6 +105,8 @@ export function ChatsSettingsSection() {
             aria-label={t("settings.chatsModel")}
             value={modelValue}
             disabled={settings === null || saving}
+            onPointerDown={() => void loadModels()}
+            onFocus={() => void loadModels()}
             onValueChange={(value) => {
               const [provider, modelId] = value.split("\u0000");
               void save({ model: provider && modelId ? { provider, modelId } : null });

@@ -1,4 +1,4 @@
-# Pi Agent（RSI 版）
+# Pi Code（RSI 版）
 
 [English](./README.md) | **简体中文**
 
@@ -155,9 +155,9 @@ fork 层之下是原本的 Pi 桌面体验：
 - 管理模型、OAuth/API Key、自定义模型、Skills 和 Plugins。
 - 深色模式、会话自动命名、完成提示音、运行状态恢复和应用内签名升级。
 
-![Pi Agent 浅色模式界面](./docs/screenshots/pi-agent-light.webp)
+![Pi Code 浅色模式界面](./docs/screenshots/pi-agent-light.webp)
 
-![Pi Agent 深色模式界面](./docs/screenshots/pi-agent-dark.webp)
+![Pi Code 深色模式界面](./docs/screenshots/pi-agent-dark.webp)
 
 **本分支源码：** [`zs834581-stack/pi-agent-desktop-rsi`](https://github.com/zs834581-stack/pi-agent-desktop-rsi) · 当前分支 [`v0.8.7`](https://github.com/zs834581-stack/pi-agent-desktop-rsi/tree/v0.8.7)。本分支的更新源指向这个仓库，而非上游 App。下面的上游安装包只提供**基础 App**，不含 RSI 层和 Agent 指挥台；要获得这些能力，请在本地构建本仓库（或等分支发布 Release）。
 
@@ -171,7 +171,7 @@ fork 层之下是原本的 Pi 桌面体验：
 - 使用 [Homebrew](https://brew.sh) 的 Mac（首次需添加 tap）：
 
   ```bash
-  brew tap abcwyc/pi-agent-desktop https://github.com/abcwyc/pi-agent-desktop
+  brew tap zs834581-stack/pi-agent-desktop-rsi https://github.com/zs834581-stack/pi-agent-desktop-rsi
   brew install --cask pi-agent
   ```
 
@@ -181,13 +181,13 @@ fork 层之下是原本的 Pi 桌面体验：
 
 正式 Release 支持 macOS 11+（Apple Silicon / Intel）、Windows 10/11 x64，以及 WebKitGTK 4.1 + GTK 3 的 Linux x64。桌面包内含 Next.js 服务、Node.js runtime 和 Pi SDK，无需另装 Node.js 或启动 Web Server。
 
-> 安装 Pi Agent 后即可使用 App 内的 Agent 能力；它不会在系统全局安装 `pi` 命令。如需在终端使用 Pi CLI，请按 [pi 项目](https://github.com/earendil-works/pi) 单独安装。
+> 安装 Pi Code 后即可使用 App 内的 Agent 能力；它不会在系统全局安装 `pi` 命令。如需在终端使用 Pi CLI，请按 [pi 项目](https://github.com/earendil-works/pi) 单独安装。
 
-> **macOS 首次打开被拦截**（未签名/公证）：在「系统设置 › 隐私与安全性」中点「仍要打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/Pi Agent.app"`。
+> **macOS 首次打开被拦截**（未签名/公证）：在「系统设置 › 隐私与安全性」中点「仍要打开」，或执行 `xattr -dr com.apple.quarantine "/Applications/Pi Code.app"`。
 
 ### 使用现有 Pi 数据
 
-Pi Agent 默认读取 `~/.pi/agent/`，会话位于 `~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl`。已会话、模型和认证会自动继承；可用 `PI_CODING_AGENT_DIR` 指向其他目录。密钥和会话数据保留在本机；文件浏览 API 仅限当前会话、所选项目和显式授权目录。
+Pi Code 默认读取 `~/.pi/agent/`，会话位于 `~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl`。已会话、模型和认证会自动继承；可用 `PI_CODING_AGENT_DIR` 指向其他目录。密钥和会话数据保留在本机；文件浏览 API 仅限当前会话、所选项目和显式授权目录。
 
 ## 配置（`PI_RSI_*` 摘要）
 

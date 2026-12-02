@@ -36,5 +36,6 @@ export function LazyTerminalPanel(props: ComponentProps<Panel>) {
   }, [Component]);
 
   if (error) throw error;
-  return Component ? <Component {...props} /> : null;
+  // 预加载的 2 秒空闲窗口之前点新建终端，返回 null 会让整个面板空白。
+  return Component ? <Component {...props} /> : <div className="app-loading" role="status" aria-busy="true" />;
 }

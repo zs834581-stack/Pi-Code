@@ -1,4 +1,4 @@
-# Pi Agent (RSI Edition)
+# Pi Code (RSI Edition)
 
 **English** | [简体中文](./README.zh-CN.md)
 
@@ -155,9 +155,9 @@ Under the fork layers is the normal Pi desktop experience:
 - Manage models, OAuth/API keys, custom models, skills and plugins.
 - Dark mode, automatic session naming, completion sound, restored run state and in-app signed upgrades.
 
-![Pi Agent light mode](./docs/screenshots/pi-agent-light.webp)
+![Pi Code light mode](./docs/screenshots/pi-agent-light.webp)
 
-![Pi Agent dark mode](./docs/screenshots/pi-agent-dark.webp)
+![Pi Code dark mode](./docs/screenshots/pi-agent-dark.webp)
 
 **This fork's source:** [`zs834581-stack/pi-agent-desktop-rsi`](https://github.com/zs834581-stack/pi-agent-desktop-rsi) · current branch [`v0.8.7`](https://github.com/zs834581-stack/pi-agent-desktop-rsi/tree/v0.8.7). The fork's updater is wired to this repository, not to the upstream app. The upstream installer below installs the **base app** and does not contain the RSI layers or the Agent console; to get those, build this repository locally (or use a fork release when one is available).
 
@@ -171,7 +171,7 @@ Upstream base-app builds are available from [GitHub Releases](https://github.com
 - Mac with [Homebrew](https://brew.sh) (once to add the tap):
 
   ```bash
-  brew tap abcwyc/pi-agent-desktop https://github.com/abcwyc/pi-agent-desktop
+  brew tap zs834581-stack/pi-agent-desktop-rsi https://github.com/zs834581-stack/pi-agent-desktop-rsi
   brew install --cask pi-agent
   ```
 
@@ -181,13 +181,13 @@ Upstream base-app builds are available from [GitHub Releases](https://github.com
 
 Official releases support macOS 11+ (Apple Silicon / Intel), Windows 10/11 x64, and Linux x64 with WebKitGTK 4.1 + GTK 3. The package bundles the Next.js server, Node.js runtime and Pi SDK, so no separate terminal or Node.js install is needed.
 
-> Installing Pi Agent gives you the agent inside the app but does not install a global `pi` command; see the [pi project](https://github.com/earendil-works/pi) to install the CLI separately.
+> Installing Pi Code gives you the agent inside the app but does not install a global `pi` command; see the [pi project](https://github.com/earendil-works/pi) to install the CLI separately.
 
-> **macOS blocks the first launch** (unsigned/unnotarized): click "Open Anyway" in System Settings › Privacy & Security, or run `xattr -dr com.apple.quarantine "/Applications/Pi Agent.app"`.
+> **macOS blocks the first launch** (unsigned/unnotarized): click "Open Anyway" in System Settings › Privacy & Security, or run `xattr -dr com.apple.quarantine "/Applications/Pi Code.app"`.
 
 ### Use Existing Pi Data
 
-Pi Agent reads Pi's local data directory `~/.pi/agent/`; sessions live under `~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl`. Existing sessions, models and authentication are picked up automatically. Set `PI_CODING_AGENT_DIR` to use another directory. Keys and session data stay on your machine; the file-browsing API is restricted to the current session, selected project and explicitly authorized directories.
+Pi Code reads Pi's local data directory `~/.pi/agent/`; sessions live under `~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl`. Existing sessions, models and authentication are picked up automatically. Set `PI_CODING_AGENT_DIR` to use another directory. Keys and session data stay on your machine; the file-browsing API is restricted to the current session, selected project and explicitly authorized directories.
 
 ## Configuration (`PI_RSI_*` highlights)
 

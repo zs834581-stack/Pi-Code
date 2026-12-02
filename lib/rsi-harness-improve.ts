@@ -16,7 +16,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadEvalTasks } from "./pi-rsi/improve/evalset.ts";
 import { decideImprovement, NOISE_SIGMAS } from "./pi-rsi/improve/gate.ts";
@@ -37,6 +37,7 @@ import { blockedInProject, readScope } from "./rsi-scope.ts";
 import {
 	admitGateTasks,
 	appendAdmissionLog,
+	checkCannotFail,
 	failureEvidence,
 	promoteMeasuredFailures,
 	readProvenance,
@@ -229,6 +230,116 @@ function newImprovementId(now: Date): string {
 	return `harness-${stamp}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** Where abandoned rounds are moved; a sibling of `improvements/` so its counts stay honest. */
+export const IMPROVEMENT_ARCHIVE_DIR = "improvements-archive";
+
+/**
+ * Move rounds that died before writing their report out of the way.
+ *
+ * Every terminal path writes `report.json` — including a preflight refusal — so
+ * a round directory without one was killed mid-replay (app quit, process
+ * killed, machine restarted). The improvements list then shows it as unfinished
+ * work forever, and nothing ever cleans it up: a new round appends, it does not
+ * replace. Two such rounds were sitting in the store from a single restart.
+ *
+ * `applied.json` counts as finished too: it is written just before the report,
+ * so a round that has it changed the workspace even if it died before the
+ * report. Moving that one would hide what is currently applied.
+ *
+ * A rename inside the same store is enough. The evidence is kept for forensics,
+ * the list stops claiming work is in progress, and a round younger than
+ * `staleMs` is left untouched because it may simply be running right now. Two
+ * hours is comfortably above `improve.totalTimeoutMs` (one hour): a running
+ * round writes its two bundles once at the start and then replays for up to the
+ * wall clock without touching the directory again, so directory mtime cannot be
+ * used as a heartbeat any tighter than that.
+ */
+export async function archiveAbandonedRounds(
+	rsiDir: string,
+	options: { staleMs?: number; now?: Date } = {},
+): Promise<{ archived: string[]; kept: number }> {
+	const staleMs = Math.max(60_000, options.staleMs ?? 2 * 60 * 60 * 1000);
+	const nowMs = (options.now ?? new Date()).getTime();
+	const root = join(rsiDir, "improvements");
+	let names: string[];
+	try {
+		names = await readdir(root);
+	} catch {
+		return { archived: [], kept: 0 };
+	}
+	const archived: string[] = [];
+	let kept = 0;
+	for (const name of names) {
+		if (name.startsWith(".")) continue;
+		const dir = join(root, name);
+		try {
+			const info = await stat(dir);
+			if (!info.isDirectory()) continue;
+			// `applied.json` is written just before the report, so a round killed in
+			// between is a round that *did* change the workspace. Archiving it would
+			// hide the record of what was applied and break a later rollback, which
+			// reads the file from this path.
+			const finished = (await stat(join(dir, "report.json")).catch(() => undefined)) !== undefined
+				|| (await stat(join(dir, "applied.json")).catch(() => undefined)) !== undefined;
+			if (finished) {
+				kept += 1;
+				continue;
+			}
+			// Young enough to be the round that is running right now.
+			if (nowMs - info.mtimeMs < staleMs) {
+				kept += 1;
+				continue;
+			}
+			const archiveRoot = join(rsiDir, IMPROVEMENT_ARCHIVE_DIR);
+			await mkdir(archiveRoot, { recursive: true });
+			const target = join(archiveRoot, name);
+			// A collision means this id was archived before; keep both copies rather
+			// than overwrite evidence.
+			const exists = (await stat(target).catch(() => undefined)) !== undefined;
+			await rename(dir, exists ? `${target}-${nowMs}` : target);
+			archived.push(name);
+		} catch {
+			// One busy or unreadable directory must not stop the sweep.
+			kept += 1;
+		}
+	}
+	return { archived, kept };
+}
+
+/**
+ * How much a scored slot spent on this case can be expected to buy.
+ *
+ * A tight budget decides what the round can measure at all, so the order is
+ * about *discriminative power*, then about which split benefits:
+ *
+ *   1. a check that cannot fail is ranked last. `[\s\S]*` passes for any
+ *      answer, so a win on it is impossible by construction. Ranking the old
+ *      wildcard trace cases first (they are `gate`, deterministic-looking and
+ *      carry a `cwd`) spent the whole case budget on cases that could never
+ *      flip and held `wins` at 0;
+ *   2. a deterministic check before a judged one. The judge moves with the
+ *      judge, not with the skill: in a real store most `model_rubric` cases
+ *      measured 0.0% gain because both arms scored the same;
+ *   3. a case with a replay workspace before one without. A case that asserts
+ *      on project files can only be measured where those files exist;
+ *   4. `gate` before `train`, so a trimmed round still measures the admitted
+ *      cases rather than quietly scoring only the unadmitted ones.
+ *
+ * A trace case stores its wildcard on purpose — the verdict comes from its rule
+ * in `contracts/`, which is decidable even though the regex is not. `traced`
+ * carries the ids whose rule actually exists, so those cases are ranked as the
+ * deterministic measurements they are instead of as inert ones.
+ */
+function caseRank(task: EvalTask, traced?: ReadonlySet<string>): number {
+	const decided = traced?.has(task.id) === true;
+	const judged = !decided && task.check.type === "model_rubric";
+	const inert = !decided && !judged && checkCannotFail(task.check);
+	const tier = judged ? 1 : inert ? 2 : 0;
+	return tier * 8
+		+ (task.cwd === undefined ? 4 : 0)
+		+ (task.split === "gate" ? 0 : 2);
+}
+
 /**
  * `maxTasks` bounds how many cases one round scores, not how large the eval set
  * may grow. The vendored loader treats it as a hard cap and throws past it, so
@@ -239,6 +350,7 @@ function newImprovementId(now: Date): string {
 export function selectEvalTasks(
 	tasks: readonly EvalTask[],
 	maxTasks: number,
+	traced?: ReadonlySet<string>,
 ): { tasks: EvalTask[]; truncated: boolean } {
 	// Re-solidifying the same prompt used to append -1, -2, ... and give that
 	// one question ten times the weight of every other case. Keep the first case
@@ -250,16 +362,7 @@ export function selectEvalTasks(
 	const sealed = unique.filter((task) => task.split === "sealed");
 	const gate = unique.filter((task) => task.split === "gate");
 	const train = unique.filter((task) => task.split === undefined || task.split === "train");
-	// Which cases survive a tight budget decides what the round can measure at
-	// all. A long model_rubric that both arms answer differently every run adds
-	// noise; a deterministic case that can replay in a real workspace adds
-	// signal. Order by that, not by id, so a small budget never spends itself on
-	// the cases that cannot flip.
-	const rank = (task: EvalTask): number =>
-		(task.split === "gate" ? 0 : 1) * 4
-		+ (task.check.type === "model_rubric" ? 2 : 0)
-		+ (task.cwd === undefined ? 1 : 0);
-	const ordered = [...gate, ...train].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+	const ordered = [...gate, ...train].sort((a, b) => caseRank(a, traced) - caseRank(b, traced) || a.id.localeCompare(b.id));
 	const budget = Math.max(maxTasks, sealed.length);
 	return { tasks: [...sealed, ...ordered].slice(0, budget), truncated: true };
 }
@@ -304,6 +407,8 @@ export function planScoringBudget(input: {
 	maxCalls: number;
 	/** Upper bound from improve.maxTasks; optional for direct callers/tests. */
 	maxCasesCap?: number;
+	/** Ids whose trace rule exists, so their wildcard check is decidable. */
+	traced?: ReadonlySet<string>;
 	gate: ImproveGatePolicy;
 }): ScoringBudgetPlan {
 	const perCallMs = Math.max(1_000, Math.ceil(Math.min(input.timeoutMs, input.totalTimeoutMs) / 4));
@@ -324,13 +429,9 @@ export function planScoringBudget(input: {
 	const cap = Math.max(0, input.maxCasesCap ?? Number.MAX_SAFE_INTEGER);
 	const maxCases = infeasible ? 0 : Math.min(input.feedback.length, affordable, cap);
 	const budgetLimited = maxCases < input.feedback.length;
-	const rank = (task: EvalTask): number =>
-		(task.split === "gate" ? 0 : 1) * 4
-		+ (task.check.type === "model_rubric" ? 2 : 0)
-		+ (task.cwd === undefined ? 1 : 0);
 	const feedback = infeasible ? []
 		: budgetLimited
-			? [...input.feedback].sort((a, b) => rank(a) - rank(b)).slice(0, maxCases)
+			? [...input.feedback].sort((a, b) => caseRank(a, input.traced) - caseRank(b, input.traced) || a.id.localeCompare(b.id)).slice(0, maxCases)
 			: [...input.feedback];
 	return {
 		feedback,
@@ -548,6 +649,11 @@ export async function runHarnessImprovement(
 	const now = options.deps?.now ?? (() => new Date());
 	const id = newImprovementId(now());
 
+	// Clear the debris of interrupted rounds before adding another one, so the
+	// list cannot accumulate permanent "in progress" entries. Housekeeping only:
+	// its failure is never a reason to refuse a round.
+	await archiveAbandonedRounds(options.rsiDir, { now: now() }).catch(() => ({ archived: [], kept: 0 }));
+
 	// Every attempted round leaves an evidence entry, including preflight
 	// failures. Otherwise a fresh install looks identical to a broken trigger:
 	// no ledger, no audit, and neither the settings UI nor the agent can tell
@@ -761,16 +867,33 @@ export async function runHarnessImprovement(
 	// probes, and are only written when the runner can capture a session record.
 	// They exist because a regex over the answer can be satisfied by writing the
 	// expected words into the skill; tool history cannot.
-	let traceRules: ReadonlyMap<string, TraceRule> = new Map();
+	//
+	// Deriving new ones needs a tracing runner, but *reading* the stored rules
+	// must not: the rule store is the only record of which loaded cases are
+	// trace cases, and that classification has to hold for every runner. When it
+	// was gated on `deps.trace` as well, the CLI path read an empty map, the
+	// filter below never fired, and three wildcard cases stayed in the pool —
+	// passing for both arms, consuming the case budget, and holding `wins` at 0
+	// by construction.
 	if (deps.trace === true) {
 		try {
 			const items = await discoverContract({ cwd: options.cwd, epoch: await contractEpoch(options.rsiDir) });
 			await ensureTraceEvals(options.rsiDir, traceInputFromContract(items, options.cwd));
-			traceRules = await readTraceRules(options.rsiDir);
 		} catch {
-			traceRules = new Map();
+			// A contract that cannot be discovered still leaves the stored rules
+			// usable; the filter below is what matters here.
 		}
 	}
+	let traceRules: ReadonlyMap<string, TraceRule> = new Map();
+	try {
+		traceRules = await readTraceRules(options.rsiDir);
+	} catch {
+		traceRules = new Map();
+	}
+	// Only meaningful for a runner that can trace: with the CLI runner those
+	// cases are filtered out below, so they must not survive in the ranking set.
+	const tracedIds: ReadonlySet<string> | undefined =
+		deps.trace === true && traceRules.size > 0 ? new Set(traceRules.keys()) : undefined;
 
 	let deduped: EvalTask[] = [];
 	let evalLoadError: string | undefined;
@@ -781,11 +904,23 @@ export async function runHarnessImprovement(
 		const loaded = await loadEvalTasks(evalsDir(options.rsiDir), Number.MAX_SAFE_INTEGER);
 		deduped = dedupeEvalTasks(loaded);
 		// A trace case that cannot be traced would fail every arm and look like a
-		// regression, so it is excluded instead of scored blind.
-		if (deps.trace !== true && traceRules.size > 0) {
-			deduped = deduped.filter((task) => !traceRules.has(task.id));
-		}
-		const selected = selectEvalTasks(loaded, options.config.maxTasks);
+		// regression, so it is excluded instead of scored blind. Excluded, not
+		// demoted: it is a real measurement, this runner just cannot take it.
+		//
+		// The same applies to any case whose check passes for every answer: it
+		// can never flip, so scoring it only inflates `minCases` and the win
+		// denominator. Keying this off the check's shape as well as the rule store
+		// means a lost `contracts/` directory cannot smuggle a wildcard back into
+		// the scored set, where the new fail-closed grading would read it as a
+		// permanent regression. That also covers a non-trace case written with an
+		// empty check on a runner that does trace.
+		deduped = deduped.filter((task) => (
+			traceRules.has(task.id) ? deps.trace === true : !checkCannotFail(task.check)
+		));
+		// Report the pool this round actually plans over. `used` comes from the
+		// de-duplicated, trace-filtered set, so it can no longer exceed the number
+		// of cases the round is able to score.
+		const selected = selectEvalTasks(deduped, options.config.maxTasks, tracedIds);
 		if (selected.truncated) evalTruncated = { loaded: loaded.length, used: selected.tasks.length };
 	} catch (error) {
 		// A malformed eval set must stay diagnosable instead of being swallowed
@@ -832,6 +967,7 @@ export async function runHarnessImprovement(
 		totalTimeoutMs: options.config.totalTimeoutMs,
 		maxCalls: options.config.maxCalls,
 		maxCasesCap: options.config.maxTasks,
+		traced: tracedIds,
 		gate: options.config.gate,
 	});
 	if (scoringPlan.infeasible) {

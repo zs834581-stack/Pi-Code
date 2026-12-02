@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createDedupedFetch } from "@/lib/deduped-fetch";
 import type { SessionInfo, SessionWorkspaceKind } from "@/lib/types";
 import { listSessionFamilies, sideChatTitle } from "@/lib/session-family";
 import {
@@ -76,6 +77,9 @@ import {
 } from "@/lib/archived-projects";
 import { useMenuPlacement } from "@/hooks/useMenuPlacement";
 import type { MenuAnchor } from "@/lib/menu-placement";
+
+// 侧栏与顶层外壳各自取会话列表；同端点/同 URL 的并发请求在短窗口内合并。
+const fetch = createDedupedFetch(1_500);
 
 function sessionListUrl(summary: boolean, force: boolean): string {
   if (summary) return "/api/sessions?summary=1";
@@ -613,7 +617,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         if (!active) return;
         detailsHydrationTimerRef.current = setTimeout(() => {
           detailsHydrationTimerRef.current = null;
-          if (active) void loadSessions(false, true);
+          // 不要 force：summary 之后强制重扫会让整份会话目录被解析两遍。
+          // 服务端列表缓存未过期时这里直接拿到完整详情，过期才重扫。
+          if (active) void loadSessions(false, false);
         }, SESSION_DETAILS_HYDRATION_DELAY_MS);
       });
     } else {
@@ -853,7 +859,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       };
       for (const id of completedWithNotifications) {
         void notifyDesktop({
-          title: "Pi Agent",
+          title: "Pi Code",
           body: `Finished: ${sessionName(id)}`,
         });
       }

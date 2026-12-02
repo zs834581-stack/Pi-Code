@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+// 同名 fetch：GET 在短窗口内去重，写请求自动失效，调用点保持原样。
+import { rsiFetch as fetch } from "@/lib/rsi-client-data";
 import type {
   RsiConfigResponse,
   RsiConsolidateResponse,

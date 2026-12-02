@@ -13,6 +13,7 @@ import {
   invalidateSessionManagerCache,
   buildSessionContext,
   readSessionHeader,
+  readSessionRelationEntries,
 } from "@/lib/session-reader";
 import { sessionPathKey } from "@/lib/session-path";
 import { abortSubagent, getRpcSession, getRpcSessionInfos } from "@/lib/rpc-manager";
@@ -277,13 +278,12 @@ export async function DELETE(
         const childPath = join(dir, file);
         if (sessionPathKey(childPath) === targetPathKey) continue;
         try {
-          const lines = readFileSync(childPath, "utf8").split("\n");
-          const header = JSON.parse(lines[0]) as { type?: string; id?: string };
-          if (header.type !== "session" || typeof header.id !== "string") continue;
-          const entries = lines.slice(1).flatMap((line) => {
-            try { return [JSON.parse(line) as SessionEntry]; } catch { return []; }
-          });
-          const subagent = readSubagentRun(entries, header.id, childPath);
+          // The relation lives in the header plus a bounded head/tail window.
+          // Parsing every line of every sibling here made deleting one session
+          // deserialize all of its (potentially tens of MB) neighbours.
+          const header = readSessionHeader(childPath);
+          if (!header || typeof header.id !== "string") continue;
+          const subagent = readSubagentRun(readSessionRelationEntries(childPath), header.id, childPath);
           if (!subagent) continue;
           const children = childrenByParent.get(subagent.parentSessionId) ?? [];
           children.push(header.id);
@@ -328,17 +328,17 @@ export async function DELETE(
         const childPath = join(dir, file);
         if (deletedPathKeys.has(sessionPathKey(childPath))) continue;
         try {
-          const content = readFileSync(childPath, "utf8");
-          const lines = content.split("\n");
-          const header = JSON.parse(lines[0]) as { type?: string; parentSession?: string };
+          // Only direct children are rewritten. Reading the bounded header
+          // first keeps the other siblings (often many MB each) untouched.
+          const header = readSessionHeader(childPath);
           if (
-            header.type === "session" &&
+            header?.type === "session" &&
             header.parentSession &&
             sessionPathKey(header.parentSession) === targetPathKey
           ) {
+            const lines = readFileSync(childPath, "utf8").split("\n");
             // Rewrite header with new parentSession
-            header.parentSession = parentSessionPath;
-            lines[0] = JSON.stringify(header);
+            lines[0] = JSON.stringify({ ...header, parentSession: parentSessionPath });
             if (parentSessionPath && parentSessionId) {
               for (let index = 1; index < lines.length; index += 1) {
                 let entry: { type?: string; customType?: string; data?: unknown };

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { rsiFetch as fetch } from "@/lib/rsi-client-data";
 import type { RsiConfigResponse } from "@/lib/api-types";
 import type { HarnessSettings } from "@/lib/rsi-harness-surface";
 import type { RsiStatus } from "@/lib/rsi-status";

@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 export const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export const componentRepositories = {
-  "pi-agent-desktop": "abcwyc/pi-agent-desktop",
+  "pi-agent-desktop": "zs834581-stack/pi-agent-desktop-rsi",
   pi: "earendil-works/pi",
   "pi-web": "agegr/pi-web",
 };

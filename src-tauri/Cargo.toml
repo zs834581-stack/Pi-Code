@@ -1,7 +1,7 @@
 [package]
 name = "pi-agent-desktop"
 version = "0.8.8"
-description = "Desktop shell for Pi Agent"
+description = "Desktop shell for Pi Code"
 authors = ["pi-agent-desktop contributors"]
 license = "MIT"
 edition = "2021"

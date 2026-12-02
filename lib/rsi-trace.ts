@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { evaluateCheck } from "./pi-rsi/improve/checks.ts";
 import type { EvalTask, Judge, ReplayOutcome } from "./pi-rsi/improve/types.ts";
-import { artifactHash, readProvenance, recordProvenance, type Provenance } from "./rsi-eval-provenance.ts";
+import { artifactHash, isWildcardRegex, readProvenance, recordProvenance, type Provenance } from "./rsi-eval-provenance.ts";
 
 /**
  * Trajectory grading: judge what the agent *did*, not what it wrote.
@@ -332,9 +332,10 @@ async function repairTraceProvenance(dir: string, text: string, plan: TracePlan)
 /**
  * Grade one run.
  *
- * `traceSupported` is the runner's capability, not the task's: the CLI runner
- * reports stdout only, so a trace case must fail closed there instead of
- * silently accepting the wildcard placeholder.
+ * A trace case is decided by its rule, never by the wildcard check that exists
+ * only so the loader accepts it. That makes the verdict depend on the rule
+ * store, so a missing rule must fail closed rather than fall through to a check
+ * that passes any answer.
  */
 export async function evaluateWithTrace(
 	task: EvalTask,
@@ -343,7 +344,16 @@ export async function evaluateWithTrace(
 	rules: ReadonlyMap<string, TraceRule>,
 ): Promise<{ pass: boolean; reason: string; judgeError?: boolean }> {
 	const rule = rules.get(task.id);
-	if (rule === undefined) return evaluateCheck(task, outcome, judge);
+	if (rule === undefined) {
+		// Second line of defence. The rule store can be lost or truncated
+		// independently of the eval set (the cases live in `evals/`, the rules in
+		// `contracts/`), and a wildcard then falls through to `evaluateCheck`,
+		// which passes unconditionally. A case that cannot fail must not pass.
+		if (task.check.type === "regex" && isWildcardRegex(task.check.pattern)) {
+			return { pass: false, reason: "trace case has no rule and only a wildcard check" };
+		}
+		return evaluateCheck(task, outcome, judge);
+	}
 	const trajectory = outcome.trace;
 	if (trajectory === undefined) {
 		return { pass: false, reason: "trajectory not captured by this runner" };

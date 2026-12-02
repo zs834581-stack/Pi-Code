@@ -1015,9 +1015,9 @@ fn report_startup_failure(app: &AppHandle, error: &str) {
     let handle = app.clone();
     app.dialog()
         .message(format!(
-            "Pi Agent could not start its background service.\n\n{error}\n\nOpening the app again retries."
+            "Pi Code could not start its background service.\n\n{error}\n\nOpening the app again retries."
         ))
-        .title("Pi Agent")
+        .title("Pi Code")
         .kind(MessageDialogKind::Error)
         .show(move |_| handle.exit(1));
 }

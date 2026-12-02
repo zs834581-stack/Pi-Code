@@ -426,6 +426,41 @@ export function checkIsSpecific(check: EvalTask["check"]): boolean {
 	return false;
 }
 
+/**
+ * Does this check pass for any answer at all?
+ *
+ * Different question from `checkIsSpecific`, and a much lower bar: `contains:
+ * ["PASS"]` is short but perfectly decidable — it fails whenever the agent does
+ * not produce PASS. What cannot be decided is a wildcard regex (the trace
+ * placeholder), an `assert` with no conditions and no exit code, or a
+ * `reference` with an empty answer. Those are inert: every arm passes them, so
+ * they can never win, and they must not be planned into a scored slot ahead of
+ * a case that can move.
+ */
+export function checkCannotFail(check: EvalTask["check"]): boolean {
+	if (check.type === "regex") return isWildcardRegex(check.pattern);
+	if (check.type === "assert") {
+		if (check.exitCode !== undefined) return false;
+		const entries = [...(check.contains ?? []), ...(check.notContains ?? [])]
+			.map((entry) => entry.trim())
+			.filter((entry) => entry.length > 0);
+		return entries.length === 0;
+	}
+	if (check.type === "reference") return check.answer.trim().length === 0;
+	return false;
+}
+
+/** A regex that matches any string. The trace placeholder is one of these. */
+export function isWildcardRegex(pattern: string): boolean {
+	const compact = pattern.replace(/\s+/g, "");
+	return compact === "[\\s\\S]*"
+		|| compact === "[\\s\\S]+"
+		|| compact === ".*"
+		|| compact === "(?s).*"
+		|| compact === "(.|\n)*"
+		|| compact === "[^]*";
+}
+
 export interface ExperienceClaim {
 	taskId: string;
 	experienceId: string;

@@ -9,7 +9,8 @@
  *   - 子 Agent 会话里的 assistant / 工具 / 命令 → 该成员本人
  */
 
-import { buildSessionContext, getSessionEntries } from "./session-reader.ts";
+import { statSync } from "node:fs";
+import { buildSessionContext, readSessionTailEntries } from "./session-reader.ts";
 import { listExternalRuns } from "./external-agent-runner.ts";
 import { listSessionsForPolling } from "./session-list-polling.ts";
 import { isGroupRootSession } from "./group-root-meta.ts";
@@ -53,7 +54,8 @@ export interface GroupChatData {
 
 export interface GroupChatDeps {
   listSessions(): Promise<readonly SessionInfo[]>;
-  readEntries(path: string): readonly SessionEntry[];
+  /** 只读尾部窗口；maxBytes 由列表/详情的 tail 大小决定。 */
+  readEntries(path: string, maxBytes?: number): readonly SessionEntry[];
   /** 主会话活动：是否在跑、是否在等用户确认。缺省视为不在跑。 */
   getRootActivity?(rootId: string): { running: boolean; awaiting: boolean };
   /** 由 entries 还原该会话当前分支的消息数组；tail 限制读取条数。 */
@@ -299,11 +301,45 @@ function tailMessages(messages: readonly AgentMessage[], limit: number): readonl
   return messages.length > limit ? messages.slice(messages.length - limit) : messages;
 }
 
+/**
+ * 群聊列表/详情每 3 秒轮询一次；消息只取尾部，整份 JSONL 反序列化没有必要。
+ * 按 size+mtime 缓存窗口内的解析结果，文件被 Agent 写过后自动失效。
+ */
+const GROUP_TAIL_CACHE_LIMIT = 128;
+const groupTailCache = new Map<string, { fingerprint: string; entries: readonly SessionEntry[] }>();
+
+function readGroupEntries(path: string, maxBytes: number): readonly SessionEntry[] {
+  // 列表(preview) 与详情用不同的窗口大小，必须分开缓存。
+  const key = `${path}\u0000${maxBytes}`;
+  let fingerprint = "";
+  try {
+    const stats = statSync(path);
+    fingerprint = `${stats.size}:${stats.mtimeMs}`;
+  } catch {
+    groupTailCache.delete(key);
+    return [];
+  }
+  const cached = groupTailCache.get(key);
+  if (cached?.fingerprint === fingerprint) return cached.entries;
+  try {
+    const entries = readSessionTailEntries(path, maxBytes);
+    groupTailCache.set(key, { fingerprint, entries });
+    if (groupTailCache.size > GROUP_TAIL_CACHE_LIMIT) {
+      const oldest = groupTailCache.keys().next().value;
+      if (oldest !== undefined) groupTailCache.delete(oldest);
+    }
+    return entries;
+  } catch {
+    groupTailCache.delete(key);
+    return [];
+  }
+}
+
 /** 生产依赖：磁盘会话 + 服务端上下文还原。 */
 export function productionGroupChatDeps(): GroupChatDeps {
   return {
     listSessions: () => listSessionsForPolling(),
-    readEntries: (path) => getSessionEntries(path),
+    readEntries: (path, maxBytes) => readGroupEntries(path, maxBytes ?? 2 * 1024 * 1024),
     buildMessages: (entries, sessionId, tail = DEFAULT_TAIL_PER_SESSION) => buildSessionContext(entries as never, undefined, {
       tail,
       wholeTurns: true,
@@ -365,14 +401,16 @@ export async function loadGroupChat(
   const sessionIds = [family.root.id, ...family.subagents
     .filter((sub) => sub.relation?.kind === "subagent")
     .map((sub) => sub.id)];
-  for (const session of [family.root, ...family.subagents]) {
-    const entries = deps.readEntries(session.path);
-    messagesBySession.set(session.id, deps.buildMessages(entries, session.id, limits.tailPerSession));
-  }
-  // 只保留群成员会话的消息，side chat 不进入群聊。
+  // 只保留群成员会话的消息：side chat 从不进入群聊，没必要为它读磁盘。
   const allowed = new Set(sessionIds);
-  for (const id of messagesBySession.keys()) {
-    if (!allowed.has(id)) messagesBySession.delete(id);
+  // 列表预览只要 3 条，详情默认 200 条；尾部窗口跟着 tail 走。
+  const tailBytes = (limits.tailPerSession ?? DEFAULT_TAIL_PER_SESSION) <= 3
+    ? 256 * 1024
+    : 2 * 1024 * 1024;
+  for (const session of [family.root, ...family.subagents]) {
+    if (!allowed.has(session.id)) continue;
+    const entries = deps.readEntries(session.path, tailBytes);
+    messagesBySession.set(session.id, deps.buildMessages(entries, session.id, limits.tailPerSession));
   }
   const externalRuns = deps.listExternalRuns?.(rootId) ?? [];
   return assembleGroupChat(family, messagesBySession, deps, limits, externalRuns);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo } from "react";
+import { useState, useCallback, useRef, useEffect, useLayoutEffect, useMemo, startTransition } from "react";
 import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
@@ -23,11 +23,16 @@ import { LazyTerminalPanel as TerminalPanel, preloadTerminalPanel } from "./Lazy
 // Heavy, rarely-used surfaces are code-split out of the main bundle. The
 // config modals may never be opened at all; FileViewer drags in markdown +
 // syntax highlighting a second time and only matters once a file tab opens.
-const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer), { ssr: false });
-const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => m.FileExplorer), { ssr: false });
-const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => m.TasksView), { ssr: false });
-const AgentConsoleView = dynamic(() => import("./agent-console/AgentConsoleView").then((m) => m.AgentConsoleView), { ssr: false });
-const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView), { ssr: false });
+// 没有 loading 时 dynamic 在 chunk 到达前渲染 null，切菜单会看到整块空白。
+function ViewLoading() {
+  return <div className="view-loading" role="status" aria-busy="true" />;
+}
+
+const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer), { ssr: false, loading: ViewLoading });
+const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => m.FileExplorer), { ssr: false, loading: ViewLoading });
+const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => m.TasksView), { ssr: false, loading: ViewLoading });
+const AgentConsoleView = dynamic(() => import("./agent-console/AgentConsoleView").then((m) => m.AgentConsoleView), { ssr: false, loading: ViewLoading });
+const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView), { ssr: false, loading: ViewLoading });
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
 import { SettingsPanel } from "./SettingsPanel";
 import { keepDocumentTitle } from "@/lib/document-title";
@@ -958,6 +963,8 @@ export function AppShell() {
         if (!response.ok || !data.cwd) {
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
+        // Closure below runs later: keep the narrowed value in a const.
+        const resolvedCwd = data.cwd;
 
         // The sidebar will notify us when it adopts this cwd. Avoid remounting
         // the just-created empty chat during that initial synchronization.
@@ -972,7 +979,7 @@ export function AppShell() {
         }
         setInitialCwdStatus("ready");
         if (!new URLSearchParams(window.location.search).get("cwd")) {
-          router.replace(`?cwd=${encodeURIComponent(data.cwd)}`, { scroll: false });
+          startTransition(() => { router.replace(`?cwd=${encodeURIComponent(resolvedCwd)}`, { scroll: false }); });
         }
       })
       .catch((error: unknown) => {
@@ -1024,7 +1031,7 @@ export function AppShell() {
       // sessions load. That fills the chat but must not switch the visible page.
       if (!pageOpenRef.current) {
         if (new URLSearchParams(window.location.search).get("session") !== s.id) {
-          router.replace(`?session=${encodeURIComponent(s.id)}`, { scroll: false });
+          startTransition(() => { router.replace(`?session=${encodeURIComponent(s.id)}`, { scroll: false }); });
         }
       }
     };
@@ -1129,7 +1136,7 @@ export function AppShell() {
     // direct Scheduled / Artifacts URL. There is no explicit navigation away
     // from that page yet, so retain the URL that made it visible.
     if (!pageOpenRef.current) {
-      router.replace(typeof window !== "undefined" ? window.location.pathname : "/", { scroll: false });
+      startTransition(() => { router.replace(typeof window !== "undefined" ? window.location.pathname : "/", { scroll: false }); });
     }
   }, [activeCwd, activeFileTabId, invalidateWorkspaceRestore, newSessionCwd, router, selectedSession, restoreWorkspaceContext]);
 
@@ -1201,7 +1208,7 @@ export function AppShell() {
     if (isRestore && pageOpenRef.current) {
       // A cold-start restore behind the Scheduled / Artifacts page leaves `?view=` alone.
     } else if (!isRestore || new URLSearchParams(window.location.search).get("session") !== session.id) {
-      router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+      startTransition(() => { router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false }); });
     }
   }, [activeCwd, activeFileTabId, chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionCwd, selectedSession]);
 
@@ -1247,7 +1254,7 @@ export function AppShell() {
       setRightPanelExpanded(false);
     }
     if (isMobile) setSidebarOpen(false);
-    router.replace(`?cwd=${encodeURIComponent(cwd)}`, { scroll: false });
+    startTransition(() => { router.replace(`?cwd=${encodeURIComponent(cwd)}`, { scroll: false }); });
   }, [chatWorkspaceCwd, invalidateWorkspaceRestore, router, isMobile, newSessionWorkspaceKind]);
 
   const handleProjectsChange = useCallback((projectRoots: string[]) => {
@@ -1424,8 +1431,11 @@ export function AppShell() {
     setWorkspaceView(view);
     if (isMobile) setSidebarOpen(false);
     // Skip the replace when the URL already says so (see handleSelectSession).
+    // startTransition keeps the current board rendered while the App Router
+    // processes the query navigation; a plain replace can suspend the whole
+    // page at the root Suspense boundary and flash white.
     if (new URLSearchParams(window.location.search).get("view") !== view) {
-      router.replace(`?view=${view}`, { scroll: false });
+      startTransition(() => { router.replace(`?view=${view}`, { scroll: false }); });
     }
   }, [isMobile, router]);
   const handleOpenTasks = useCallback(() => openWorkspaceView("tasks"), [openWorkspaceView]);
@@ -1458,7 +1468,7 @@ export function AppShell() {
     setNewSessionCwd(null);
     setSelectedSession(session);
     hydrateSelectedSession(session.id);
-    router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false });
+    startTransition(() => { router.replace(`?session=${encodeURIComponent(session.id)}`, { scroll: false }); });
   }, [invalidateWorkspaceRestore, router, hydrateSelectedSession]);
 
   const deliverSessionNotification = useCallback(({
@@ -1637,7 +1647,7 @@ export function AppShell() {
       transient: false,
     }));
     hydrateSelectedSession(newSessionId);
-    router.replace(`?session=${encodeURIComponent(newSessionId)}`, { scroll: false });
+    startTransition(() => { router.replace(`?session=${encodeURIComponent(newSessionId)}`, { scroll: false }); });
   }, [invalidateWorkspaceRestore, router, hydrateSelectedSession]);
 
   // The Artifacts page's "continue in new chat": like the quote flow, a fork at
@@ -1694,7 +1704,7 @@ export function AppShell() {
       setSystemTools(null);
       setSystemInfoLoading(false);
       setActiveTopPanel(null);
-      router.replace(cwd ? `?cwd=${encodeURIComponent(cwd)}` : (typeof window !== "undefined" ? window.location.pathname : "/"), { scroll: false });
+      startTransition(() => { router.replace(cwd ? `?cwd=${encodeURIComponent(cwd)}` : (typeof window !== "undefined" ? window.location.pathname : "/"), { scroll: false }); });
     }
   }, [invalidateWorkspaceRestore, isChatWorkspaceActive, selectedSession, router]);
 
@@ -3084,6 +3094,10 @@ export function AppShell() {
               )}
               <div style={{ maxWidth: 720, fontSize: "var(--fs-caption)" }}>{initialCwdError}</div>
             </div>
+          ) : !initialSessionRestored ? (
+            // ?session= 冷启动恢复期间：还没有 selectedSession，也不能显示空项目欢迎页。
+            // 没有这一支时三个条件都不命中，主区域直接渲染 null（看起来像白屏）。
+            <div className="app-loading" role="status" aria-busy="true" style={{ height: "100%" }} />
           ) : showPlaceholder ? (
             visibleProjectCwd ? (
               <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: "var(--fs-title)" }}>

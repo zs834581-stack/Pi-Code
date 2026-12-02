@@ -25,6 +25,35 @@ function quotedFragments(text: string, minLen: number): string[] {
 	return found.map((raw) => raw.slice(1, -1).trim()).filter((value) => value.length >= minLen);
 }
 
+/**
+ * Literal text carried by a regex pattern.
+ *
+ * A pattern is a matcher, not a string. Adding it whole to the sensitive list
+ * made the matcher itself "benchmark content": a plain-literal pattern like
+ * `rsi_recall` then flagged a candidate for using the very word the case is
+ * *about* — which is what a good candidate does — and the round was rejected
+ * before a single replay ran.
+ *
+ * Only the literal runs survive, and they come out as single tokens: regex
+ * syntax and token separators both break them, so ordinary vocabulary can no
+ * longer become a sensitive string. Phrases stay covered where they are written
+ * out in full — the case prompt and `reference` answers.
+ */
+function regexLiterals(pattern: string): string[] {
+	const plain = pattern
+		// Character classes and inline-flag groups are structure, never content.
+		.replace(/\[[^\]]*\]/g, " ")
+		.replace(/\(\?[a-zA-Z:]*\)?/g, " ")
+		// Class escapes (`\s`, `\b`, `\d`, backreferences) are not text.
+		.replace(/\\[sSdDwWbBnrtfv0-9]/g, " ")
+		// Whatever metacharacters remain separate one literal run from the next.
+		.replace(/[.*+?^${}()|$]/g, " ");
+	return plain
+		.split(/\s+/)
+		.filter((token) => token.length > 0)
+		.map((token) => token.replace(/\\(.)/g, "$1"));
+}
+
 /** High-signal strings that must never be copied into a candidate. */
 export function sensitiveFragments(tasks: readonly EvalTask[], minLen: number): string[] {
 	const out: string[] = [];
@@ -39,8 +68,9 @@ export function sensitiveFragments(tasks: readonly EvalTask[], minLen: number): 
 		else if (check.type === "assert") {
 			for (const value of check.contains ?? []) add(value);
 			for (const value of check.notContains ?? []) add(value);
-		} else if (check.type === "regex") add(check.pattern);
-		else if (check.type === "model_rubric") {
+		} else if (check.type === "regex") {
+			for (const value of regexLiterals(check.pattern)) add(value);
+		} else if (check.type === "model_rubric") {
 			for (const value of quotedFragments(check.rubric, minLen)) add(value);
 		}
 		for (const value of quotedFragments(task.prompt, minLen)) add(value);

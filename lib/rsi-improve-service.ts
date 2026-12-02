@@ -9,6 +9,7 @@ import { ensureProbeEvals } from "./rsi-eval-probes.ts";
 import { deriveExperienceCases } from "./rsi-experience-case.ts";
 import { experienceFilePath, loadExperiences } from "./pi-rsi/store.ts";
 import { contractEpoch, discoverContract, ensureContractEvals, MAX_EPOCH, setContractEpoch } from "./rsi-eval-contract.ts";
+import { checkCannotFail } from "./rsi-eval-provenance.ts";
 import { admitPropositions, propositionsFromItems } from "./rsi-adversarial.ts";
 import { createCompletionRefuter } from "./rsi-refuter.ts";
 import { readParentBaseline, recordLineage } from "./rsi-genealogy";
@@ -402,10 +403,21 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	// replay-consistency assertions no skill edit can move. Apply the same intent
 	// to the addressable set, or the required win count is unreachable by
 	// construction (40 replay cases * 30% = 12 wins, 6 probes to win).
+	//
+	// "Addressable" is counted from the eval store, not from the workspace
+	// contract: the contract counts discovered items (the probes the workspace
+	// offers) while `gateTasks` counts cases this round can score. Mixing the two
+	// denominators made the rebase fire on unrelated numbers — a probe-heavy
+	// workspace lowered the bar for a store of replay cases, and a probe-poor one
+	// left it unreachable. The proxy for "a skill edit can move this" is whether
+	// the check can fail at all and moves with the answer instead of with the
+	// judge: an inert or rubric case is not part of the win denominator.
 	let addressable = 0;
 	try {
-		const epoch = await contractEpoch(options.dir);
-		addressable = (await discoverContract({ cwd: options.cwd, epoch })).filter((item) => item.tier !== "fact").length;
+		const tasks = dedupeEvalTasks(await listEvalTasksSafe(options.dir));
+		addressable = tasks.filter(
+			(task) => task.split !== "sealed" && task.check.type !== "model_rubric" && !checkCannotFail(task.check),
+		).length;
 	} catch {
 		addressable = 0;
 	}

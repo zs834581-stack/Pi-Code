@@ -154,7 +154,10 @@ export function rebaseWinFraction(input: {
 }): { policy: ImproveGatePolicy; adjusted: boolean; required: number; reason?: string } {
 	const { policy, addressable } = input;
 	const gateTasks = Math.max(1, Math.floor(input.gateTasks));
-	const pool = Math.max(0, Math.floor(addressable));
+	// The addressable set is drawn from the same store as the scored set, so it
+	// cannot be larger than it. Without the cap a stale or over-counted pool
+	// produced a requirement above the number of cases that could ever win.
+	const pool = Math.min(Math.max(0, Math.floor(addressable)), gateTasks);
 	if (pool === 0) return { policy, adjusted: false, required: 0 };
 	const required = Math.max(1, Math.ceil(policy.minWinFraction * pool));
 	const fraction = Math.min(policy.minWinFraction, required / gateTasks);

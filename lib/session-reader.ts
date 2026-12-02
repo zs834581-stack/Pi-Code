@@ -104,6 +104,14 @@ function parseSessionEntries(lines: readonly string[]): SessionEntry[] {
 }
 
 /**
+ * 只读会话尾部定长窗口：列表预览（最近 3 条）和群聊详情（最近 N 条）都用不到
+ * 整份 JSONL。调用方应按文件大小/修改时间自行缓存结果。
+ */
+export function readSessionTailEntries(filePath: string, maxBytes: number): SessionEntry[] {
+  return parseSessionEntries(readBoundedTailLines(filePath, maxBytes));
+}
+
+/**
  * Entry id carried by one serialized JSONL line, or undefined when the line is
  * the session header, malformed, or a torn trailing write mid-append.
  *
@@ -144,7 +152,11 @@ export function readLatestSessionEntryId(filePath: string | undefined): string |
   return undefined;
 }
 
-function readSessionRelationEntries(filePath: string): SessionEntry[] {
+/**
+ * 只读会话头尾的定长窗口：子 Agent 的元数据写在开头、结果/状态写在结尾，
+ * 看板只需要这两段，不必为了一个状态字段反序列化整个 JSONL。
+ */
+export function readSessionRelationEntries(filePath: string): SessionEntry[] {
   const prefixEntries = parseSessionEntries(
     readBoundedLines(filePath, SESSION_RELATION_MAX_BYTES, SESSION_RELATION_MAX_LINES).slice(1),
   );

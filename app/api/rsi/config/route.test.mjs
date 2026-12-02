@@ -75,9 +75,17 @@ test("PUT persists autoLearn rules that GET then reports", async () => {
   // GET reports the *effective* rule set: presets are product defaults, and the
   // stored rows override only the ids they contain. A preset added in a later
   // version therefore still runs without the user re-saving the panel.
-  assert.equal(body.autoLearn.rules.length, 5);
+  assert.equal(body.autoLearn.rules.length, 7);
   const ids = body.autoLearn.rules.map((r) => r.id);
-  for (const id of ["extract-on-task", "consolidate-on-task", "skill-on-session", "improve-on-session", "solidify-on-session"]) {
+  for (const id of [
+    "extract-on-task",
+    "consolidate-on-task",
+    "skill-on-session",
+    "improve-on-session",
+    "solidify-on-session",
+    "improve-on-task",
+    "solidify-on-task",
+  ]) {
     assert.ok(ids.includes(id), `effective rules include ${id}`);
   }
   const imp = body.autoLearn.rules.find((r) => r.id === "improve-on-session");
@@ -96,7 +104,7 @@ test("PUT persists autoLearn rules that GET then reports", async () => {
   });
 
   const reread = await (await GET()).json();
-  assert.equal(reread.autoLearn.rules.length, 5);
+  assert.equal(reread.autoLearn.rules.length, 7);
   assert.equal(
     reread.autoLearn.rules.find((r) => r.id === "solidify-on-session").enabled,
     false,
