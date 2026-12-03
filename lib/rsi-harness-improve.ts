@@ -379,6 +379,13 @@ export interface ScoringBudgetPlan {
 	budgetLimited: boolean;
 	/** True when even one feedback case cannot fit the wall clock. */
 	infeasible: boolean;
+	/**
+	 * True when the clock affords only one feedback case out of several. A
+	 * single measured case cannot produce a `win` (the gate needs a positive
+	 * gain and the baseline is often already saturated), so spending a whole
+	 * round on it only writes a false "direction falsified" into the ledger.
+	 */
+	tooFewCases: boolean;
 }
 
 /**
@@ -433,6 +440,13 @@ export function planScoringBudget(input: {
 	// guaranteed `total timeout`, which the healed-fault revival then replayed.
 	// Report it as an infeasible configuration instead of a measurable round.
 	const infeasible = affordable < 1 && input.feedback.length > 0;
+	// One case out of several is not a measurement the gate can use: with
+	// runs>=3 a win needs a flip on that single case, and a saturated baseline
+	// can never flip. Running it anyway burns minutes and records a rejection
+	// that teaches the proposer a direction it never really measured. A store
+	// that genuinely contains only one case is still scored — there is nothing
+	// to trim there, so refusing it would be a different (and wrong) decision.
+	const tooFewCases = affordable === 1 && input.feedback.length > 1;
 	const cap = Math.max(0, input.maxCasesCap ?? Number.MAX_SAFE_INTEGER);
 	const maxCases = infeasible ? 0 : Math.min(input.feedback.length, affordable, cap);
 	const budgetLimited = maxCases < input.feedback.length;
@@ -454,6 +468,7 @@ export function planScoringBudget(input: {
 		perCallMs,
 		budgetLimited,
 		infeasible,
+		tooFewCases,
 	};
 }
 
@@ -982,6 +997,11 @@ export async function runHarnessImprovement(
 	if (scoringPlan.infeasible) {
 		return earlyFailure(
 			`scoring budget infeasible: one case alone needs ${scoringPlan.estimatedCalls} replay calls (~${scoringPlan.estimatedCalls * scoringPlan.perCallMs}ms) but the round has ${options.config.totalTimeoutMs}ms; raise improve.totalTimeoutMs or lower improve.timeoutMs / controlRuns / sealed cases`,
+		);
+	}
+	if (scoringPlan.tooFewCases) {
+		return earlyFailure(
+			`scoring budget affords only one case out of ${deduped.filter((task) => task.split !== "sealed").length}: a single case cannot yield the win the gate requires; raise improve.totalTimeoutMs or lower improve.timeoutMs / controlRuns`,
 		);
 	}
 	const feedback = scoringPlan.feedback;

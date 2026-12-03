@@ -260,6 +260,12 @@ export function isAutoLearnFailure(detail: unknown): boolean {
 	if (!isRecord(detail)) return false;
 	if (typeof detail.error === "string") return true;
 	if (detail.status === "error") return true;
+	// A skip is not a failed round. `runImproveForProject` returns `ok:false,
+	// status:"skipped"` when another round already holds the per-project claim;
+	// queueing that as a failure spent five attempts discovering that a healthy
+	// concurrent round had already done the work. An empty experience store uses
+	// the same status for "nothing to distil yet" and is equally not a fault.
+	if (detail.status === "skipped") return false;
 	if (isRecord(detail.harnessReport) && typeof detail.harnessReport.evalLoadError === "string") return true;
 	if (detail.ok === false && detail.status !== "rejected" && detail.status !== "denied") return true;
 	return false;
@@ -273,7 +279,7 @@ export function isAutoLearnFailure(detail: unknown): boolean {
  * deliberately NOT listed: that directory can come back, so it stays retryable.
  */
 const PERMANENT_AUTOLEARN_FAILURE =
-	/eval task count exceeds maximum|duplicate eval id|eval id already exists|sealed eval integrity|no writable harness components|invalid JSON|session not found|session outcome is|scoring budget infeasible/i;
+	/eval task count exceeds maximum|duplicate eval id|eval id already exists|invalid id|sealed eval integrity|no writable harness components|invalid JSON|session not found|session outcome is|scoring budget infeasible|scoring budget affords only one case/i;
 
 /** Exported so the retry drain classifies a thrown replay error the same way. */
 export function isPermanentAutoLearnMessage(message: string): boolean {

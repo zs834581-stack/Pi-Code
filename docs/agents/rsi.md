@@ -230,7 +230,10 @@ layer; none of them touches the vendored tree.
   before `train`. The old order ranked `gate` first, which put the wildcard trace cases at the very
   front of a budget-limited queue. A trace case whose rule exists is passed in as `traced` and
   ranks with the deterministic cases — its wildcard is a loader requirement, the rule is the
-  decision — so a tight budget drops judged and inert cases before it.
+  decision — so a tight budget drops judged and inert cases before it. `planScoringBudget` also
+  refuses a round whose clock affords only one case out of many: that round could never produce a
+  gate `win` on a saturated baseline, and used to write a false "direction falsified" into the
+  ledger after burning the whole budget. A store that genuinely holds one case is still scored.
 - **Leakage screens content, not matchers.** `sensitiveFragments` used to add `check.pattern` whole,
   so a plain-literal probe pattern made ordinary vocabulary "benchmark content" and the round was
   rejected before a single replay. Patterns now contribute only their literal tokens; phrases stay
@@ -297,7 +300,10 @@ layer; none of them touches the vendored tree.
   instead of being lost or double-run. The queue is drained at session start and on auto-learn events,
   and it replays through the same `executeAutoLearnAction` the original rule used — no second
   pipeline. Retries deliberately skip cooldown / max-per-day: those bound *new* rounds, and applying
-  them to a recovery would postpone it forever.
+  them to a recovery would postpone it forever. A `skipped` improve result (another round already
+  holds the project claim) is not a failure and must not create a retry entry; deterministic data or
+  budget refusals — malformed eval ids, sealed integrity failures, `scoring budget infeasible` and
+  `scoring budget affords only one case` — are exhausted immediately because replay cannot fix them.
 - `lib/rsi-telemetry-backfill.ts` + `npm run rsi:backfill` — one-time bridge for sessions that
   predate the recall writer. The vendored extension has always logged each injection as a
   `rsi-usage` session entry, but the live hook only walks the *current* branch, so a store upgraded
