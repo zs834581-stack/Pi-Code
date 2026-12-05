@@ -749,7 +749,7 @@ async function proposeBodies(options: {
 						? []
 						: [
 								"",
-								`Your previous draft was advisory: missing ${rewrite.missing}. Rewrite the SAME change as an executable prerequisite, keep it short, and change nothing else.`,
+								`Your previous draft is not executable yet: missing ${rewrite.missing}. Rewrite the SAME change as an executable prerequisite, keep it short, and change nothing else.`,
 								"Previous draft:",
 								rewrite.draft.slice(0, 4000),
 							]),
@@ -777,11 +777,19 @@ async function proposeBodies(options: {
 		// so their rounds stay deterministic.
 		let rewritten = false;
 		let grade = assessRuleStrength(addedLines(input.current, next).join("\n"));
-		if (grade.level === "advisory" && options.deps.propose === undefined && completion !== undefined) {
+		// "mixed" is not a pass. Round 13 shipped a rule carrying an obligation but
+		// no anchor, no named wrong example and no conflict resolution — graded
+		// 1/4, measured +0.0% — and nothing asked for the missing half, because only
+		// `advisory` (no obligation at all) triggered the rewrite. A rule that says
+		// 必须 without saying *what to run first* is advisory in effect, so the one
+		// bounded rewrite now fires on anything below `operational`.
+		if (grade.level !== "operational" && options.deps.propose === undefined && completion !== undefined) {
 			try {
 				const second = await ask({ draft: next, missing: grade.missing.join("、") });
 				const regraded = assessRuleStrength(addedLines(input.current, second).join("\n"));
-				if (regraded.level !== "advisory") {
+				// Accept only a strict improvement: a rewrite that drops a signal it
+				// had already earned is not worth the extra call.
+				if (regraded.score > grade.score) {
 					next = second;
 					grade = regraded;
 					rewritten = true;
