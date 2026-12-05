@@ -32,6 +32,15 @@ export interface LedgerEntry {
 	deltaC: number;
 	accepted: boolean;
 	reason: string;
+	/**
+	 * Model that executed the round, as configured (`provider/id`).
+	 *
+	 * Without this the ledger cannot tell two rounds apart when the model was
+	 * swapped: baseline scores are model-specific, so `0.733` and `0.433` read
+	 * like a regression when they are two different brains. Absent on entries
+	 * written before the field existed and on rounds with no model at all.
+	 */
+	model?: string;
 	/** ② optional task-free behavioral contrast from a measured round. */
 	contrast?: string;
 	/**

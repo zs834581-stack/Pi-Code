@@ -311,7 +311,15 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		// daemon counts the round but the UI reports "never ran".
 		let improvementId: string | undefined;
 		try {
-			improvementId = await recordHarnessPreflightFailure(options.dir, message);
+			// Failure path only: read the configured model so the refusal is still
+			// attributable to the model that was about to run.
+			const spec = effectiveRsiSettings(options.dir);
+			improvementId = await recordHarnessPreflightFailure(
+				options.dir,
+				message,
+				undefined,
+				spec.improve.model ?? spec.config.model,
+			);
 		} catch {
 			// Bookkeeping must not mask the real refusal.
 		}

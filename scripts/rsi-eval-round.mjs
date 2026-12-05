@@ -130,6 +130,7 @@ const learned = await settleFeedback(rsiDir).catch(() => ({ applied: [], skipped
 const after = summarizeProvenance(unique, await readProvenance(rsiDir));
 const report = result.report;
 console.log(`\nstatus: ${result.status} — ${result.message}`);
+if (report?.model !== undefined) console.log(`model: ${report.model}${model === undefined ? " (from settings)" : " (--model)"}`);
 console.log(`elapsed: ${Math.round((Date.now() - started) / 1000)}s; calls: ${report?.calls ?? 0}`);
 if (report !== undefined) {
 	console.log(`score: ${(report.baselineScore * 100).toFixed(1)}% → ${(report.score * 100).toFixed(1)}%`);

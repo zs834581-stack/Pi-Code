@@ -142,6 +142,15 @@ export interface HarnessImproveDeps {
 	 * allowed to credit it with having done it.
 	 */
 	trace?: boolean;
+	/**
+	 * `provider/id` the deps actually resolved, when they know it.
+	 *
+	 * `model` in the options is a wish (`澜砥/澜砥 N2.6`); when the spec does not
+	 * match anything installed, `openRsiCompletion` silently falls back to the
+	 * first available model. Recording the resolved id keeps a round attributable
+	 * to the brain that really ran it, which a baseline score depends on.
+	 */
+	resolvedModel?: string;
 }
 
 export interface ProposeInput {
@@ -209,6 +218,8 @@ export interface HarnessImproveReport {
 		totalTimeoutMs: number;
 	};
 	promote: boolean;
+	/** Model this round ran on (`provider/id`); baselines are model-specific. */
+	model?: string;
 	evidence?: EvidenceVerdict;
 	authority?: AuthorityDecision;
 	calls: number;
@@ -586,6 +597,7 @@ export async function createDefaultHarnessDeps(options: {
 	const completion = options.noModel === true
 		? undefined
 		: await openRsiCompletion(options.model ?? options.config.model);
+	const resolvedModel = completion === undefined ? undefined : `${completion.model.provider}/${completion.model.id}`;
 	const replay = chooseReplayStrategy({
 		env: process.env,
 		dataDir: options.rsiDir,
@@ -624,6 +636,7 @@ export async function createDefaultHarnessDeps(options: {
 		runner: createReplayRunnerFor(replay),
 		judge,
 		...(completion === undefined ? {} : { completion }),
+		...(resolvedModel === undefined ? {} : { resolvedModel }),
 		trace: replay.kind === "in-process",
 	};
 }
@@ -812,6 +825,10 @@ export async function runHarnessImprovement(
 		};
 	}
 	const round = nextRound(ledger);
+	// Which model this round is attributable to. Seeded from config so even an
+	// early failure is attributable, then tightened to the *resolved* id once the
+	// deps exist (an unresolvable spec silently falls back to available[0]).
+	let modelId: string | undefined = options.deps?.resolvedModel ?? options.model ?? options.config.model;
 	const finish = async (result: Omit<HarnessImproveResult, "improvementId">, entry: Omit<LedgerEntry, "id" | "createdAt" | "round">): Promise<HarnessImproveResult> => {
 		// Persist the same report shape the legacy pipeline writes, so the
 		// improvements list/detail can show harness rounds instead of "never ran".
@@ -830,6 +847,7 @@ export async function runHarnessImprovement(
 						...report,
 						status,
 						createdAt: now().toISOString(),
+						...(modelId === undefined ? {} : { model: modelId }),
 						skill: options.envSkill ?? "harness",
 						skillPath: "",
 						runs: options.config.runs,
@@ -869,6 +887,7 @@ export async function runHarnessImprovement(
 				createdAt: now().toISOString(),
 				round,
 				...entry,
+				...(modelId === undefined ? {} : { model: modelId }),
 				...(measured && contrast !== undefined ? { contrast: contrast.note } : {}),
 				...(measured && entry.accepted ? { adoption: adoptionTag() } : {}),
 			});
@@ -910,6 +929,10 @@ export async function runHarnessImprovement(
 		piBin: options.piBin,
 		noModel: options.proposalOnly === true,
 	});
+	// Prefer what the runtime really resolved over what was asked for: a spec that
+	// matches nothing installed falls back to available[0], and the ledger must
+	// record the brain that produced the score.
+	modelId = deps.resolvedModel ?? modelId;
 	// The vendored single-skill pipeline bounds a run by totalTimeoutMs; this
 	// path did not, so a slow judge could keep maxCalls * timeoutMs (hours) alive
 	// and leave the job registry with a permanently running entry.
@@ -1772,6 +1795,7 @@ export async function recordHarnessPreflightFailure(
 	rsiDir: string,
 	reason: string,
 	now: () => Date = () => new Date(),
+	model?: string,
 ): Promise<string> {
 	const at = now();
 	const ledger = await readLedger(rsiDir);
@@ -1786,6 +1810,7 @@ export async function recordHarnessPreflightFailure(
 		deltaS: 0,
 		deltaC: 0,
 		accepted: false,
+		...(model === undefined ? {} : { model }),
 		reason: `preflight: ${reason}`.slice(0, 500),
 	});
 	return id;
