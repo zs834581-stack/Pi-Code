@@ -35,6 +35,18 @@ export function scopedProposalInstruction(): string {
 		"- invariant lens: a cross-domain deficiency that recurs regardless of subject (planning, tool use, context management, delegation, verification).",
 		"- domain lens: knowledge, procedure or constraint specific to the component's subject matter.",
 		"Weigh both, but write down only the single change with the clearest attributable evidence. Do not include benchmark task wording or answers.",
+		// ③ — how hard the change must be. Advisory wording ("建议/尽量") is the
+		// cheapest thing a proposer can emit and the least measurable: it costs a
+		// full replay budget and leaves the behaviour where it was (the skill-first
+		// probes sat at ~55% compliance against exactly that style). Ask for a
+		// prerequisite a run can be checked against instead of a preference.
+		"When the change is a rule the agent must follow, write an executable prerequisite, not advice:",
+		"- state the obligation with 必须/禁止/不得; never 建议/尽量/可以考虑/视情况/如果需要;",
+		"- name the exact first action — tool name and file path — and forbid every command or edit before it;",
+		"- resolve the obvious conflict in the same paragraph: when the user says 直接开始/不要先问, the first read still happens first;",
+		"- name the wrong behaviour once (e.g. 先 `ls` 再读技能), so the rule can be checked against a run;",
+		"- give every condition its trigger; \"in some cases\" is not a rule.",
+		"Prefer a short numbered list over prose, and leave untouched paragraphs as they are.",
 	].join("\n");
 }
 

@@ -121,6 +121,13 @@ import {
 	scopedProposalInstruction,
 	type BehavioralContrast,
 } from "./rsi-recursion.ts";
+import {
+	addedLines,
+	assessRuleStrength,
+	ruleStrengthNote,
+	type RuleStrength,
+	type RuleStrengthLevel,
+} from "./rsi-rule-strength.ts";
 
 export interface HarnessImproveDeps {
 	runner: ReplayRunner;
@@ -208,6 +215,20 @@ export interface HarnessImproveReport {
 	sealedScore?: number;
 	/** ② task-free per-case behavior contrast from this round. */
 	contrast?: BehavioralContrast;
+	/**
+	 * ③ how hard the rule text this round proposed actually is. Advisory text is
+	 * graded, not blocked: the gate still decides on behaviour, while the report
+	 * says whether the proposal was ever able to change it.
+	 */
+	strength?: Array<{
+		id: string;
+		level: RuleStrengthLevel;
+		score: number;
+		missing: string[];
+		softeners: string[];
+		rewritten: boolean;
+		note: string;
+	}>;
 	/** ⑤ adoption semantics: a promoted harness is selected, not proven optimal. */
 	adoption?: string;
 	/** Which gate claims survived provenance admission, and what changed. */
@@ -246,6 +267,19 @@ function holdoutNote(holdout: HoldoutResult | undefined, floor: number | undefin
 	const target = floor ?? SEALED_FLOOR;
 	if (holdout.shortfall === undefined && holdout.sealed >= target) return "";
 	return `; holdout ${holdout.sealed}/${target} (${holdout.shortfall ?? "below floor"})`;
+}
+
+/**
+ * Route ③ rides on the same one-line note. An advisory proposal is not rejected
+ * — behaviour still decides — but the panel has to say that this round never
+ * had text able to move it, or a 55% compliance rate reads like a model fault.
+ */
+function strengthNote(strength: readonly (RuleStrength & { id: string })[]): string {
+	const advisory = strength.filter((entry) => entry.level === "advisory");
+	if (advisory.length === 0) return "";
+	const where = advisory.map((entry) => entry.id).join("+");
+	const missing = advisory[0].missing[0] ?? "no operational anchor";
+	return `; proposal advisory (${where}): ${missing}`;
 }
 
 export interface HarnessImproveResult {
@@ -614,8 +648,13 @@ async function proposeBodies(options: {
 	experience?: Readonly<Record<string, string>>;
 	pruned: readonly string[];
 	deps: HarnessImproveDeps;
-}): Promise<{ bodies: Record<string, string>; hypothesis: string }> {
+}): Promise<{
+	bodies: Record<string, string>;
+	hypothesis: string;
+	strength: Array<RuleStrength & { id: string; rewritten: boolean }>;
+}> {
 	const bodies: Record<string, string> = { ...options.baseline };
+	const strength: Array<RuleStrength & { id: string; rewritten: boolean }> = [];
 	for (const spec of options.specs) {
 		if (!options.targets.includes(spec.id)) continue;
 		const input: ProposeInput = {
@@ -627,13 +666,14 @@ async function proposeBodies(options: {
 			positiveEvidence: options.positive,
 			...(options.experience?.[spec.id] === undefined ? {} : { experience: options.experience[spec.id] }),
 		};
-		let next: string;
-		if (options.deps.propose !== undefined) {
-			next = await options.deps.propose(input);
-		} else if (options.deps.completion !== undefined) {
-			// Deliberately no eval task text here: the proposer must not see the
-			// benchmark it will be scored against (regularizer 1 input isolation).
-			next = await completeRsiText(options.deps.completion.runtime, options.deps.completion.model, {
+		// Deliberately no eval task text in this prompt: the proposer must not see
+		// the benchmark it will be scored against (regularizer 1 input isolation).
+		// Kept in one closure so the rewrite below asks the same question again
+		// instead of drifting into a different task.
+		const completion = options.deps.completion;
+		const ask = async (rewrite?: { draft: string; missing: string }): Promise<string> => {
+			if (completion === undefined) throw new Error("no completion configured");
+			return completeRsiText(completion.runtime, completion.model, {
 				systemPrompt:
 					"You improve one component of an agent harness. Output only the new component text, no markdown fences, no explanation.",
 				prompt: [
@@ -647,25 +687,63 @@ async function proposeBodies(options: {
 					// ① scoping: ask for two complementary lenses but commit one
 					// attributable edit. Prompt-only; the gate is untouched.
 					`\n${scopedProposalInstruction()}`,
+					...(rewrite === undefined
+						? []
+						: [
+								"",
+								`Your previous draft was advisory: missing ${rewrite.missing}. Rewrite the SAME change as an executable prerequisite, keep it short, and change nothing else.`,
+								"Previous draft:",
+								rewrite.draft.slice(0, 4000),
+							]),
 				].join("\n"),
 				maxTokens: 2000,
 				temperature: 0.2,
 			});
+		};
+
+		let next: string;
+		if (options.deps.propose !== undefined) {
+			next = await options.deps.propose(input);
+		} else if (completion !== undefined) {
+			next = await ask();
 		} else {
 			const hint = input.negativeEvidence.length > 0
 				? "- Avoid repeating previously falsified directions."
 				: "- Prefer one small, attributable change.";
 			next = `${input.current.replace(/\n+$/, "")}\n${hint}\n- (rsi round) Review the harness component for a single focused improvement.\n`;
 		}
+		// 规范更硬: grade the lines this proposal *adds*. An advisory draft costs the
+		// same 40-minute replay as a hard one and leaves the behaviour where it
+		// was, so it gets exactly one bounded rewrite — never a negotiation loop,
+		// and never a silent pass. Injected proposers (tests) are left untouched
+		// so their rounds stay deterministic.
+		let rewritten = false;
+		let grade = assessRuleStrength(addedLines(input.current, next).join("\n"));
+		if (grade.level === "advisory" && options.deps.propose === undefined && completion !== undefined) {
+			try {
+				const second = await ask({ draft: next, missing: grade.missing.join("、") });
+				const regraded = assessRuleStrength(addedLines(input.current, second).join("\n"));
+				if (regraded.level !== "advisory") {
+					next = second;
+					grade = regraded;
+					rewritten = true;
+				}
+			} catch {
+				// A failed rewrite keeps the first draft: the round is still worth
+				// measuring, and the report says the text stayed advisory.
+			}
+		}
 		// The bundle format owns its markers. A proposed body that echoes one
 		// (a model copying the file it was shown, an old draft, a pasted report)
 		// used to abort the whole round inside `encodeHarnessBundle`. Markers are
 		// not content, so drop those lines and keep the edit.
 		bodies[spec.id] = sanitizeBody(next);
+		strength.push({ id: spec.id, ...grade, rewritten });
 	}
 	return {
 		bodies,
 		hypothesis: `focused change on ${options.targets.join("+") || "bundle"}`,
+		strength,
 	};
 }
 
@@ -1436,7 +1514,7 @@ export async function runHarnessImprovement(
 			? `eval set load failed: ${evalLoadError}`
 			: timedOut
 				? `total timeout after ${options.config.totalTimeoutMs}ms`
-				: `${gate.reason}${admissionNote(admission)}${holdoutNote(holdout, options.sealedFloor)}`,
+				: `${gate.reason}${admissionNote(admission)}${holdoutNote(holdout, options.sealedFloor)}${strengthNote(proposal.strength)}`,
 		...(holdout === undefined ? {} : {
 			holdout: {
 				sealed: holdout.sealed,
@@ -1460,6 +1538,17 @@ export async function runHarnessImprovement(
 		calls,
 		...(sealedScore === undefined ? {} : { sealedScore }),
 		contrast,
+		...(proposal.strength.length === 0 ? {} : {
+			strength: proposal.strength.map((entry) => ({
+				id: entry.id,
+				level: entry.level,
+				score: entry.score,
+				missing: entry.missing,
+				softeners: entry.signals.softeners,
+				rewritten: entry.rewritten,
+				note: ruleStrengthNote(entry),
+			})),
+		}),
 		...(gate.promote ? { adoption: adoptionTag() } : {}),
 		...(admission.admitted.length + admission.demoted.length + admission.promoted.length === 0
 			? {}

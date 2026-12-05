@@ -169,6 +169,18 @@ unaffected — all of it is fork glue.
   runner loads context files (`noContextFiles: false`). A block left by an earlier round is removed
   first so rules cannot accumulate round over round. The skill file is still passed to the runner,
   so an agent that does read it sees the same text.
+- **Rule strength** (`lib/rsi-rule-strength.ts`). The surface decides *where* a proposal is
+  written; strength decides whether it can move anything. A round costs the whole replay budget,
+  so an advisory edit ("建议先读技能", "尽量确认") is the expensive failure: ~55% compliance on the
+  skill-first probes came from text that read like documentation — descriptive scope, no exact
+  first action, no named wrong behaviour, and "直接开始/不要先问" left open as an escape hatch.
+  Every proposal is graded on the lines it *adds*: obligation (必须/禁止), a checkable anchor (first
+  tool call or an exact `SKILL.md` path), a named wrong example, and conflict resolution — four
+  points. No obligation at all is `advisory`; otherwise `mixed` or `operational`. An advisory draft
+  gets exactly one bounded rewrite prompt (never a loop, never a rejection); the grade rides on
+  `gateReason` and `report.strength`, and the proposer instruction now asks for an executable
+  prerequisite rather than a preference. Grading is signal only — thresholds, scores and the gate
+  are untouched, and an injected proposer keeps its round deterministic.
 - **Selector-side evidence** (`lib/rsi-evidence.ts`), all before replay budget is spent:
   *1 leakage* — `sensitiveFragments` collects case ids, reference answers, `contains`/
   `notContains` values, regex patterns, quoted rubric lines and long tokens (≥`minMatchChars`, default
