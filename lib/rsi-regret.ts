@@ -15,20 +15,37 @@
  * already does.
  */
 
+import { caseVerdict, type CaseDetail } from "./rsi-eval-partial.ts";
+
 export interface CaseOutcome {
 	id: string;
-	/** Baseline passes for this case, 0..runs. */
+	/** Baseline full-pass runs for this case, 0..runs. */
 	base: number;
-	/** Candidate passes for this case, 0..runs. */
+	/** Candidate full-pass runs for this case, 0..runs. */
 	cand: number;
+	/**
+	 * Summed per-run score for a partial case. Absent for binary cases, where
+	 * `base`/`cand` already are the score. Kept optional so old ledger lines and
+	 * old readers keep their exact meaning.
+	 */
+	baseScore?: number;
+	candScore?: number;
 }
 
 /** Compact per-case outcome, safe to persist in the ledger (ids and counts only). */
-export function caseOutcomes(
-	details: Readonly<Record<string, { baseline: number; candidate: number }>>,
-): CaseOutcome[] {
+export function caseOutcomes(details: Readonly<Record<string, CaseDetail>>): CaseOutcome[] {
 	return Object.entries(details)
-		.map(([id, detail]) => ({ id, base: detail.baseline, cand: detail.candidate }))
+		.map(([id, detail]) => (
+			detail.partial === true
+				? {
+						id,
+						base: detail.baseline,
+						cand: detail.candidate,
+						baseScore: detail.baseScore ?? 0,
+						candScore: detail.candScore ?? 0,
+					}
+				: { id, base: detail.baseline, cand: detail.candidate }
+		))
 		.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
@@ -49,23 +66,45 @@ export interface RegretSplit {
 }
 
 /**
- * Split one round's outcomes into the paper's two lists. The majority rule
- * matches `summarize()`, so a 1-of-3 dip is neither a win nor a regression.
+ * Split one round's outcomes into the paper's two lists. Binary cases use the
+ * same majority rule as `summarize()`; partial cases use the score rule from
+ * `caseVerdict()`, so the ledger never calls a half-fixed case "unsolved".
  */
 export function partitionRegret(cases: readonly CaseOutcome[], runs: number, limit = 6): RegretSplit {
-	const threshold = Math.max(1, Math.ceil(runs / 2));
 	const regressed: CaseOutcome[] = [];
 	const unsolved: CaseOutcome[] = [];
+	const threshold = Math.max(1, Math.ceil(runs / 2));
 	for (const item of cases) {
-		const basePasses = item.base >= threshold;
-		const candPasses = item.cand >= threshold;
-		if (basePasses && !candPasses) regressed.push(item);
-		else if (!basePasses && !candPasses) unsolved.push(item);
+		const partial = item.baseScore !== undefined && item.candScore !== undefined;
+		const detail: CaseDetail = partial
+			? {
+					baseline: item.base,
+					candidate: item.cand,
+					baseScore: item.baseScore,
+					candScore: item.candScore,
+					partial: true,
+				}
+			: { baseline: item.base, candidate: item.cand };
+		const verdict = caseVerdict(detail, runs);
+		if (verdict === "regression") {
+			regressed.push(item);
+			continue;
+		}
+		// "Unsolved" keeps its old meaning for a binary case: below the majority
+		// rule on both arms. A 3→2 dip is neither a gap nor a regression.
+		const below = partial
+			? (item.baseScore ?? 0) < runs && (item.candScore ?? 0) < runs
+			: item.base < threshold && item.cand < threshold;
+		if (verdict === "flat" && below) unsolved.push(item);
 	}
 	// Deepest loss first; ties keep the stable id order from `caseOutcomes`.
-	regressed.sort((a, b) => b.base - b.cand - (a.base - a.cand));
+	regressed.sort((a, b) => {
+		const lostA = (a.baseScore ?? a.base) - (a.candScore ?? a.cand);
+		const lostB = (b.baseScore ?? b.base) - (b.candScore ?? b.cand);
+		return lostB - lostA;
+	});
 	// Closest to flipping first: that is where a near-miss edit still pays.
-	unsolved.sort((a, b) => b.cand - a.cand);
+	unsolved.sort((a, b) => (b.candScore ?? b.cand) - (a.candScore ?? a.cand));
 	const cap = Math.max(0, limit);
 	const regressedCap = Math.min(cap, Math.max(1, Math.ceil(cap / 2)));
 	return {

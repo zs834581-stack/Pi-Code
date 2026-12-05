@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { hashText } from "./pi-rsi/improve/skill-block.ts";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
+import type { CheckedTask } from "./rsi-eval-partial.ts";
 
 /**
  * R13 — frozen evaluator protection for the `sealed` eval split.
@@ -49,11 +50,15 @@ export class SealedFrozenError extends Error {
  * changing a rubric/pattern/answer without changing its type must still be caught.
  */
 export function sealedTaskHash(task: EvalTask): string {
+	const checks = (task as CheckedTask).checks;
 	return hashText(
 		JSON.stringify({
 			id: task.id,
 			prompt: task.prompt,
 			check: task.check,
+			// P2 — the sub-checks are graded, so they are part of the frozen content.
+			// Absent on a binary case, so every existing checksum stays identical.
+			...(checks === undefined ? {} : { checks }),
 			...(task.cwd === undefined ? {} : { cwd: task.cwd }),
 			...(task.timeoutMs === undefined ? {} : { timeoutMs: task.timeoutMs }),
 			split: task.split ?? "train",

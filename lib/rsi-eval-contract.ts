@@ -38,6 +38,7 @@ import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
 import { recordContractProvenance } from "./rsi-eval-provenance.ts";
+import type { CheckedTask } from "./rsi-eval-partial.ts";
 
 export type ContractTier = "fact" | "apply" | "guard";
 export type ContractFamily = "env" | "command" | "build" | "layout" | "ecosystem";
@@ -598,6 +599,9 @@ function sameProbeContent(left: EvalTask, right: EvalTask): boolean {
 	return (
 		left.prompt === right.prompt &&
 		JSON.stringify(left.check) === JSON.stringify(right.check) &&
+		// P2 — sub-checks are part of the content: comparing only the conjunction
+		// would call a regraded probe "unchanged" and leave stale provenance on it.
+		JSON.stringify((left as CheckedTask).checks) === JSON.stringify((right as CheckedTask).checks) &&
 		left.cwd === right.cwd &&
 		left.timeoutMs === right.timeoutMs
 	);

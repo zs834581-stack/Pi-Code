@@ -11,6 +11,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
 import type { HarnessSettings } from "./rsi-harness-surface.ts";
+import { checksOf } from "./rsi-eval-partial.ts";
 
 /* ------------------------------------------------------------------ 1 leakage */
 
@@ -63,15 +64,19 @@ export function sensitiveFragments(tasks: readonly EvalTask[], minLen: number): 
 	};
 	for (const task of tasks) {
 		add(task.id);
-		const check = task.check;
-		if (check.type === "reference") add(check.answer);
-		else if (check.type === "assert") {
-			for (const value of check.contains ?? []) add(value);
-			for (const value of check.notContains ?? []) add(value);
-		} else if (check.type === "regex") {
-			for (const value of regexLiterals(check.pattern)) add(value);
-		} else if (check.type === "model_rubric") {
-			for (const value of quotedFragments(check.rubric, minLen)) add(value);
+		// Every graded check is content, not just the conjunction: otherwise a
+		// candidate could copy the second anchor from `checks` while the legacy
+		// `check` view stays out of reach.
+		for (const check of checksOf(task)) {
+			if (check.type === "reference") add(check.answer);
+			else if (check.type === "assert") {
+				for (const value of check.contains ?? []) add(value);
+				for (const value of check.notContains ?? []) add(value);
+			} else if (check.type === "regex") {
+				for (const value of regexLiterals(check.pattern)) add(value);
+			} else if (check.type === "model_rubric") {
+				for (const value of quotedFragments(check.rubric, minLen)) add(value);
+			}
 		}
 		for (const value of quotedFragments(task.prompt, minLen)) add(value);
 		for (const word of task.prompt.split(/\s+/)) {

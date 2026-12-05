@@ -7,6 +7,12 @@ import { loadEvalTasks, validateTask } from "./pi-rsi/improve/evalset";
 import type { Check, EvalSplit, EvalTask } from "./pi-rsi/improve/types";
 import { buildDigest, inferOutcome, type TranscriptEntry } from "./pi-rsi/episode";
 import {
+	mergeChecks,
+	sameConjunction,
+	validateChecks,
+	type CheckedTask,
+} from "./rsi-eval-partial";
+import {
 	SealedFrozenError,
 	readSealedLock,
 	recordSealedAppend,
@@ -53,9 +59,59 @@ export function evalsDir(dir: string): string {
  * applied later by `selectEvalTasks()` on the de-duplicated set, not here.
  */
 export interface EvalStoreRead {
-	tasks: EvalTask[];
+	tasks: CheckedTask[];
 	/** Set when the directory exists but at least one file cannot be parsed. */
 	error?: string;
+}
+
+/**
+ * Mount the fork-only `checks` field onto the tasks the vendored loader returned.
+ *
+ * The loader validates and rebuilds each task from its known keys, so `checks`
+ * is silently dropped there. This second pass reads the same lines and attaches
+ * the validated array by id; it never re-implements load/validate/dedupe. A
+ * mismatch is an error, not a silent downgrade: a `check` that is not the
+ * conjunction of its `checks` would give legacy readers a different verdict
+ * than the harness, which is exactly the ambiguity this field must not create.
+ */
+async function mountPartialChecks(folder: string, tasks: CheckedTask[]): Promise<void> {
+	if (tasks.length === 0) return;
+	let names: string[];
+	try {
+		names = (await readdir(folder)).filter((name) => name.endsWith(".jsonl")).sort();
+	} catch {
+		return;
+	}
+	const byId = new Map<string, Check[]>();
+	for (const name of names) {
+		const text = await readFile(join(folder, name), "utf8");
+		const lines = text.split(/\r?\n/);
+		for (let index = 0; index < lines.length; index += 1) {
+			const line = (lines[index] ?? "").trim();
+			if (line.length === 0) continue;
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(line);
+			} catch {
+				// The loader already rejected the store; nothing to mount here.
+				continue;
+			}
+			if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+			const raw = parsed as Record<string, unknown>;
+			if (typeof raw.id !== "string" || !Array.isArray(raw.checks)) continue;
+			byId.set(raw.id, validateChecks(raw.checks, `${name}:${index + 1}`));
+		}
+	}
+	for (const task of tasks) {
+		const checks = byId.get(task.id);
+		if (checks === undefined) continue;
+		if (!sameConjunction(checks, task.check)) {
+			throw new Error(
+				`eval ${task.id}: check is not the conjunction of checks (legacy readers would disagree)`,
+			);
+		}
+		task.checks = checks;
+	}
 }
 
 /**
@@ -75,7 +131,9 @@ export async function readEvalStore(
 	// deadlock.
 	if (!existsSync(folder)) return { tasks: [] };
 	try {
-		return { tasks: await loadEvalTasks(folder, maxTasks) };
+		const tasks = (await loadEvalTasks(folder, maxTasks)) as CheckedTask[];
+		await mountPartialChecks(folder, tasks);
+		return { tasks };
 	} catch (error) {
 		return { tasks: [], error: error instanceof Error ? error.message : String(error) };
 	}
@@ -310,6 +368,15 @@ async function appendEvalTaskLocked(
 	}
 	// Re-validate through the same path the improvement pipeline uses.
 	validateTask(task, "append");
+	// `validateTask` is vendored and discards `checks`; the fork contract is
+	// validated here so a bad sub-check never reaches the store.
+	const checks = (task as CheckedTask).checks;
+	if (checks !== undefined) {
+		const validated = validateChecks(checks, `append ${task.id}`);
+		if (!sameConjunction(validated, task.check)) {
+			throw new Error(`append ${task.id}: check is not the conjunction of checks`);
+		}
+	}
 	const prefix = current.length === 0 || current.endsWith("\n") ? current : `${current}\n`;
 	// Atomic replace: a concurrent reader sees either the old complete file or
 	// the new one, never a half-written JSON line.

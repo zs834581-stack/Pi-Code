@@ -19,6 +19,7 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
+import { checksOf } from "./rsi-eval-partial.ts";
 
 export const FIXTURES_DIR = "fixtures";
 
@@ -98,6 +99,17 @@ export function fixtureTargets(task: EvalTask): string[] {
 	} else if (task.check.type === "regex") {
 		// Strip regex metacharacters so `^ANSWER:(.+)$` does not look like a path.
 		push(task.check.pattern.replace(/[\\^$*+?()[\]{}|]/g, " "));
+	}
+	// A partial case's second anchor can reference a different file; without it
+	// the replay workspace would miss the artefact that assertion needs.
+	for (const check of checksOf(task)) {
+		if (check === task.check) continue;
+		if (check.type === "assert") {
+			for (const value of check.contains ?? []) push(value);
+			for (const value of check.notContains ?? []) push(value);
+		} else if (check.type === "regex") {
+			push(check.pattern.replace(/[\\^$*+?()[\]{}|]/g, " "));
+		}
 	}
 	return tokens.slice(0, 20);
 }

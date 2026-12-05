@@ -16,6 +16,8 @@
  * No file in `lib/pi-rsi/` (vendored) is modified.
  */
 
+import type { CaseDetail } from "./rsi-eval-partial.ts";
+
 /** ① — the two proposal lenses mirror Harness2's invariant/domain scoping. */
 export const PROPOSAL_LENSES = ["invariant", "domain"] as const;
 export type ProposalLens = (typeof PROPOSAL_LENSES)[number];
@@ -58,14 +60,18 @@ export interface BehavioralContrast {
 }
 
 export function behavioralContrast(
-	details: Readonly<Record<string, { baseline: number; candidate: number }>>,
+	details: Readonly<Record<string, CaseDetail>>,
 ): BehavioralContrast {
 	let flips = 0;
 	let regressions = 0;
 	let flat = 0;
 	for (const value of Object.values(details)) {
-		if (value.candidate > value.baseline) flips += 1;
-		else if (value.candidate < value.baseline) regressions += 1;
+		// A partial case compares summed scores: a 0.5 → 1.0 move is a flip even
+		// though its full-pass count is 0 in both arms.
+		const before = value.partial === true ? value.baseScore ?? 0 : value.baseline;
+		const after = value.partial === true ? value.candScore ?? 0 : value.candidate;
+		if (after > before) flips += 1;
+		else if (after < before) regressions += 1;
 		else flat += 1;
 	}
 	const total = flips + regressions + flat;

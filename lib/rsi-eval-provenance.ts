@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
+import type { CheckedTask } from "./rsi-eval-partial.ts";
 
 /**
  * Where a gate case comes from.
@@ -94,6 +95,10 @@ function stableCheck(task: EvalTask): string {
 	const entries = Object.entries(check as unknown as Record<string, unknown>)
 		.filter(([, value]) => value !== undefined)
 		.sort(([a], [b]) => a.localeCompare(b));
+	// A graded case is identified by its sub-checks too: changing one of them is
+	// a different measurement, even when the conjunction `check` is unchanged.
+	const checks = (task as CheckedTask).checks;
+	if (checks !== undefined) entries.push(["checks", checks]);
 	return JSON.stringify(entries);
 }
 

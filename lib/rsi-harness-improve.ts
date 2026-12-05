@@ -18,9 +18,9 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { loadEvalTasks } from "./pi-rsi/improve/evalset.ts";
 import { NOISE_SIGMAS } from "./pi-rsi/improve/gate.ts";
 import { decideImprovementWithSoftHurt, hurtRateOf } from "./rsi-soft-hurt.ts";
+import { caseVerdict, evaluatePartial, isPartial, type CaseDetail } from "./rsi-eval-partial.ts";
 import { checkSurface } from "./rsi-guardrail.ts";
 import { prepareReplayWorkspace } from "./rsi-eval-fixtures.ts";
 import { caseOutcomes, latestCaseOutcomes, partitionRegret, regretEvidence } from "./rsi-regret.ts";
@@ -68,7 +68,7 @@ import type {
 } from "./pi-rsi/improve/types.ts";
 import type { Trajectory } from "./rsi-trace.ts";
 import type { ImproveConfig, ImproveGatePolicy } from "./pi-rsi/improve/config.ts";
-import { dedupeEvalTasks, evalsDir, readSealedIntegrity } from "./rsi-eval-ingest.ts";
+import { dedupeEvalTasks, readEvalStore, readSealedIntegrity } from "./rsi-eval-ingest.ts";
 import { completeRsiText } from "./rsi-completion.ts";
 import { openRsiCompletion, type RsiCompletion } from "./rsi-runtime.ts";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay.ts";
@@ -481,21 +481,24 @@ export function planScoringBudget(input: {
 }
 
 function summarize(
-	details: Readonly<Record<string, { baseline: number; candidate: number }>>,
+	details: Readonly<Record<string, CaseDetail>>,
 	tasks: number,
 	runs: number,
 	complete: boolean,
 ): ImprovementSummary {
-	const threshold = Math.ceil(runs / 2);
 	let baselineTotal = 0;
 	let candidateTotal = 0;
 	let wins = 0;
 	let regressions = 0;
 	for (const detail of Object.values(details)) {
-		baselineTotal += detail.baseline;
-		candidateTotal += detail.candidate;
-		if (detail.candidate - detail.baseline >= threshold) wins += 1;
-		if (detail.baseline - detail.candidate >= threshold) regressions += 1;
+		// Partial cases contribute their summed per-run score; a binary case's
+		// score sum is exactly its pass count, so both arms share the denominator
+		// `tasks * runs` and the historical numbers stay unchanged.
+		baselineTotal += detail.partial === true ? detail.baseScore ?? 0 : detail.baseline;
+		candidateTotal += detail.partial === true ? detail.candScore ?? 0 : detail.candidate;
+		const verdict = caseVerdict(detail, runs);
+		if (verdict === "win") wins += 1;
+		else if (verdict === "regression") regressions += 1;
 	}
 	const expected = Math.max(1, tasks * runs);
 	return {
@@ -882,7 +885,9 @@ export async function runHarnessImprovement(
 	if (lastCases.length > 0) {
 		const prompts = new Map<string, string>();
 		try {
-			const known = await loadEvalTasks(evalsDir(options.rsiDir), Number.MAX_SAFE_INTEGER);
+			// readEvalStore mounts the fork-only `checks` field that the vendored
+			// loader drops; the prompt map itself only needs ids.
+			const known = (await readEvalStore(options.rsiDir)).tasks;
 			for (const task of known) {
 				if (!sealedIds.has(task.id)) prompts.set(task.id, task.prompt);
 			}
@@ -952,7 +957,10 @@ export async function runHarnessImprovement(
 	try {
 		// Load without the cap: passing maxTasks here made a set that grew past it
 		// throw, which surfaced as "eval set load failed" and a dead retry entry.
-		const loaded = await loadEvalTasks(evalsDir(options.rsiDir), Number.MAX_SAFE_INTEGER);
+		// readEvalStore is the same loader plus the fork-only `checks` mount.
+		const store = await readEvalStore(options.rsiDir);
+		if (store.error !== undefined) throw new Error(store.error);
+		const loaded = store.tasks;
 		deduped = dedupeEvalTasks(loaded);
 		// A trace case that cannot be traced would fail every arm and look like a
 		// regression, so it is excluded instead of scored blind. Excluded, not
@@ -1119,15 +1127,26 @@ export async function runHarnessImprovement(
 		arm: "baseline" | "candidate",
 		taskList: readonly EvalTask[],
 		runs: number,
-	): Promise<{ passes: Record<string, number>; attempted: Record<string, number> }> => {
+	): Promise<{
+		passes: Record<string, number>;
+		scores: Record<string, number>;
+		attempted: Record<string, number>;
+	}> => {
 		const passes: Record<string, number> = {};
+		// Summed per-run score. For a binary case this equals `passes`; a partial
+		// case can move here without ever reaching a full pass.
+		const scores: Record<string, number> = {};
 		const attempted: Record<string, number> = {};
 		for (const task of taskList) {
 			passes[task.id] = 0;
+			scores[task.id] = 0;
 			attempted[task.id] = 0;
+			// A trace case is decided by its rule, never by sub-checks: the case's
+			// own `checks` only describe the wildcard placeholder it was stored with.
+			const partial = isPartial(task) && !traceRules.has(task.id);
 			for (let run = 0; run < runs; run += 1) {
-				if (calls >= options.config.maxCalls) return { passes, attempted };
-				if (now().getTime() >= deadline) return { passes, attempted };
+				if (calls >= options.config.maxCalls) return { passes, scores, attempted };
+				if (now().getTime() >= deadline) return { passes, scores, attempted };
 				const workspace = await prepareReplayWorkspace({ dir: options.rsiDir, task });
 				try {
 					const outcome = await deps.runner.run({
@@ -1142,20 +1161,37 @@ export async function runHarnessImprovement(
 						// A replay that did not start is not a failed case: the attempt
 						// counter is what keeps such a case out of the evidence store.
 						attempted[task.id] = (attempted[task.id] ?? 0) + 1;
-						const result = await evaluateWithTrace(
-							task,
-							outcome as ReplayOutcome & { trace?: Trajectory },
-							deps.judge,
-							traceRules,
-						);
+						let passed = false;
+						let judgeError = false;
+						let reason = "";
+						let gained = 0;
+						if (partial) {
+							const graded = await evaluatePartial(task, outcome, deps.judge);
+							passed = graded.pass;
+							judgeError = graded.judgeError === true;
+							reason = graded.reason;
+							gained = graded.score;
+						} else {
+							const graded = await evaluateWithTrace(
+								task,
+								outcome as ReplayOutcome & { trace?: Trajectory },
+								deps.judge,
+								traceRules,
+							);
+							passed = graded.pass;
+							judgeError = graded.judgeError === true;
+							reason = graded.reason;
+							gained = graded.pass ? 1 : 0;
+						}
 						if (task.check.type === "model_rubric") {
 							judgeChecks += 1;
-							if (result.judgeError === true) {
+							if (judgeError) {
 								judgeErrors += 1;
-								if (firstJudgeError === undefined) firstJudgeError = result.reason;
+								if (firstJudgeError === undefined) firstJudgeError = reason;
 							}
 						}
-						if (result.pass) passes[task.id] = (passes[task.id] ?? 0) + 1;
+						scores[task.id] = (scores[task.id] ?? 0) + gained;
+						if (passed) passes[task.id] = (passes[task.id] ?? 0) + 1;
 					} else {
 						spawnErrors += 1;
 						if (firstSpawnError === undefined) firstSpawnError = outcome.spawnError;
@@ -1165,17 +1201,29 @@ export async function runHarnessImprovement(
 				}
 			}
 		}
-		return { passes, attempted };
+		return { passes, scores, attempted };
 	};
 
 	const baselineScore = await scoreArm("baseline", feedback, runCount);
 	const baselinePasses = baselineScore.passes;
+	const baselineScores = baselineScore.scores;
 	const baselineCalls = calls;
 	const candidateScore = await scoreArm("candidate", feedback, runCount);
 	const candidatePasses = candidateScore.passes;
-	const details: Record<string, { baseline: number; candidate: number }> = {};
+	const candidateScores = candidateScore.scores;
+	const details: Record<string, CaseDetail> = {};
 	for (const task of feedback) {
-		details[task.id] = { baseline: baselinePasses[task.id] ?? 0, candidate: candidatePasses[task.id] ?? 0 };
+		const baseline = baselinePasses[task.id] ?? 0;
+		const candidate = candidatePasses[task.id] ?? 0;
+		details[task.id] = isPartial(task)
+			? {
+					baseline,
+					candidate,
+					baseScore: baselineScores[task.id] ?? 0,
+					candScore: candidateScores[task.id] ?? 0,
+					partial: true,
+				}
+			: { baseline, candidate };
 	}
 	// Hand the next round a fitness function it earned: every case that failed
 	// all `runCount` baseline runs becomes measured-failure evidence, and the
@@ -1251,7 +1299,9 @@ export async function runHarnessImprovement(
 		const controlRates: number[] = [];
 		for (let index = 0; index < settings.noise.controlRuns; index += 1) {
 			const control = await scoreArm("baseline", feedback, 1);
-			const total = Object.values(control.passes).reduce((sum, value) => sum + value, 0);
+			// Score, not pass count: a partial case can stay at 0 full passes while
+			// its fraction wobbles, and a pass-only control would report σ = 0.
+			const total = Object.values(control.scores).reduce((sum, value) => sum + value, 0);
 			controlRates.push(total / Math.max(1, feedback.length));
 			if (calls >= options.config.maxCalls) break;
 		}
@@ -1260,8 +1310,10 @@ export async function runHarnessImprovement(
 
 	let sealedScore: number | undefined;
 	if (heldOut.length > 0) {
-		const sealedBaseline = (await scoreArm("baseline", heldOut, 1)).passes;
-		const sealedCandidate = (await scoreArm("candidate", heldOut, 1)).passes;
+		// One run per arm: the score sum is already a 0..1 fraction per case, so a
+		// partial sealed case is measured instead of being read as a flat 0.
+		const sealedBaseline = (await scoreArm("baseline", heldOut, 1)).scores;
+		const sealedCandidate = (await scoreArm("candidate", heldOut, 1)).scores;
 		const b = Object.values(sealedBaseline).reduce((sum, value) => sum + value, 0);
 		const c = Object.values(sealedCandidate).reduce((sum, value) => sum + value, 0);
 		sealedScore = (c - b) / Math.max(1, heldOut.length);

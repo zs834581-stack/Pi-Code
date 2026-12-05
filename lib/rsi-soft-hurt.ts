@@ -19,6 +19,7 @@ import type { ImprovementControl, ImprovementSummary, GuardrailResult } from "./
 import type { GateDecision } from "./pi-rsi/gate.ts";
 import { formatPct } from "./pi-rsi/gate.ts";
 import { decideImprovement } from "./pi-rsi/improve/gate.ts";
+import { hurtOf, type CaseDetail } from "./rsi-eval-partial.ts";
 
 export interface SoftHurtPolicy {
 	/** How many majority-failed cases a promotion may buy. 0 keeps "zero regressions". */
@@ -55,17 +56,13 @@ export function readSoftHurtPolicy(env: Record<string, string | undefined> = pro
  * 1-of-3 dip is neither: only the *depth* of a real regression is added.
  */
 export function hurtRateOf(
-	details: Readonly<Record<string, { baseline: number; candidate: number }>>,
+	details: Readonly<Record<string, CaseDetail>>,
 	runs: number,
 ): number {
-	const threshold = Math.max(1, Math.ceil(runs / 2));
 	const tasks = Object.keys(details).length;
 	if (tasks === 0) return 0;
 	let lost = 0;
-	for (const detail of Object.values(details)) {
-		const drop = detail.baseline - detail.candidate;
-		if (drop >= threshold) lost += drop / Math.max(1, runs);
-	}
+	for (const detail of Object.values(details)) lost += hurtOf(detail, runs);
 	return lost / tasks;
 }
 
