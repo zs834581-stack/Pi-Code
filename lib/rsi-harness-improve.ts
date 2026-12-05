@@ -34,7 +34,7 @@ import {
 } from "./rsi-trace.ts";
 import { auditCandidate } from "./rsi-adversarial.ts";
 import { contractEpoch, discoverContract } from "./rsi-eval-contract.ts";
-import { ensureSealedFloor, sealedCaseIds } from "./rsi-holdout.ts";
+import { ensureSealedFloor, sealedCaseIds, SEALED_FLOOR, type HoldoutResult } from "./rsi-holdout.ts";
 import { blockedInProject, readScope } from "./rsi-scope.ts";
 import {
 	admitGateTasks,
@@ -162,6 +162,12 @@ export interface HarnessImproveOptions {
 	proposalOnly?: boolean;
 	dryRun?: boolean;
 	force?: boolean;
+	/**
+	 * Holdout size to grow to before scoring. Absent means the built-in floor;
+	 * a small eval set can lower it so the floor is reachable instead of
+	 * shortfalling on every round.
+	 */
+	sealedFloor?: number;
 	deps?: HarnessImproveDeps;
 }
 
@@ -205,6 +211,13 @@ export interface HarnessImproveReport {
 	adoption?: string;
 	/** Which gate claims survived provenance admission, and what changed. */
 	admission?: { admitted: number; demoted: number; promoted: number };
+	/**
+	 * Size of the held-out exam this round actually scored. `shortfall` is set
+	 * when the store could not grow the holdout to `floor`: two sealed cases
+	 * decide almost nothing, so the round should say so instead of implying a
+	 * full exam.
+	 */
+	holdout?: { sealed: number; floor: number; eligible?: number; shortfall?: string };
 }
 
 /**
@@ -220,6 +233,18 @@ function admissionNote(admission: {
 	if (admission.demoted.length > 0) parts.push(`${admission.demoted.length} gate case(s) demoted (no provenance)`);
 	if (admission.promoted.length > 0) parts.push(`${admission.promoted.length} promoted from measured failure`);
 	return parts.length === 0 ? "" : `; ${parts.join(", ")}`;
+}
+
+/**
+ * One-line exam-size note. Kept short because it rides on the gate reason the
+ * improvement panel already renders; the structured copy lives in
+ * `report.holdout`.
+ */
+function holdoutNote(holdout: HoldoutResult | undefined, floor: number | undefined): string {
+	if (holdout === undefined) return "";
+	const target = floor ?? SEALED_FLOOR;
+	if (holdout.shortfall === undefined && holdout.sealed >= target) return "";
+	return `; holdout ${holdout.sealed}/${target} (${holdout.shortfall ?? "below floor"})`;
 }
 
 export interface HarnessImproveResult {
@@ -873,8 +898,22 @@ export async function runHarnessImprovement(
 	// anything, so the splits this round scores are the ones on disk and a
 	// newly-sealed prompt never reaches the candidate. Writing rounds only: a
 	// proposal-only or dry round must leave the eval store exactly as it found it.
+	// The holdout growth result outlives this block: the report has to say how
+	// big the exam actually is, not just how big it was supposed to be.
+	let holdout: HoldoutResult | undefined;
 	if (options.proposalOnly !== true && options.dryRun !== true) {
-		await ensureSealedFloor(options.rsiDir).catch(() => undefined);
+		// A shortfall is not a failure: the floor is a target the store grows into
+		// by promoting measured contract failures. It must still be visible —
+		// silently keeping two sealed cases was how a weak holdout stayed hidden
+		// for nine rounds.
+		holdout = await ensureSealedFloor(options.rsiDir, {
+			...(options.sealedFloor === undefined ? {} : { floor: options.sealedFloor }),
+		}).catch((error: unknown) => ({
+			promoted: [],
+			sealed: 0,
+			eligible: 0,
+			shortfall: error instanceof Error ? error.message : String(error),
+		}));
 	}
 	const sealedIds = await sealedCaseIds(options.rsiDir).catch(() => new Set<string>());
 	const failedScenarios = await failureEvidence(options.rsiDir, { limit: 6, exclude: sealedIds }).catch(() => "");
@@ -1382,7 +1421,15 @@ export async function runHarnessImprovement(
 			? `eval set load failed: ${evalLoadError}`
 			: timedOut
 				? `total timeout after ${options.config.totalTimeoutMs}ms`
-				: `${gate.reason}${admissionNote(admission)}`,
+				: `${gate.reason}${admissionNote(admission)}${holdoutNote(holdout, options.sealedFloor)}`,
+		...(holdout === undefined ? {} : {
+			holdout: {
+				sealed: holdout.sealed,
+				floor: options.sealedFloor ?? SEALED_FLOOR,
+				...(holdout.eligible === 0 ? {} : { eligible: holdout.eligible }),
+				...(holdout.shortfall === undefined ? {} : { shortfall: holdout.shortfall }),
+			},
+		}),
 		...(evalLoadError === undefined ? {} : { evalLoadError }),
 		...(evalTruncated === undefined ? {} : { evalTruncated }),
 		...(scoringPlan.budgetLimited === false ? {} : {

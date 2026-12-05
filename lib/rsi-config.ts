@@ -33,6 +33,9 @@ import {
 
 export const RSI_CONFIG_FILE = "rsi-config.json";
 
+/** Single-round pipeline: the loop stops after one gated edit. */
+export const DEFAULT_RECURSION_DEPTH = 1;
+
 export interface RsiMaintenanceConfig {
 	/** Retry queued extractions once per session in the background. */
 	autoRetryPending: boolean;
@@ -71,6 +74,21 @@ export interface RsiFileConfig {
 	 * in global mode.
 	 */
 	skillScope?: "project" | "global";
+	/**
+	 * RRSI — gated steps one improve invocation may run (1 = the single-round
+	 * pipeline). Every entry point (auto-learn, scheduled task, API, extension
+	 * tool) resolves through this value, so a depth above 1 makes the loop
+	 * refine from the freshly written baseline instead of stopping at one
+	 * edit. Clamped to 1..5 by `clampRecursiveDepth`.
+	 */
+	recursionDepth?: number;
+	/**
+	 * Holdout size the loop grows to before scoring. The default (8) assumes a
+	 * store with enough measured contract cases; a small store cannot supply
+	 * them, so rounds report a shortfall instead of failing. Lower it to make
+	 * the floor reachable when the eval set is deliberately small.
+	 */
+	sealedFloor?: number;
 }
 
 export interface EffectiveRsiSettings {
@@ -81,6 +99,10 @@ export interface EffectiveRsiSettings {
 	autoLearn: RsiAutoLearnConfig;
 	guardrail: RsiGuardrailConfig;
 	harness: RsiHarnessConfig;
+	/** Gated steps one improve run may take; 1 keeps the single-round pipeline. */
+	recursionDepth: number;
+	/** Configured holdout floor, absent when the built-in default applies. */
+	sealedFloor?: number;
 }
 
 export const DEFAULT_RSI_MAINTENANCE: RsiMaintenanceConfig = {
@@ -325,6 +347,10 @@ export function sanitizeRsiFileConfig(value: unknown): RsiFileConfig {
 	if (value.skillScope === "project" || value.skillScope === "global") {
 		result.skillScope = value.skillScope;
 	}
+	const recursionDepth = numberField(value.recursionDepth, { min: 1, max: 5, int: true });
+	if (recursionDepth !== undefined) result.recursionDepth = recursionDepth;
+	const sealedFloor = numberField(value.sealedFloor, { min: 1, max: 32, int: true });
+	if (sealedFloor !== undefined) result.sealedFloor = sealedFloor;
 
 	return result;
 }
@@ -407,6 +433,10 @@ export function effectiveRsiSettings(
 		autoLearn: mergeAutoLearnRules(file.autoLearn ?? { rules: [] }),
 		guardrail: file.guardrail ?? {},
 		harness: file.harness ?? {},
+		// Depth 1 is the single-round pipeline; the clamp lives in
+		// `rsi-recursion.ts`, so a bad file value can never widen the loop here.
+		recursionDepth: file.recursionDepth ?? DEFAULT_RECURSION_DEPTH,
+		...(file.sealedFloor === undefined ? {} : { sealedFloor: file.sealedFloor }),
 	};
 }
 

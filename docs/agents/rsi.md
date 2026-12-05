@@ -231,6 +231,9 @@ unaffected — all of it is fork glue.
   replays already run; recursive-k calls the fully gated single round repeatedly, so every step
   keeps all seven regularizers; arm/source markers are stripped before a judge sees a candidate; and
   a promoted harness is labelled "selected, not proven optimal" in the report and ledger.
+  The step count comes from `recursionDepth` in `rsi-config.json` (1..5, default 1). It is read
+  once per run on the service side, so every entry point — auto-learn, scheduled task, HTTP API,
+  agent tools — obeys the same value; a request body may override it for a single run.
 - **Orchestrator** (`lib/rsi-harness-improve.ts`). `runHarnessImprovement` is the single entry point:
   load settings/components → ensure contract evals, probes and the sealed floor → settle regression
   check → select eval tasks by split → route experiences to components → propose → leakage screen →
@@ -500,6 +503,11 @@ files / 8 patches; the two added in this pass are `score.ts` and `types.ts`, for
   `GATE_FLOORS.minCases` cases for the gate, and promoted cases are frozen immediately via
   `recordSealedAppend`. The proposer's evidence excludes sealed ids and no longer prints case ids:
   the leak guard read an id as benchmark content, which made "cite your evidence" a self-trap.
+  The floor is a target the store grows into, not a precondition: when no eligible case exists the
+  round still runs, and the report now carries `holdout { sealed, floor, eligible?, shortfall? }`
+  plus a `; holdout 2/8 (...)` suffix on the gate reason, so a two-case exam can no longer look
+  like a full one. `sealedFloor` in `rsi-config.json` (1..32) lowers the target for deliberately
+  small stores instead of editing the constant.
 - **Check strength** (`extractDecidableCheck`, `admitGateTasks`). The measuring stick, not the gate,
   was the bottleneck: 23 of 43 solidified cases were `model_rubric`, and a rubric moves with the
   judge rather than the skill, which is why 15 of 49 real rounds reported `+0.0%`. Two rules now

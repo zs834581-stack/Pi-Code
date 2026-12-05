@@ -485,7 +485,9 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		}
 	}
 	if (harness.enabled && (options.parentImprovementId === undefined || options.parentImprovementId.length === 0)) {
-		const depth = clampRecursiveDepth(options.recursionDepth);
+		// The file setting is the default for every entry point; an explicit
+		// option (API body, test) still wins for a one-off run.
+		const depth = clampRecursiveDepth(options.recursionDepth ?? settings.recursionDepth);
 		// ③ — each step calls the SAME fully-gated single round. Because a promoted
 		// round writes the components and advances the ledger before returning, the
 		// next step automatically refines from the new baseline with a fresh round
@@ -505,6 +507,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 				model: settings.improve.model,
 				piBin: replayBin,
 				envSkill: options.skill,
+				...(settings.sealedFloor === undefined ? {} : { sealedFloor: settings.sealedFloor }),
 				skillsRoot,
 				proposalOnly: options.proposalOnly,
 				dryRun: options.dryRun,

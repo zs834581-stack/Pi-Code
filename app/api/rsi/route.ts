@@ -262,6 +262,7 @@ export async function POST(req: Request) {
             dryRun: body.dryRun === true,
             force: body.force === true,
             ...(typeof body.runs === "number" ? { runs: body.runs } : {}),
+            ...(typeof body.recursionDepth === "number" ? { recursionDepth: body.recursionDepth } : {}),
             ...(typeof body.parentImprovementId === "string" && body.parentImprovementId.length > 0
               ? { parentImprovementId: body.parentImprovementId }
               : {}),
