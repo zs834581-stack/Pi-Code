@@ -36,6 +36,7 @@ import {
 import { auditCandidate } from "./rsi-adversarial.ts";
 import { contractEpoch, discoverContract } from "./rsi-eval-contract.ts";
 import { ensureSealedFloor, sealedCaseIds, SEALED_FLOOR, type HoldoutResult } from "./rsi-holdout.ts";
+import { REVERT_MARGIN } from "./rsi-meta.ts";
 import { blockedInProject, readScope } from "./rsi-scope.ts";
 import {
 	admitGateTasks,
@@ -1668,6 +1669,15 @@ export async function runHarnessImprovement(
 		hurtRate,
 		...(options.force === true ? { force: true } : {}),
 	});
+	// The held-out exam is the only evidence a gain generalises. A decisive exam
+	// that drops means the wins came from the feedback set alone, so it blocks —
+	// the same threshold the meta ratchet uses on its own changes. An indecisive
+	// exam never blocks: at two cases one flip is ±0.5, which is exactly why it is
+	// reported as a number and not consulted as a verdict.
+	const examDrop = sealedScore !== undefined && holdout?.decisive === true && sealedScore < -REVERT_MARGIN;
+	const examDropReason = examDrop
+		? `held-out exam dropped ${((sealedScore ?? 0) * 100).toFixed(1)}pp on ${heldOut.length} sealed case(s): the gain does not generalise`
+		: undefined;
 	const verdict = evaluateEvidence({
 		baseline,
 		candidate,
@@ -1699,7 +1709,7 @@ export async function runHarnessImprovement(
 			? `eval set load failed: ${evalLoadError}`
 			: timedOut
 				? `total timeout after ${options.config.totalTimeoutMs}ms`
-				: `${gate.reason}${admissionNote(admission)}${holdoutNote(holdout, options.sealedFloor)}${strengthNote(proposal.strength)}${proposal.contractRestored ? "; contract block restored (pipeline-owned)" : ""}`,
+				: `${examDropReason ?? gate.reason}${admissionNote(admission)}${holdoutNote(holdout, options.sealedFloor)}${strengthNote(proposal.strength)}${proposal.contractRestored ? "; contract block restored (pipeline-owned)" : ""}`,
 		...(proposal.contractRestored ? { contractRestored: true } : {}),
 		...(holdout === undefined ? {} : {
 			holdout: {
@@ -1764,7 +1774,7 @@ export async function runHarnessImprovement(
 
 	const rejection = evalLoadError !== undefined
 		? `eval set load failed: ${evalLoadError}`
-		: !gate.promote ? gate.reason : !verdict.ok ? verdict.reasons.join("; ") : undefined;
+		: examDropReason ?? (!gate.promote ? gate.reason : !verdict.ok ? verdict.reasons.join("; ") : undefined);
 	if (rejection !== undefined || options.dryRun === true || options.proposalOnly === true) {
 		// A failed eval load is an error, not a gate rejection: recording it as
 		// "rejected" made a deterministic data fault read as legitimate negative
