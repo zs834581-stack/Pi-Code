@@ -19,9 +19,11 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadEvalTasks } from "./pi-rsi/improve/evalset.ts";
-import { decideImprovement, NOISE_SIGMAS } from "./pi-rsi/improve/gate.ts";
+import { NOISE_SIGMAS } from "./pi-rsi/improve/gate.ts";
+import { decideImprovementWithSoftHurt, hurtRateOf } from "./rsi-soft-hurt.ts";
 import { checkSurface } from "./rsi-guardrail.ts";
 import { prepareReplayWorkspace } from "./rsi-eval-fixtures.ts";
+import { caseOutcomes, latestCaseOutcomes, partitionRegret, regretEvidence } from "./rsi-regret.ts";
 import { nearMissEvidence } from "./rsi-harness-drafts.ts";
 import {
 	ensureTraceEvals,
@@ -172,6 +174,12 @@ export interface HarnessImproveReport {
 	baselineScore: number;
 	score: number;
 	summary: ImprovementSummary;
+	/**
+	 * Mean score lost on the cases this candidate regressed (0..1). Computed in
+	 * the fork layer because the vendored summary shape is upstream's; the
+	 * Soft-HURT trade reads it.
+	 */
+	hurtRate?: number;
 	gateReason: string;
 	/** Present when the eval set could not be loaded; explains a zero-task round. */
 	evalLoadError?: string;
@@ -865,7 +873,27 @@ export async function runHarnessImprovement(
 	}
 	const sealedIds = await sealedCaseIds(options.rsiDir).catch(() => new Set<string>());
 	const failedScenarios = await failureEvidence(options.rsiDir, { limit: 6, exclude: sealedIds }).catch(() => "");
-	const negative = [negativeEvidence(ledger, settings.ledger.window), failedScenarios]
+	// Directional regret goes first: a case the last edit *broke* is a stronger
+	// instruction than a direction rejected weeks ago. Prompts come from the eval
+	// store but sealed ids are dropped, so a case that moved into the holdout can
+	// never reach the proposer here.
+	const lastCases = latestCaseOutcomes(ledger);
+	let regret = "";
+	if (lastCases.length > 0) {
+		const prompts = new Map<string, string>();
+		try {
+			const known = await loadEvalTasks(evalsDir(options.rsiDir), Number.MAX_SAFE_INTEGER);
+			for (const task of known) {
+				if (!sealedIds.has(task.id)) prompts.set(task.id, task.prompt);
+			}
+		} catch {
+			// Evidence is best-effort; the round still has the ledger.
+		}
+		// Same floor the scoring arm uses, so the majority threshold matches the
+		// one that produced the counts.
+		regret = regretEvidence(partitionRegret(lastCases, Math.max(3, options.config.runs)), prompts);
+	}
+	const negative = [regret, negativeEvidence(ledger, settings.ledger.window), failedScenarios]
 		.filter((part) => part.length > 0)
 		.join("\n\n");
 	// ② positive mirror from past accepted rounds (task-free by construction).
@@ -1192,6 +1220,10 @@ export async function runHarnessImprovement(
 	const timedOut = wallClockExpired && !completedAllPlannedCalls;
 	const complete = calls < options.config.maxCalls && !timedOut;
 	const summary = summarize(details, feedback.length, runCount, complete);
+	// Soft-HURT reads how deep the damage was, not just how many cases moved;
+	// the per-case record also lets the next round rank regressions above gaps.
+	const hurtRate = hurtRateOf(details, runCount);
+	const outcomes = caseOutcomes(details);
 
 	// Scores built on failed graded checks are not a measurement of the
 	// candidate. Report the transport fault instead of a "no measurable gain"
@@ -1252,7 +1284,10 @@ export async function runHarnessImprovement(
 		feasibleFraction < truncatedGate.minWinFraction
 			? { ...truncatedGate, minWinFraction: feasibleFraction }
 			: truncatedGate;
-	const gate = decideImprovement(summary, effectiveGate, {
+	const gate = decideImprovementWithSoftHurt({
+		summary,
+		policy: effectiveGate,
+		hurtRate,
 		...(options.force === true ? { force: true } : {}),
 	});
 	const verdict = evaluateEvidence({
@@ -1280,6 +1315,7 @@ export async function runHarnessImprovement(
 		baselineScore: summary.baselinePassRate,
 		score,
 		summary,
+		...(hurtRate > 0 ? { hurtRate } : {}),
 		gateReason: evalLoadError !== undefined
 			? `eval set load failed: ${evalLoadError}`
 			: timedOut
@@ -1337,7 +1373,16 @@ export async function runHarnessImprovement(
 		const reason = options.dryRun === true ? "dry run: graded, not written" : options.proposalOnly === true ? "proposal only: no replay promotion" : rejection ?? "not promoted";
 		return finish(
 			{ ok: !failedLoad, status: failedLoad ? "error" : "rejected", message: reason, promoted: false, report },
-			{ components: targets, hypothesis: proposal.hypothesis, score, deltaS: score - (best?.score ?? score), deltaC: calls, accepted: false, reason },
+			{
+				components: targets,
+				hypothesis: proposal.hypothesis,
+				score,
+				deltaS: score - (best?.score ?? score),
+				deltaC: calls,
+				accepted: false,
+				reason,
+				...(outcomes.length === 0 ? {} : { cases: outcomes }),
+			},
 		);
 	}
 
@@ -1476,7 +1521,16 @@ export async function runHarnessImprovement(
 
 	return finish(
 		{ ok: true, status: "promoted", message: `promoted ${written.length} component(s): ${gate.reason}`, promoted: true, report },
-		{ components: targets, hypothesis: proposal.hypothesis, score, deltaS: score - (best?.score ?? score), deltaC: calls, accepted: true, reason: gate.reason },
+		{
+			components: targets,
+			hypothesis: proposal.hypothesis,
+			score,
+			deltaS: score - (best?.score ?? score),
+			deltaC: calls,
+			accepted: true,
+			reason: gate.reason,
+			...(outcomes.length === 0 ? {} : { cases: outcomes }),
+		},
 	);
 }
 

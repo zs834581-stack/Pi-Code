@@ -178,6 +178,16 @@ unaffected — all of it is fork glue.
   zero regressions and a gain below the bar is not a failure — it is a direction. Its hypothesis,
   gate reason and previous body are handed back as positive context (never task text), so
   consecutive rounds accumulate instead of restarting from the baseline.
+- **Soft-HURT gate + regret bundle** (`lib/rsi-soft-hurt.ts`, `lib/rsi-regret.ts`). GUARD
+  (arXiv 2611.23476) distinguishes *newly broken* from *still unsolved* and lets a candidate buy a
+  regression with a gain. Off by default (`PI_RSI_GATE_HURT_BUDGET=0` keeps "zero regressions");
+  with a budget, the gate still refuses unless `gain > hurtRate + PI_RSI_GATE_TRADE_MARGIN`, i.e.
+  `Σ_win Δ > 2·Σ_hurt Δ` — a broken case costs twice what a fixed one earns. `hurtRate` is the mean
+  score lost on majority-failed cases (same majority rule as `regressions`, so the two never
+  disagree) and is reported per round. The ledger also stores the per-case outcome (ids and pass
+  counts only), so the next proposal gets a regret bundle: the cases the last edit broke come first,
+  with an instruction to narrow the offending rule (`only when …`) instead of deleting it, and the
+  cases that failed both times follow. Sealed ids are dropped before that text is built.
 - **Authority gate** (`lib/rsi-authority.ts`, `authority.jsonl`, `approvals/`). Independent of the
   score gate and checked after the backup exists: `leakageOk && noiseOk && costOk && editsOk &&
   guardrailOk && backupReady`, with mode `allow | deny | review`. `force` relaxes the vendored

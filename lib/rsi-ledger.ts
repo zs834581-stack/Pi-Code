@@ -15,6 +15,7 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { HarnessComponentSpec, HarnessSettings } from "./rsi-harness-surface.ts";
+import type { CaseOutcome } from "./rsi-regret.ts";
 
 export const LEDGER_FILE = "ledger.jsonl";
 
@@ -33,6 +34,12 @@ export interface LedgerEntry {
 	reason: string;
 	/** ② optional task-free behavioral contrast from a measured round. */
 	contrast?: string;
+	/**
+	 * Per-case outcome of a measured round (ids and pass counts, never prompt
+	 * text). The next round turns this into a regret bundle: which cases the
+	 * edit broke, and which it left unsolved.
+	 */
+	cases?: CaseOutcome[];
 	/** ⑤ optional adoption semantics tag on accepted rounds. */
 	adoption?: string;
 }
