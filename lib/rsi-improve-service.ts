@@ -13,6 +13,7 @@ import { checkCannotFail } from "./rsi-eval-provenance.ts";
 import { admitPropositions, propositionsFromItems } from "./rsi-adversarial.ts";
 import { createCompletionRefuter } from "./rsi-refuter.ts";
 import { readParentBaseline, recordLineage } from "./rsi-genealogy";
+import { claimImproveLock } from "./rsi-improve-lock";
 import { tryClaimImprovementCwd } from "./rsi-jobs";
 import { createGuardrail, resolveGuardrailConfig } from "./rsi-guardrail";
 import { recordHarnessPreflightFailure, runHarnessImprovement, type HarnessImproveReport } from "./rsi-harness-improve";
@@ -169,9 +170,24 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 			message: "an improvement round is already running for this project",
 		};
 	}
+	// The in-process claim cannot see the agent process (or a second app window),
+	// so the round also takes the on-disk claim. Without it both processes replay
+	// against their own baseline and write the same components: the later backup
+	// overwrites the earlier one and `applied.json` describes the wrong round.
+	const disk = claimImproveLock(options.dir, options.cwd);
+	if (disk.kind === "busy") {
+		release();
+		const who = disk.owner === undefined ? "" : ` (pid ${disk.owner.pid})`;
+		return {
+			ok: false,
+			status: "skipped",
+			message: `another process is already improving this project${who}`,
+		};
+	}
 	try {
 		return await runImproveForProjectInner(options);
 	} finally {
+		if (disk.kind === "held") disk.release();
 		release();
 	}
 }

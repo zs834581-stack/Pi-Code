@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { replaceFileAtomicSync } from "./atomic-file";
+import { replaceFileAtomicSync } from "./atomic-file.ts";
+import { withStoreLock } from "./pi-rsi/lock.ts";
 import { openSessionManager, resolveSessionPath } from "./session-reader";
 import { loadEvalTasks, validateTask } from "./pi-rsi/improve/evalset";
 import type { Check, EvalSplit, EvalTask } from "./pi-rsi/improve/types";
@@ -298,19 +299,36 @@ async function assertSealedSetIntact(existing: readonly EvalTask[], dir: string)
 }
 
 /**
- * Serialise appends within this process. Several auto-learn triggers and the
- * evals API call this concurrently (fire-and-forget `void ... .catch()`);
- * without a chain they all read the same snapshot, generate the same id and
- * both append, which makes `loadEvalTasks` reject the entire store as
- * `duplicate eval id`. Cross-process contention remains best-effort, as for
- * the rest of the RSI ledgers.
+ * Serialise eval writes, in this process and across processes.
+ *
+ * Two layers, because they close different windows:
+ *
+ * - The promise chain keeps concurrent callers inside one process from reading
+ *   the same snapshot, generating the same id and both appending (which makes
+ *   `loadEvalTasks` reject the whole store as `duplicate eval id`).
+ * - `.lock` under the evals directory is an exclusive `mkdir` shared with every
+ *   other process. The agent process solidifies a session while the server
+ *   process serves the evals panel; each append is a read-modify-*replace* of a
+ *   whole `.jsonl`, so without the file lock the later replace silently drops
+ *   the other process's line. The window is short (read + one rename), hence the
+ *   short wait: a writer that cannot get the lock in ten seconds reports a
+ *   retryable failure instead of stalling a replay.
+ *
+ * Readers do not take it: every rewrite is an atomic replace, so `loadEvalTasks`
+ * always sees a complete file, old or new. A round that loses a case to a
+ * concurrent delete between snapshot and replay is a separate, pre-existing
+ * condition — this lock only stops writers from losing each other's work.
  */
-let appendChain: Promise<unknown> = Promise.resolve();
+let evalWriteChain: Promise<unknown> = Promise.resolve();
 
-function serializedAppend<T>(work: () => Promise<T>): Promise<T> {
-	const run = appendChain.then(work, work);
-	appendChain = run.then(() => undefined, () => undefined);
+function serializedEvalWrite<T>(work: () => Promise<T>): Promise<T> {
+	const run = evalWriteChain.then(work, work);
+	evalWriteChain = run.then(() => undefined, () => undefined);
 	return run;
+}
+
+function withEvalWriteLock<T>(dir: string, work: () => Promise<T>): Promise<T> {
+	return withStoreLock(evalsDir(dir), work, { waitMs: 10_000, staleMs: 30_000, pollMs: 25 });
 }
 
 /** Append one eval task as a JSON line, rejecting duplicate ids and malformed tasks. */
@@ -319,7 +337,7 @@ export function appendEvalTask(
 	task: EvalTask,
 	file: string = SOLIDIFIED_EVALS_FILE,
 ): Promise<string> {
-	return serializedAppend(() => appendEvalTaskLocked(dir, task, file));
+	return serializedEvalWrite(() => withEvalWriteLock(dir, () => appendEvalTaskLocked(dir, task, file)));
 }
 
 async function appendEvalTaskLocked(
@@ -684,6 +702,13 @@ export function sessionDigestPreview(entries: readonly TranscriptEntry[], maxCha
  * cases can both be deleted from the UI.
  */
 export async function deleteEvalTask(dir: string, id: string): Promise<boolean> {
+	// A deletion is the same read-modify-*replace* as an append: without both
+	// layers a concurrent solidify can append a line that this rewrite drops, or
+	// the delete's rewrite publishes a file the append was still building.
+	return serializedEvalWrite(() => withEvalWriteLock(dir, () => deleteEvalTaskLocked(dir, id)));
+}
+
+async function deleteEvalTaskLocked(dir: string, id: string): Promise<boolean> {
 	// R13: a frozen sealed case can never be deleted, and no deletion is allowed
 	// while the sealed set is not intact.
 	const store = await readEvalStore(dir);
@@ -726,7 +751,9 @@ export async function deleteEvalTask(dir: string, id: string): Promise<boolean> 
 			kept.push(line);
 		}
 		if (removed) {
-			await writeFile(path, kept.join("\n"), "utf8");
+			// Atomic replace, like the append path: a reader mid-scan must not see a
+			// truncated store, and a crash must not leave one behind.
+			replaceFileAtomicSync(path, kept.join("\n"));
 			return true;
 		}
 	}

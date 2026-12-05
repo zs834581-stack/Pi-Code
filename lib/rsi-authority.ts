@@ -11,8 +11,9 @@
  * so the loop cannot grant itself authority.
  */
 
-import { appendFile, mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rename, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
+import { replaceFileAtomicSync } from "./atomic-file.ts";
 import { restoreComponents } from "./rsi-harness-surface.ts";
 import type { HarnessComponentSpec, HarnessSettings } from "./rsi-harness-surface.ts";
 
@@ -248,10 +249,12 @@ export async function rollbackHarnessImprovement(options: {
 			})),
 		);
 		await restoreComponents(records);
-		await writeFile(
+		// Same reason as the promotion write: a reader may hold this file while the
+		// rollback marks it, and a truncated record would erase the audit trail of
+		// what was applied instead of just adding `rolledBack`.
+		replaceFileAtomicSync(
 			appliedPath,
 			`${JSON.stringify({ ...previous, rolledBack: true, rolledBackAt: new Date().toISOString() }, null, 2)}\n`,
-			"utf8",
 		);
 		const reason = options.reason ?? "manual rollback";
 		await recordAudit(options.dir, {

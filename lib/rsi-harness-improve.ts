@@ -19,6 +19,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { NOISE_SIGMAS } from "./pi-rsi/improve/gate.ts";
+import { replaceFileAtomicSync } from "./atomic-file.ts";
 import { decideImprovementWithSoftHurt, hurtRateOf } from "./rsi-soft-hurt.ts";
 import { caseVerdict, evaluatePartial, isPartial, type CaseDetail } from "./rsi-eval-partial.ts";
 import { checkSurface } from "./rsi-guardrail.ts";
@@ -1854,7 +1855,12 @@ export async function runHarnessImprovement(
 			const result = await writeComponentBody(spec, candidate[spec.id] ?? "");
 			written.push({ id: spec.id, path: result.spec.path, hash: result.hash });
 		}
-		await writeFile(
+		// Atomic replace: readers (`rsi-regression`, `rsi-prompt-regression`,
+		// `rsi-authority` rollback) parse this file while a round may be promoting,
+		// and a truncated JSON there silently drops one settle instead of failing
+		// loudly. The crash case matters too: a half-written record has no backup
+		// to resolve a later rollback against.
+		replaceFileAtomicSync(
 			join(root, "applied.json"),
 			`${JSON.stringify({
 				id,
@@ -1870,7 +1876,6 @@ export async function runHarnessImprovement(
 				cwd: options.cwd,
 				...(report.model === undefined ? {} : { model: report.model }),
 			}, null, 2)}\n`,
-			"utf8",
 		);
 	} catch (error) {
 		await restoreComponents(backups);

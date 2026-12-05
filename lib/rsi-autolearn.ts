@@ -17,7 +17,7 @@
  * This file is fork glue, deliberately outside lib/pi-rsi/: it must not import
  * rsi-config (that would create a cycle), and it never touches the vendored tree.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runRsiTask } from "./scheduled-tasks/rsi-runner";
 import { runImproveForProject } from "./rsi-improve-service";
@@ -205,8 +205,11 @@ export function evaluateRule(
 	// before the split carry a `lastRunAt` that no longer advances, so it blocks
 	// at most one extra window after the upgrade instead of double-running.
 	const scoped = state[autoLearnStateKey(rule.id, ctx.cwd)];
+	// A capability budget is shared across rules that do the same work; the count
+	// below stays per rule, so two improve rules still get their own daily caps.
+	const shared = state[autoLearnCooldownKey(rule.id, rule.action, ctx.cwd)];
 	const legacy = state[rule.id];
-	const lastRunAt = newestIso(scoped?.lastRunAt, legacy?.lastRunAt);
+	const lastRunAt = newestIso(scoped?.lastRunAt, shared?.lastRunAt, legacy?.lastRunAt);
 	if (lastRunAt !== undefined) {
 		const elapsedMin = (ctx.now.getTime() - new Date(lastRunAt).getTime()) / 60_000;
 		// A clock rollback leaves lastRunAt in the future. Treating that as
@@ -236,6 +239,24 @@ export function evaluateRule(
  */
 export function autoLearnStateKey(ruleId: string, cwd: string): string {
 	return `${ruleId}@${projectKey(cwd)}`;
+}
+
+/**
+ * Actions that spend one shared *capability* budget instead of a per-rule habit.
+ *
+ * `improve-on-task` and `improve-on-session` can both be enabled, and with a
+ * per-rule key each opened its own 30-minute window: one project could start 90
+ * rounds a day (30 + 60) where the intent was 30. Both replay the same eval set
+ * and rewrite the same components, so the second round cannot learn anything the
+ * first did not already measure — it only burns replay budget and flips
+ * `applied.json` between two baselines. The key deliberately does not start with
+ * a rule id, so `latestRunEntry` (and the status report built on it) never
+ * mistakes it for a rule.
+ */
+const SHARED_COOLDOWN_ACTIONS: ReadonlySet<RsiAutoLearnAction> = new Set<RsiAutoLearnAction>(["improve"]);
+
+export function autoLearnCooldownKey(ruleId: string, action: RsiAutoLearnAction, cwd: string): string {
+	return SHARED_COOLDOWN_ACTIONS.has(action) ? `improve@${projectKey(cwd)}` : autoLearnStateKey(ruleId, cwd);
 }
 
 function newestIso(...values: Array<string | undefined>): string | undefined {
@@ -472,12 +493,17 @@ export function recordAutoLearnOutcome(
 function recordRun(state: AutoLearnState, rule: RsiAutoLearnRule, ctx: RuleContext): void {
 	const key = autoLearnStateKey(rule.id, ctx.cwd);
 	const day = dayKey(ctx.now);
+	const at = ctx.now.toISOString();
 	const prev = state[key];
-	if (prev?.day === day) {
-		state[key] = { lastRunAt: ctx.now.toISOString(), day, count: (prev.count ?? 0) + 1 };
-	} else {
-		state[key] = { lastRunAt: ctx.now.toISOString(), day, count: 1 };
-	}
+	state[key] = prev?.day === day
+		? { lastRunAt: at, day, count: (prev.count ?? 0) + 1 }
+		: { lastRunAt: at, day, count: 1 };
+	// Stamp the shared window too, so the *other* rule that spends the same
+	// capability sees this run. Its own entry keeps the per-rule count (and the
+	// `lastRunAt` the status report reads), which is why both are written.
+	const sharedKey = autoLearnCooldownKey(rule.id, rule.action, ctx.cwd);
+	if (sharedKey === key) return;
+	state[sharedKey] = { ...(state[sharedKey] ?? {}), lastRunAt: at };
 }
 
 /**
