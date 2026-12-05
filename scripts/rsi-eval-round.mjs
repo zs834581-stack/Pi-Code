@@ -71,9 +71,16 @@ if (!dry) {
 	await ensureContractEvals(rsiDir, { cwd, epoch: await contractEpoch(rsiDir) }).catch((error) => {
 		console.warn(`contract probes skipped: ${error instanceof Error ? error.message : error}`);
 	});
-	await ensureProbeEvals(rsiDir).catch((error) => {
+	const probes = await ensureProbeEvals(rsiDir).catch((error) => {
 		console.warn(`practice probes skipped: ${error instanceof Error ? error.message : error}`);
+		return undefined;
 	});
+	// A gate case written into probes.jsonl is demoted to train in place, which
+	// silently removes it from the win count. Say so instead of letting the round
+	// look like it scored the probes it never scored.
+	if (probes?.demoted !== undefined && probes.demoted.length > 0) {
+		console.warn(`practice probes demoted out of gate: ${probes.demoted.join(", ")} (gate cases belong in evals/trace-probes.jsonl)`);
+	}
 	derived = await deriveExperienceCases({
 		dir: rsiDir,
 		cwd,

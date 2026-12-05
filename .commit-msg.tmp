@@ -1,0 +1,14 @@
+fix(rsi): stop the proposer deleting the managed contract block
+
+Round 12 spent a full scored round emptying the project-contract section and
+measured +0.0% (14/36 both arms): the proposer was told to prune a low-yield
+component and deleted the block the pipeline regenerates from the workspace.
+Two cases that answer from those facts regressed, and deleting regenerated
+facts can never be a durable improvement.
+
+- restoreContractBlock() puts the managed section back at the front of the body
+  and the round says so (`contractRestored`, plus a note on the gate reason).
+- the practice-probe store now reports what it demoted: a gate case hand-added
+  to evals/probes.jsonl was rewritten to `train` in place, so three new
+  skill-first probes silently stopped counting towards `wins` while the round
+  looked like it scored them. Gate cases belong in evals/trace-probes.jsonl.

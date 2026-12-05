@@ -180,26 +180,38 @@ async function readExistingIds(dir: string): Promise<string[]> {
  * Older installs seeded these with split `gate`. Demote once, in place, so the
  * gate stops counting cases the skill cannot influence.
  */
-async function demoteSplit(path: string, text: string): Promise<void> {
+/**
+ * Keep `probes.jsonl` a train-only store: a practice probe is a regression
+ * guard, not a case the gate decides on.
+ *
+ * Returns the ids it moved, because a silent demotion hides intent: a gate case
+ * hand-added to this file (whose trace rule lives in `contracts/`) stops counting
+ * towards `wins` without any message, and the round then looks like it measured
+ * six probes when it measured two. Gate cases belong in `trace-probes.jsonl`.
+ */
+async function demoteSplit(path: string, text: string): Promise<string[]> {
 	const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
 	let changed = false;
+	const demoted: string[] = [];
 	const next: string[] = [];
 	for (const line of lines) {
 		try {
-			const task = JSON.parse(line) as { split?: string };
+			const task = JSON.parse(line) as { id?: string; split?: string };
 			if (task.split !== "train") {
 				task.split = "train";
 				changed = true;
+				if (typeof task.id === "string") demoted.push(task.id);
 			}
 			next.push(JSON.stringify(task));
 		} catch {
 			next.push(line);
 		}
 	}
-	if (!changed) return;
+	if (!changed) return demoted;
 	const tmp = `${path}.${process.pid}.tmp`;
 	await writeFile(tmp, `${next.join("\n")}\n`, "utf8");
 	await rename(tmp, path);
+	return demoted;
 }
 
 export interface ProbeReport {
@@ -208,6 +220,8 @@ export interface ProbeReport {
 	skipped: "exists" | "no-candidates" | undefined;
 	tasks: EvalTask[];
 	families: string[];
+	/** Cases this pass moved out of `gate`; non-empty means misplaced evidence. */
+	demoted?: string[];
 }
 
 /**
@@ -231,8 +245,8 @@ export async function ensureProbeEvals(
 		existingText = undefined;
 	}
 	if (existingText !== undefined && existingText.trim().length > 0) {
-		if (options.dryRun !== true) await demoteSplit(target, existingText);
-		return { dir, written: 0, skipped: "exists", tasks: [], families: [] };
+		const demoted = options.dryRun === true ? [] : await demoteSplit(target, existingText);
+		return { dir, written: 0, skipped: "exists", tasks: [], families: [], ...(demoted.length === 0 ? {} : { demoted }) };
 	}
 	const existing = new Set(await readExistingIds(evals));
 	const tasks = probePack(options.limit).filter((task) => !existing.has(task.id));

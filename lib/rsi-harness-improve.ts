@@ -242,6 +242,12 @@ export interface HarnessImproveReport {
 	}>;
 	/** ⑤ adoption semantics: a promoted harness is selected, not proven optimal. */
 	adoption?: string;
+	/**
+	 * The proposal deleted the pipeline-owned project-contract block and it was
+	 * put back. Deleting it can never be a durable improvement, so a round that
+	 * did it measured an empty body against a full one.
+	 */
+	contractRestored?: boolean;
 	/** Which gate claims survived provenance admission, and what changed. */
 	admission?: { admitted: number; demoted: number; promoted: number };
 	/**
@@ -702,9 +708,11 @@ async function proposeBodies(options: {
 	bodies: Record<string, string>;
 	hypothesis: string;
 	strength: Array<RuleStrength & { id: string; rewritten: boolean }>;
+	contractRestored: boolean;
 }> {
 	const bodies: Record<string, string> = { ...options.baseline };
 	const strength: Array<RuleStrength & { id: string; rewritten: boolean }> = [];
+	let contractRestored = false;
 	for (const spec of options.specs) {
 		if (!options.targets.includes(spec.id)) continue;
 		const input: ProposeInput = {
@@ -787,14 +795,57 @@ async function proposeBodies(options: {
 		// (a model copying the file it was shown, an old draft, a pasted report)
 		// used to abort the whole round inside `encodeHarnessBundle`. Markers are
 		// not content, so drop those lines and keep the edit.
-		bodies[spec.id] = sanitizeBody(next);
+		const sanitized = sanitizeBody(next);
+		const restored = restoreContractBlock(input.current, sanitized);
+		if (restored !== undefined) contractRestored = true;
+		bodies[spec.id] = restored ?? sanitized;
 		strength.push({ id: spec.id, ...grade, rewritten });
 	}
 	return {
 		bodies,
 		hypothesis: `focused change on ${options.targets.join("+") || "bundle"}`,
 		strength,
+		contractRestored,
 	};
+}
+
+/**
+ * The project-contract block is rendered by the pipeline from the workspace, not
+ * written by the proposer. Deleting it can never be a durable improvement (it
+ * comes back next round) and it silently removes the facts several cases answer
+ * from: round 12 spent a full scored round emptying it, measured +0.0%, and
+ * regressed two cases that read the workspace facts.
+ *
+ * A proposal that drops it gets it back, at the front of the body. Returns
+ * `undefined` when there is nothing to restore (no block before, or the proposal
+ * kept it).
+ */
+export function restoreContractBlock(current: string, next: string): string | undefined {
+	const block = contractBlockOf(current);
+	if (block === undefined || block.length === 0) return undefined;
+	if (next.includes("<!-- contract-epoch:")) return undefined;
+	return `${block}\n\n${next.replace(/^\n+/, "")}`;
+}
+
+/** The managed contract section of a component body, markers excluded. */
+function contractBlockOf(text: string): string | undefined {
+	const lines = text.split(/\r?\n/);
+	const start = lines.findIndex((line) => line.startsWith("<!-- contract-epoch:"));
+	if (start < 0) return undefined;
+	let end = lines.length;
+	for (let index = start + 1; index < lines.length; index += 1) {
+		const line = lines[index] ?? "";
+		if (line.includes("rsi-harness:end")) {
+			end = index;
+			break;
+		}
+		// The block's own subsections are `###`; the next `##` starts other content.
+		if (/^##\s/.test(line) && !/^##\s+Project contract\s*$/.test(line)) {
+			end = index;
+			break;
+		}
+	}
+	return lines.slice(start, end).join("\n").trimEnd();
 }
 
 /** Verify each managed-block edit stays inside its declared surface. */
@@ -1585,7 +1636,8 @@ export async function runHarnessImprovement(
 			? `eval set load failed: ${evalLoadError}`
 			: timedOut
 				? `total timeout after ${options.config.totalTimeoutMs}ms`
-				: `${gate.reason}${admissionNote(admission)}${holdoutNote(holdout, options.sealedFloor)}${strengthNote(proposal.strength)}`,
+				: `${gate.reason}${admissionNote(admission)}${holdoutNote(holdout, options.sealedFloor)}${strengthNote(proposal.strength)}${proposal.contractRestored ? "; contract block restored (pipeline-owned)" : ""}`,
+		...(proposal.contractRestored ? { contractRestored: true } : {}),
 		...(holdout === undefined ? {} : {
 			holdout: {
 				sealed: holdout.sealed,
