@@ -1199,7 +1199,13 @@ export async function runHarnessImprovement(
 						if (firstSpawnError === undefined) firstSpawnError = outcome.spawnError;
 					}
 				} finally {
-					await workspace.cleanup();
+					// A scratch directory that cannot be removed is not a failed
+					// measurement. On Windows a runner process can still hold a
+					// handle when the case ends, and `rm` then throws EBUSY — which
+					// used to abort the whole round and discard the scores of every
+					// case already replayed. Retry once, then leave the directory to
+					// the OS temp cleaner: the round's numbers are already counted.
+					await workspace.cleanup().catch(() => workspace.cleanup().catch(() => undefined));
 				}
 			}
 		}

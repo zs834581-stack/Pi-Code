@@ -316,8 +316,12 @@ export async function prepareReplayWorkspace(options: {
 	tmpRoot?: string;
 }): Promise<ReplayWorkspace> {
 	const scratch = await mkdtemp(join(options.tmpRoot ?? tmpdir(), "rsi-eval-"));
+	// Contract: cleanup never throws. The scratch copy is disposable, and on
+	// Windows a replay process can hold a handle past the case's end, so `rm`
+	// raises EBUSY. Letting that escape turns one unreclaimable temp directory
+	// into a failed round — the leftovers are the OS temp cleaner's problem.
 	const cleanup = async (): Promise<void> => {
-		await rm(scratch, { recursive: true, force: true });
+		await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
 	};
 	const fixtureCwd = fixtureDirFor(options.dir, options.task.id);
 	if (fixtureCwd !== undefined && (await isDir(fixtureCwd))) {
