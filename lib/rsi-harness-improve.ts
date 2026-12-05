@@ -1034,16 +1034,27 @@ export async function runHarnessImprovement(
 	// without this the proposer restarts from an empty component every round.
 	const nearMiss = await nearMissEvidence(options.rsiDir, ledger, settings.ledger.window);
 	const proposerEvidence = [positive, nearMiss.text].filter((part) => part.length > 0).join("\n\n");
-	const proposal = await proposeBodies({
-		specs,
-		baseline,
-		targets,
-		negative,
-		positive: proposerEvidence,
-		experience: experienceByComponent,
-		pruned,
-		deps,
-	});
+	// A proposer that cannot reach the model used to escape as an uncaught stack
+	// trace: `npm run rsi:round` died with a `429` and no ledger line, so the
+	// round looked like a crash instead of a transport fault. Record it as a
+	// preflight failure (empty hypothesis, so it never reads as a falsified
+	// direction) and let the retry queue own it.
+	let proposal: Awaited<ReturnType<typeof proposeBodies>>;
+	try {
+		proposal = await proposeBodies({
+			specs,
+			baseline,
+			targets,
+			negative,
+			positive: proposerEvidence,
+			experience: experienceByComponent,
+			pruned,
+			deps,
+		});
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return earlyFailure(`proposer unavailable before replay (${message})`);
+	}
 	const candidate = proposal.bodies;
 
 	// Trajectory probes are derived from the same workspace contract as the text

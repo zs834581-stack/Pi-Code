@@ -43,10 +43,15 @@ export function scopedProposalInstruction(): string {
 		"When the change is a rule the agent must follow, write an executable prerequisite, not advice:",
 		"- state the obligation with 必须/禁止/不得; never 建议/尽量/可以考虑/视情况/如果需要;",
 		"- name the exact first action — tool name and file path — and forbid every command or edit before it;",
-		"- resolve the obvious conflict in the same paragraph: when the user says 直接开始/不要先问, the first read still happens first;",
-		"- name the wrong behaviour once (e.g. 先 `ls` 再读技能), so the rule can be checked against a run;",
+		"- resolve the obvious conflict without quoting anyone: a user who asks to start immediately still gets the prerequisite first; state the trigger in your own words;",
+		"- name the wrong behaviour once in your own words (e.g. listing files before reading the skill), so the rule can be checked against a run;",
 		"- give every condition its trigger; \"in some cases\" is not a rule.",
 		"Prefer a short numbered list over prose, and leave untouched paragraphs as they are.",
+		// A proposal that quotes a sentence from the evidence is rejected by the
+		// leakage screen before any replay, so quoting costs the whole round. The
+		// earlier "do not include benchmark wording" line was read as a style note;
+		// say what happens instead.
+		"Never copy a sentence from the evidence or from any prompt: paraphrase, or the round is rejected as leakage before it is scored.",
 	].join("\n");
 }
 
