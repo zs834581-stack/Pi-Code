@@ -53,12 +53,17 @@ export interface AutoLearnRetryDeps {
  * these is a leftover from an older install, not a still-broken dataset:
  *   - eval overflow: the loader no longer has a physical line cap;
  *   - total timeout: the harness now fits the scored set to the wall clock,
- *     so a replay no longer re-runs an oversized round until it exhausts.
+ *     so a replay no longer re-runs an oversized round until it exhausts;
+ *   - scratch cleanup (`EBUSY ... rmdir ...rsi-eval-`): a replay could hold a
+ *     handle past its case, and the resulting `rm` failure aborted an otherwise
+ *     scored round. Cleanup now never throws (the scratch copy is disposable),
+ *     so this dead entry is a leftover, not a measurement failure.
  * Resource faults are included deliberately: with the one-shot revival of the
  * first version, an install that spent its single chance on eval overflow was
  * stranded the next time a (different) healed fault exhausted the queue.
  */
-export const HEALED_AUTOLEARN_FAULT = /eval task count exceeds maximum|total timeout after \d+ms/i;
+export const HEALED_AUTOLEARN_FAULT =
+	/eval task count exceeds maximum|total timeout after \d+ms|EBUSY: resource busy or locked, (?:rmdir|unlink|open) [^\n]*rsi-eval-/i;
 
 async function defaultEvalHealthy(dir: string): Promise<boolean> {
 	try {
