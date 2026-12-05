@@ -147,7 +147,7 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
   const [job, setJob] = useState<RsiJobInfo | null>(null);
 
   // Regression eval cases (the improvement flywheel's data entry point).
-  const [evals, setEvals] = useState<Array<{ id: string; prompt: string; checkType: string; cwd?: string; split?: string }>>([]);
+  const [evals, setEvals] = useState<Array<{ id: string; prompt: string; checkType: string; checkCount?: number; cwd?: string; split?: string }>>([]);
   const [evalsExpanded, setEvalsExpanded] = useState(false);
   const [experiencesExpanded, setExperiencesExpanded] = useState(false);
   const [evalsBusy, setEvalsBusy] = useState(false);
@@ -240,7 +240,7 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
       const response = await fetch("/api/rsi/evals", { cache: "no-store" });
       if (!response.ok) throw new Error(await readError(response));
       const body = await response.json() as {
-        tasks: Array<{ id: string; prompt: string; checkType: string; cwd?: string; split?: string }>;
+        tasks: Array<{ id: string; prompt: string; checkType: string; checkCount?: number; cwd?: string; split?: string }>;
         sealed?: SealedState;
         evalLoadError?: string;
       };
@@ -818,7 +818,12 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
             {visibleEvals.map((evalCase) => (
               <li key={evalCase.id} className="settings-rsi-eval-row">
                 <code className="settings-rsi-id">{evalCase.id}</code>
-                <span className="settings-rsi-eval-type">{evalCase.checkType}</span>
+                <span className="settings-rsi-eval-type">
+                  {evalCase.checkType}
+                  {(evalCase.checkCount ?? 1) > 1
+                    ? ` ${t("rsi.evalCheckCount", { count: String(evalCase.checkCount) })}`
+                    : ""}
+                </span>
                 <span className={`settings-rsi-eval-split settings-rsi-eval-split-${evalCase.split ?? "train"}`}>
                   {t(`rsi.evalSplit${(evalCase.split ?? "train").replace(/^\w/, (c) => c.toUpperCase())}`)}
                 </span>

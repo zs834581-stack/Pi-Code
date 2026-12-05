@@ -8,7 +8,14 @@ import {
 	solidifySessionIntoEvalDetailed,
 } from "@/lib/rsi-eval-ingest";
 import { freezeSealed, SealedFrozenError } from "@/lib/rsi-sealed-lock";
-import type { Check, EvalSplit, EvalTask } from "@/lib/pi-rsi/improve/types";
+import {
+	checksOf,
+	mergeChecks,
+	sameConjunction,
+	validateChecks,
+	type CheckedTask,
+} from "@/lib/rsi-eval-partial";
+import type { Check, EvalSplit } from "@/lib/pi-rsi/improve/types";
 
 const SPLITS: readonly EvalSplit[] = ["train", "gate", "sealed"];
 
@@ -93,9 +100,21 @@ function parseCheck(body: Record<string, unknown>): Check | undefined {
 	return undefined;
 }
 
+/**
+ * Parse the optional `checks` array. A malformed array is a request error, not
+ * something to silently drop: the caller asked for a graded case.
+ */
+function parseChecks(body: Record<string, unknown>): { checks?: Check[]; error?: string } {
+	if (body.checks === undefined) return {};
+	try {
+		return { checks: validateChecks(body.checks, "checks") };
+	} catch (error) {
+		return { error: error instanceof Error ? error.message : String(error) };
+	}
+}
+
 /** Serializable view of the frozen sealed evaluator (R13). */
-async function sealedView(dir: string) {
-	const integrity = await readSealedIntegrity(dir);
+async function sealedView(dir: string) {	const integrity = await readSealedIntegrity(dir);
 	return {
 		frozen: integrity.frozen,
 		count: integrity.count,
@@ -119,6 +138,7 @@ export async function GET() {
 				id: task.id,
 				prompt: task.prompt,
 				checkType: task.check.type,
+				checkCount: checksOf(task).length,
 				cwd: task.cwd,
 				split: task.split ?? "train",
 			})),
@@ -139,14 +159,20 @@ export async function POST(req: Request) {
 	}
 	if (!isRecord(body)) return errorResponse("Expected a JSON object");
 	const dir = rsiDir();
+	const parsedChecks = parseChecks(body);
+	if (parsedChecks.error !== undefined) return errorResponse(parsedChecks.error);
 
 	try {
 		// Session mode: derive the prompt from a completed session.
 		if (typeof body.sessionId === "string" && body.sessionId.length > 0) {
 			const check = parseCheck(body);
+			if (check !== undefined && parsedChecks.checks !== undefined && !sameConjunction(parsedChecks.checks, check)) {
+				return errorResponse("check is not the conjunction of checks");
+			}
 			const { task, created, skipped } = await solidifySessionIntoEvalDetailed(dir, {
 				sessionId: body.sessionId,
 				...(check ? { check } : {}),
+				...(parsedChecks.checks === undefined ? {} : { checks: parsedChecks.checks }),
 				...(body.autoRubric === true ? { autoRubric: true } : {}),
 				...(typeof body.id === "string" && body.id.length > 0 ? { id: body.id } : {}),
 				...(typeof body.cwd === "string" && body.cwd.length > 0 ? { cwd: body.cwd } : {}),
@@ -159,13 +185,19 @@ export async function POST(req: Request) {
 		// Explicit mode: a fully specified eval task.
 		if (typeof body.id !== "string" || body.id.length === 0) return errorResponse("Missing id");
 		if (typeof body.prompt !== "string" || body.prompt.length === 0) return errorResponse("Missing prompt");
-		const check = parseCheck(body);
+		// A graded case may omit `check`; it is then the conjunction of `checks`.
+		const check = parseCheck(body)
+			?? (parsedChecks.checks === undefined ? undefined : mergeChecks(parsedChecks.checks));
 		if (check === undefined) return errorResponse("Missing or invalid check");
+		if (parsedChecks.checks !== undefined && !sameConjunction(parsedChecks.checks, check)) {
+			return errorResponse("check is not the conjunction of checks");
+		}
 		const split = parseSplit(body.split);
-		const task: EvalTask = {
+		const task: CheckedTask = {
 			id: body.id,
 			prompt: body.prompt,
 			check,
+			...(parsedChecks.checks === undefined ? {} : { checks: parsedChecks.checks }),
 			...(typeof body.cwd === "string" && body.cwd.length > 0 ? { cwd: body.cwd } : {}),
 			...(typeof body.timeoutMs === "number" ? { timeoutMs: body.timeoutMs } : {}),
 			...(split !== undefined ? { split } : {}),

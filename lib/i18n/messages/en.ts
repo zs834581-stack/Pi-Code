@@ -287,6 +287,7 @@ export const enLocale: LocalePlugin = {
     "rsi.evalsTitle": "Regression eval cases",
     "rsi.evalsDescription": "Feed the improvement flywheel. Solidify a completed session into a regression case so /rsi-improve has data to grade against (otherwise it promotes nothing).",
     "rsi.evalsEmpty": "No eval cases yet. Solidify a successful session below to start collecting regression data.",
+    "rsi.evalCheckCount": "· {count} checks",
     "rsi.evalsSolidifyTitle": "Solidify a session into an eval case",
     "rsi.evalsSessionId": "Session ID",
     "rsi.evalsSessionIdHint": "The id of a completed session (find it in the session sidebar)",

@@ -287,6 +287,7 @@ export const zhCNLocale: LocalePlugin = {
     "rsi.evalsTitle": "回归评测用例",
     "rsi.evalsDescription": "为改进飞轮提供数据。把一次已完成会话固化为回归用例，/rsi-improve 才有可评测的对象（否则它什么都不会采纳）。",
     "rsi.evalsEmpty": "还没有评测用例。在下方固化一次成功的会话，开始积累回归数据。",
+    "rsi.evalCheckCount": "· {count} 项判据",
     "rsi.evalsSolidifyTitle": "把会话固化为评测用例",
     "rsi.evalsSessionId": "会话 ID",
     "rsi.evalsSessionIdHint": "已完成会话的 id（可在会话侧栏中找到）",

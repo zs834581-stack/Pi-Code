@@ -435,6 +435,11 @@ export function uniqueEvalId(sessionId: string, existing: readonly EvalTask[]): 
 export interface SolidifyOptions {
 	sessionId: string;
 	check?: Check;
+	/**
+	 * P2b — graded checks for this case. `check` must equal their conjunction;
+	 * when `check` is omitted it is derived from them.
+	 */
+	checks?: Check[];
 	/** When no explicit check is given, draft a model_rubric from the session's final answer. */
 	autoRubric?: boolean;
 	cwd?: string;
@@ -502,6 +507,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * Distinct anchors the answer had to mention: filenames, URLs, errno codes.
+ * Shared by the binary and the partial extractors so the two can never disagree
+ * about which tokens are evidence.
+ */
+function anchorTokens(text: string): string[] {
+	const tokens = text.match(
+		/\b(?:[\w.-]+\.(?:js|ts|tsx|jsx|mjs|cjs|json|md|py|sh|yml|yaml|toml|ini|cfg|exe|dll|zip|tar|gz|log)|https?:\/\/[^\s)>\]]+|E[A-Z]{3,})\b/g,
+	) ?? [];
+	return [...new Set(tokens)]
+		.filter((value) => value.length >= 3 && value.length <= ASSERT_TOKEN_LIMIT && isErrorCode(value));
+}
+
+/**
  * Derive a deterministic check from a completed session's final answer.
  *
  * `autoRubric` used to store the whole answer as a model-graded rubric. A replay
@@ -545,12 +563,7 @@ export function extractDecidableCheck(answer: string): Check | undefined {
 	// passes, so the case cannot separate a better skill from the same skill.
 	// Requiring two distinct anchors makes a pass mean "the run reproduced both
 	// the artifact and the symptom", which a prompt-only tweak cannot fake.
-	const tokens = text.match(
-		/\b(?:[\w.-]+\.(?:js|ts|tsx|jsx|mjs|cjs|json|md|py|sh|yml|yaml|toml|ini|cfg|exe|dll|zip|tar|gz|log)|https?:\/\/[^\s)>\]]+|E[A-Z]{3,})\b/g,
-	) ?? [];
-	const anchors = [...new Set(tokens)]
-		.filter((value) => value.length >= 3 && value.length <= ASSERT_TOKEN_LIMIT && isErrorCode(value))
-		.slice(0, ASSERT_ANCHORS);
+	const anchors = anchorTokens(text).slice(0, ASSERT_ANCHORS);
 	if (anchors.length > 0) return { type: "assert", contains: anchors };
 
 	// 4. The first line of a fenced command block.
@@ -558,6 +571,23 @@ export function extractDecidableCheck(answer: string): Check | undefined {
 	if (command !== undefined && command.length > 0) return { type: "assert", contains: [command] };
 
 	return undefined;
+}
+
+/**
+ * P2b — the same decision as a graded rule, when the answer proves two anchors.
+ *
+ * Two independent anchors become two assertions, so a candidate that reproduces
+ * the artefact but not the symptom scores 0.5 instead of 0. The conjunction is
+ * exactly `extractDecidableCheck()`'s assert, which keeps the legacy `check`
+ * identical for old readers. Anything that cannot be split (a JSON-shape regex,
+ * ANSWER/WHY, a single command) stays binary.
+ */
+export function extractDecidableChecks(answer: string): Check[] | undefined {
+	const text = answer.trim();
+	if (text.length === 0) return undefined;
+	const anchors = anchorTokens(text).slice(0, ASSERT_ANCHORS);
+	if (anchors.length < 2) return undefined;
+	return anchors.map((anchor) => ({ type: "assert", contains: [anchor] }));
 }
 
 export async function solidifySessionIntoEvalDetailed(dir: string, opts: SolidifyOptions): Promise<SolidifyResult> {
@@ -573,13 +603,26 @@ export async function solidifySessionIntoEvalDetailed(dir: string, opts: Solidif
 	}
 
 	let check = opts.check;
+	let checks = opts.checks;
+	if (checks !== undefined) {
+		checks = validateChecks(checks, `solidify ${opts.sessionId}`);
+		if (check === undefined) {
+			check = mergeChecks(checks);
+			if (check === undefined) throw new Error("checks do not have a conjunction to use as the single check");
+		} else if (!sameConjunction(checks, check)) {
+			throw new Error("check is not the conjunction of checks");
+		}
+	}
 	if (check === undefined) {
 		if (opts.autoRubric === true) {
 			const answer = lastAssistantText(entries).slice(0, 2000);
-			check = extractDecidableCheck(answer) ?? {
-				type: "model_rubric",
-				rubric: `The agent's response should be consistent with the outcome of this reference run:\n${answer}`,
-			};
+			checks = extractDecidableChecks(answer);
+			check = (checks === undefined ? undefined : mergeChecks(checks))
+				?? extractDecidableCheck(answer)
+				?? {
+					type: "model_rubric",
+					rubric: `The agent's response should be consistent with the outcome of this reference run:\n${answer}`,
+				};
 		} else {
 			throw new Error("a check is required: pass check, or set autoRubric to draft one");
 		}
@@ -608,10 +651,11 @@ export async function solidifySessionIntoEvalDetailed(dir: string, opts: Solidif
 		? opts.id
 		: uniqueEvalId(opts.sessionId, existing);
 
-	const task: EvalTask = {
+	const task: CheckedTask = {
 		id,
 		prompt,
 		check,
+		...(checks === undefined ? {} : { checks }),
 		split,
 		...(opts.cwd === undefined ? {} : { cwd: opts.cwd }),
 		...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }),
