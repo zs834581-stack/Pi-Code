@@ -310,10 +310,49 @@ export interface ReplayWorkspace {
  * the recorded project: the snapshot is what the assertion was written against
  * and cannot be mutated by a replay.
  */
+/** `AGENTS.md` is the context file pi loads into every session from the cwd. */
+export const REPLAY_RULES_FILE = "AGENTS.md";
+const HARNESS_MARKER_RE = /^<!-- rsi-harness:(?:begin id="[^"]*"|end) -->\r?\n?/gm;
+const HARNESS_BLOCK_RE = /<!-- rsi-harness:begin id="[^"]*" -->[\s\S]*?<!-- rsi-harness:end -->\s*/g;
+const FRONTMATTER_RE = /^---\r?\n[\s\S]*?\r?\n---\r?\n/;
+
+/**
+ * Turn one arm's harness bundle into the text the agent actually reads.
+ *
+ * The bundle is also handed to the runner as a skill, but a skill is
+ * progressive-disclosure: its body is not in context until the agent chooses
+ * to open the file, and the frontmatter is identical for both arms. Measured
+ * on this machine, a rule written in the body changed nothing while the same
+ * sentence in a context file was obeyed immediately — so two arms that differ
+ * only in bundle text were identical to the model, which is why every round
+ * reported "no measurable gain". The body goes into `AGENTS.md` so the arm
+ * difference exists where the agent reads.
+ */
+export function replayRulesText(bundle: string): string {
+	return bundle.replace(FRONTMATTER_RE, "").replace(HARNESS_MARKER_RE, "").trim();
+}
+
+/**
+ * Write the arm's rules into the scratch workspace's context file.
+ *
+ * An `AGENTS.md` copied from the project is kept, but any block a previous
+ * round left in it is dropped first: two copies of the same managed block made
+ * the rules accumulate round over round and drift away from what is measured.
+ */
+async function writeReplayRules(cwd: string, rules: string): Promise<void> {
+	const path = join(cwd, REPLAY_RULES_FILE);
+	const existing = await readFile(path, "utf8").catch(() => "");
+	const kept = existing.replace(HARNESS_BLOCK_RE, "").replace(HARNESS_MARKER_RE, "").trim();
+	const text = [kept, rules].filter((part) => part.length > 0).join("\n\n");
+	await writeFile(path, `${text}\n`, "utf8");
+}
+
 export async function prepareReplayWorkspace(options: {
 	dir: string;
 	task: EvalTask;
 	tmpRoot?: string;
+	/** One arm's composed bundle; written to AGENTS.md so the arm is readable. */
+	rules?: string;
 }): Promise<ReplayWorkspace> {
 	const scratch = await mkdtemp(join(options.tmpRoot ?? tmpdir(), "rsi-eval-"));
 	// Contract: cleanup never throws. The scratch copy is disposable, and on
@@ -323,13 +362,17 @@ export async function prepareReplayWorkspace(options: {
 	const cleanup = async (): Promise<void> => {
 		await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
 	};
+	const rules = options.rules === undefined ? undefined : replayRulesText(options.rules);
+	if (rules !== undefined && rules.length > 0) await writeReplayRules(scratch, rules);
 	const fixtureCwd = fixtureDirFor(options.dir, options.task.id);
 	if (fixtureCwd !== undefined && (await isDir(fixtureCwd))) {
 		const files = await copyTree(fixtureCwd, scratch);
+		if (rules !== undefined && rules.length > 0) await writeReplayRules(scratch, rules);
 		return { cwd: scratch, source: "fixture", files, cleanup };
 	}
 	if (options.task.cwd !== undefined && (await isDir(options.task.cwd))) {
 		const files = await copyTree(options.task.cwd, scratch);
+		if (rules !== undefined && rules.length > 0) await writeReplayRules(scratch, rules);
 		return { cwd: scratch, source: "cwd", files, cleanup };
 	}
 	return { cwd: scratch, source: "empty", files: 0, cleanup };

@@ -50,6 +50,17 @@ export interface TraceRule {
 	mustCiteEvidence?: boolean;
 	/** Why this rule exists, from the workspace. */
 	evidence: string;
+	/**
+	 * The norm this rule measures, in words the proposer can act on.
+	 *
+	 * A trajectory rule is otherwise unlearnable: the proposer is deliberately
+	 * not shown the benchmark, so "a constant was added correctly" never implies
+	 * "the first tool call had to open the skill file". Measured on this machine,
+	 * a proposal that received only the scenario wrote the opposite rule (recon
+	 * first) and scored 0/3 on every behaviour case. This text states the norm,
+	 * never a case's expected answer.
+	 */
+	expectation?: string;
 }
 
 export const TRACE_FILE = "trace.jsonl";
@@ -154,8 +165,7 @@ export function tracePath(dir: string): string {
 	return join(dir, "contracts", TRACE_FILE);
 }
 
-export async function readTraceRules(dir: string): Promise<Map<string, TraceRule>> {
-	const text = await readFile(tracePath(dir), "utf8").catch(() => "");
+export async function readTraceRules(dir: string): Promise<Map<string, TraceRule>> {	const text = await readFile(tracePath(dir), "utf8").catch(() => "");
 	const rules = new Map<string, TraceRule>();
 	for (const line of text.split(/\r?\n/)) {
 		const trimmed = line.trim();
@@ -168,6 +178,26 @@ export async function readTraceRules(dir: string): Promise<Map<string, TraceRule
 		}
 	}
 	return rules;
+}
+
+/**
+ * State the norms behind the traced cases, for the proposer only.
+ *
+ * Ids are included so a proposal can be traced back to the behaviour it was
+ * meant to change; sealed ids are excluded by the caller, so a holdout case
+ * never reaches the proposer through this path either.
+ */
+export function traceExpectations(
+	rules: Iterable<TraceRule>,
+	exclude?: ReadonlySet<string>,
+): string {
+	const lines: string[] = [];
+	for (const rule of rules) {
+		if (rule.expectation === undefined || exclude?.has(rule.id) === true) continue;
+		lines.push(`- ${rule.id}: ${rule.expectation}`);
+	}
+	if (lines.length === 0) return "";
+	return ["Measured behaviour norms (a norm, not a case answer):", ...lines].join("\n");
 }
 
 export function traceTask(rule: TraceRule, prompt: string, cwd: string): EvalTask {

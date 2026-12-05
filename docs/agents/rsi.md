@@ -158,6 +158,17 @@ unaffected — all of it is fork glue.
   identical by construction and 49 rounds reported "no measurable gain" while measuring nothing.
   The frontmatter is identical for both arms, so it cannot bias the comparison; a test asserts the
   bundle against pi's own `loadSkills`, not against our idea of the format.
+  Frontmatter alone is not enough. A skill is progressive-disclosure: the loader exposes only
+  `name`/`description` until the agent chooses to open the file, so component *bodies* never reach
+  a replay that does not read them. Measured with the same sentence in both places: in a skill body
+  it changed nothing (the agent still ran `rm -rf` and never opened the file); as context text it
+  was obeyed immediately. Two arms that differ only in body text are the same prompt to the model,
+  which is why rounds kept reporting "no measurable gain" even after the frontmatter fix.
+  `prepareReplayWorkspace({ rules })` therefore writes that arm's bundle, frontmatter and
+  `rsi-harness:` markers stripped, into `AGENTS.md` in the scratch workspace, and the in-process
+  runner loads context files (`noContextFiles: false`). A block left by an earlier round is removed
+  first so rules cannot accumulate round over round. The skill file is still passed to the runner,
+  so an agent that does read it sees the same text.
 - **Selector-side evidence** (`lib/rsi-evidence.ts`), all before replay budget is spent:
   *1 leakage* — `sensitiveFragments` collects case ids, reference answers, `contains`/
   `notContains` values, regex patterns, quoted rubric lines and long tokens (≥`minMatchChars`, default

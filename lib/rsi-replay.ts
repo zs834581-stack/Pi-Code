@@ -157,7 +157,12 @@ async function defaultDeps(agentDir: string): Promise<InProcessReplayDeps> {
         agentDir: options.agentDir,
         noExtensions: true,
         noSkills: true,
-        noContextFiles: true,
+        // Context files stay on, unlike project skills. A skill body is only
+        // read when the agent decides to open it, so a measured object that
+        // lives only there never reaches the model: both arms scored the same
+        // and 49 rounds reported "no measurable gain". `AGENTS.md` is loaded
+        // automatically, which is where the harness now writes each arm.
+        noContextFiles: false,
         noThemes: true,
         noPromptTemplates: true,
         additionalSkillPaths: [options.skillPath],

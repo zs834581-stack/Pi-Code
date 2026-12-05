@@ -29,6 +29,7 @@ import {
 	ensureTraceEvals,
 	evaluateWithTrace,
 	readTraceRules,
+	traceExpectations,
 	traceInputFromContract,
 	type TraceRule,
 } from "./rsi-trace.ts";
@@ -916,6 +917,13 @@ export async function runHarnessImprovement(
 		}));
 	}
 	const sealedIds = await sealedCaseIds(options.rsiDir).catch(() => new Set<string>());
+	// A trajectory case is unlearnable from its scenario alone: the proposal that
+	// only saw "add an exported constant" wrote "recon with git status first",
+	// the opposite of the norm being measured. State the norms (never a case's
+	// expected answer), with sealed ids excluded.
+	const expectations = await readTraceRules(options.rsiDir)
+		.then((rules) => traceExpectations(rules.values(), sealedIds))
+		.catch(() => "");
 	const failedScenarios = await failureEvidence(options.rsiDir, { limit: 6, exclude: sealedIds }).catch(() => "");
 	// Directional regret goes first: a case the last edit *broke* is a stronger
 	// instruction than a direction rejected weeks ago. Prompts come from the eval
@@ -939,7 +947,7 @@ export async function runHarnessImprovement(
 		// one that produced the counts.
 		regret = regretEvidence(partitionRegret(lastCases, Math.max(3, options.config.runs)), prompts);
 	}
-	const negative = [regret, negativeEvidence(ledger, settings.ledger.window), failedScenarios]
+	const negative = [regret, expectations, negativeEvidence(ledger, settings.ledger.window), failedScenarios]
 		.filter((part) => part.length > 0)
 		.join("\n\n");
 	// ② positive mirror from past accepted rounds (task-free by construction).
@@ -1188,7 +1196,14 @@ export async function runHarnessImprovement(
 			for (let run = 0; run < runs; run += 1) {
 				if (calls >= options.config.maxCalls) return { passes, scores, attempted };
 				if (now().getTime() >= deadline) return { passes, scores, attempted };
-				const workspace = await prepareReplayWorkspace({ dir: options.rsiDir, task });
+				const workspace = await prepareReplayWorkspace({
+					dir: options.rsiDir,
+					task,
+					// The arm difference has to exist where the agent reads it: a skill
+					// body is progressive-disclosure, so bundle text alone made both
+					// arms identical to the model.
+					rules: arm === "baseline" ? baselineBundle : candidateBundle,
+				});
 				try {
 					const outcome = await deps.runner.run({
 						prompt: task.prompt,
