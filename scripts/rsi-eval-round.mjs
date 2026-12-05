@@ -26,14 +26,14 @@ import { resolve } from "node:path";
 import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url);
-const { runHarnessImprovement } = await jiti.import("../lib/rsi-harness-improve.ts");
+const { runHarnessImprovement, planScoringBudget } = await jiti.import("../lib/rsi-harness-improve.ts");
+const { readTraceRules } = await jiti.import("../lib/rsi-trace.ts");
 const { effectiveRsiSettings } = await jiti.import("../lib/rsi-config.ts");
 const { ensureContractEvals, contractEpoch } = await jiti.import("../lib/rsi-eval-contract.ts");
 const { ensureProbeEvals } = await jiti.import("../lib/rsi-eval-probes.ts");
 const { readEvalStore, dedupeEvalTasks, readSealedIntegrity } = await jiti.import("../lib/rsi-eval-ingest.ts");
 const { readProvenance, summarizeProvenance } = await jiti.import("../lib/rsi-eval-provenance.ts");
-const { deriveExperienceCases, readExperienceBindings } = await jiti.import("../lib/rsi-experience-case.ts");
-const { loadExperiences, experienceFilePath } = await jiti.import("../lib/pi-rsi/store.ts");
+const { deriveExperienceCases, readExperienceBindings } = await jiti.import("../lib/rsi-experience-case.ts");const { loadExperiences, experienceFilePath } = await jiti.import("../lib/pi-rsi/store.ts");
 
 const args = process.argv.slice(2);
 const dry = args.includes("--dry");
@@ -99,8 +99,26 @@ if (store.error !== undefined) console.log(`eval store error: ${store.error}`);
 console.log(`plan: ${tasks} case(s) × ${runs} run(s) × 2 arms ≈ ${tasks * runs * 2} replays, budget ${calls} calls / ${minutes} min, ${replayTimeout / 1000}s per replay`);
 
 if (dry) {
-	const scorable = [...gate, ...train].slice(0, tasks);
-	for (const task of scorable) console.log(`  would score ${task.id} [${task.split ?? "train"}] ${task.check.type}`);
+	// Ask the real planner, do not fake it: `[...gate, ...train].slice(0, tasks)`
+	// previewed a plan the round would never run (it ignored rank, the breadth
+	// quota and the call budget), so a wider gate set looked like it would score
+	// train cases when in fact it scored only gate cases.
+	const traced = new Set((await readTraceRules(rsiDir).catch(() => new Map())).keys());
+	const plan = planScoringBudget({
+		feedback: unique.filter((task) => task.split !== "sealed"),
+		heldOut: unique.filter((task) => task.split === "sealed"),
+		runs,
+		controlRuns: settings.harness.noise?.enabled === false ? 0 : (settings.harness.noise?.controlRuns ?? 2),
+		timeoutMs: replayTimeout,
+		totalTimeoutMs: minutes * 60_000,
+		maxCalls: calls,
+		maxCasesCap: tasks,
+		traced,
+		gate: settings.improve.gate,
+	});
+	for (const task of plan.feedback) console.log(`  would score ${task.id} [${task.split ?? "train"}] ${task.check.type}`);
+	const bySplit = plan.feedback.reduce((acc, task) => ({ ...acc, [task.split ?? "train"]: (acc[task.split ?? "train"] ?? 0) + 1 }), {});
+	console.log(`plan detail: ${plan.feedback.length} scored ${JSON.stringify(bySplit)}, ${plan.estimatedCalls} calls, ${plan.perCallMs}ms/call${plan.infeasible ? " — INFEASIBLE" : ""}`);
 	console.log("\nDry run: nothing was scored and no provenance was written.");
 	process.exit(0);
 }

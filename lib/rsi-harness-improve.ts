@@ -428,6 +428,43 @@ function caseRank(task: EvalTask, traced?: ReadonlySet<string>): number {
  * failed every round permanently. Keep the held-out cases — they are the gate's
  * integrity anchor — then gate cases, then train cases, up to the budget.
  */
+/**
+ * Order the non-sealed cases a budget-limited round can afford to score.
+ *
+ * Ranked by discriminative power first (see `caseRank`), then — when the budget
+ * cannot hold everything — with a breadth quota. Ranking alone let a widened
+ * gate set swallow the whole plan: `split === "gate"` breaks the tie against a
+ * train case of the same rank, so a store with 10 gate probes scored 10 gate
+ * probes and zero train cases. That measures the thing the edit aims at and
+ * nothing else, and a round's regressions only ever appear on cases the edit was
+ * *not* aimed at. Keep at least half of the scored slots for non-gate cases when
+ * any exist.
+ */
+function orderForBudget(
+	cases: readonly EvalTask[],
+	budget: number,
+	traced?: ReadonlySet<string>,
+): EvalTask[] {
+	const ranked = [...cases].sort((a, b) => caseRank(a, traced) - caseRank(b, traced) || a.id.localeCompare(b.id));
+	if (ranked.length <= budget || budget <= 0) return ranked.slice(0, Math.max(0, budget));
+	const gateSide = ranked.filter((task) => task.split === "gate");
+	// Breadth means "a case the edit was not aimed at that can still fail
+	// deterministically". A judged or inert train case cannot show collateral
+	// damage, so it must not consume a slot reserved for breadth.
+	const rest = ranked.filter((task) => task.split !== "gate" && caseRank(task, traced) < 8);
+	if (rest.length === 0) return ranked.slice(0, budget);
+	// Reserve half for breadth, then hand every unused slot back: a store with
+	// few gate cases must still fill the budget (the quota is a floor for the
+	// non-gate side, not a cap on how much can be scored).
+	const restQuota = Math.min(rest.length, Math.floor(budget / 2));
+	const gateQuota = Math.min(gateSide.length, budget - restQuota);
+	const left = Math.max(0, budget - gateQuota - restQuota);
+	const extraRest = Math.min(rest.length - restQuota, left);
+	const extraGate = Math.min(gateSide.length - gateQuota, left - extraRest);
+	return [...gateSide.slice(0, gateQuota + extraGate), ...rest.slice(0, restQuota + extraRest)]
+		.sort((a, b) => caseRank(a, traced) - caseRank(b, traced) || a.id.localeCompare(b.id));
+}
+
 export function selectEvalTasks(
 	tasks: readonly EvalTask[],
 	maxTasks: number,
@@ -443,8 +480,8 @@ export function selectEvalTasks(
 	const sealed = unique.filter((task) => task.split === "sealed");
 	const gate = unique.filter((task) => task.split === "gate");
 	const train = unique.filter((task) => task.split === undefined || task.split === "train");
-	const ordered = [...gate, ...train].sort((a, b) => caseRank(a, traced) - caseRank(b, traced) || a.id.localeCompare(b.id));
 	const budget = Math.max(maxTasks, sealed.length);
+	const ordered = orderForBudget([...gate, ...train], Math.max(1, budget - sealed.length), traced);
 	return { tasks: [...sealed, ...ordered].slice(0, budget), truncated: true };
 }
 
@@ -533,7 +570,7 @@ export function planScoringBudget(input: {
 	const budgetLimited = maxCases < input.feedback.length;
 	const feedback = infeasible ? []
 		: budgetLimited
-			? [...input.feedback].sort((a, b) => caseRank(a, input.traced) - caseRank(b, input.traced) || a.id.localeCompare(b.id)).slice(0, maxCases)
+			? orderForBudget(input.feedback, maxCases, input.traced)
 			: [...input.feedback];
 	return {
 		feedback,
