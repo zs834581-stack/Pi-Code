@@ -82,8 +82,12 @@ export function sanitizeAutoLearn(value: unknown): RsiAutoLearnConfig {
 		const maxPerDay = numberField(raw.maxPerDay, MIN_PER_DAY, MAX_PER_DAY);
 		if (maxPerDay !== undefined) rule.maxPerDay = maxPerDay;
 		if (rule.action === "improve") {
-			if (raw.proposalOnly === true) rule.proposalOnly = true;
-			if (raw.requireEvals === true) rule.requireEvals = true;
+			// An explicit `false` has to survive the write: the panel renders
+			// `requireEvals !== false`, so dropping the field makes the switch read
+			// as on after a reload while the engine (which tests `=== true`) has it
+			// off. Only a missing key means "unset", never `false`.
+			if (typeof raw.proposalOnly === "boolean") rule.proposalOnly = raw.proposalOnly;
+			if (typeof raw.requireEvals === "boolean") rule.requireEvals = raw.requireEvals;
 			if (typeof raw.rsiSkill === "string" && raw.rsiSkill.trim().length > 0) {
 				rule.rsiSkill = raw.rsiSkill.trim().slice(0, 120);
 			}

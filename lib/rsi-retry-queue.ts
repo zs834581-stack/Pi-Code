@@ -195,8 +195,10 @@ function sanitizeRule(raw: unknown): RsiAutoLearnRule | undefined {
 	};
 	if (typeof raw.cooldownMin === "number" && Number.isFinite(raw.cooldownMin)) rule.cooldownMin = clampInt(raw.cooldownMin, 0, 60 * 24 * 7);
 	if (typeof raw.maxPerDay === "number" && Number.isFinite(raw.maxPerDay)) rule.maxPerDay = clampInt(raw.maxPerDay, 1, 1000);
-	if (raw.proposalOnly === true) rule.proposalOnly = true;
-	if (raw.requireEvals === true) rule.requireEvals = true;
+	// Same rule as the config store: a snapshot must round-trip an explicit
+	// `false`, or a reloaded job silently reverts to the preset's default.
+	if (typeof raw.proposalOnly === "boolean") rule.proposalOnly = raw.proposalOnly;
+	if (typeof raw.requireEvals === "boolean") rule.requireEvals = raw.requireEvals;
 	if (typeof raw.rsiSkill === "string" && raw.rsiSkill.trim().length > 0) rule.rsiSkill = raw.rsiSkill.trim().slice(0, 120);
 	return rule;
 }
