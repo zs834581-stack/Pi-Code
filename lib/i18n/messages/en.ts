@@ -366,6 +366,7 @@ export const enLocale: LocalePlugin = {
     "rsi.impBaselineRate": "Baseline pass rate",
     "rsi.impCandidateRate": "Candidate pass rate",
     "rsi.impWins": "Wins",
+    "rsi.impPartialCases": "Graded cases",
     "rsi.impRegressions": "Regressions",
     "rsi.impRuns": "Replay runs",
     "rsi.impTasks": "Eval tasks",

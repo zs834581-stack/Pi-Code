@@ -63,6 +63,8 @@ interface ReportDetail {
 	id: string;
 	createdAt: string;
 	status: string;
+	/** How many scored cases were graded by `checks`; absent on binary-only rounds. */
+	partialCases?: number;
 	skill: string;
 	skillPath: string;
 	runs: number;
@@ -399,6 +401,12 @@ export function RsiImprovementsSection({ cwd }: { cwd?: string | null }) {
 											<span>{detail.summary.wins}</span>
 											<span>{t("rsi.impRegressions")}</span>
 											<span>{detail.summary.regressions}</span>
+											{(detail.partialCases ?? 0) > 0 && (
+												<>
+													<span>{t("rsi.impPartialCases")}</span>
+													<span>{detail.partialCases}</span>
+												</>
+											)}
 											<span>{t("rsi.impRuns")}</span>
 											<span>{detail.runs}</span>
 											<span>{t("rsi.impTasks")}</span>

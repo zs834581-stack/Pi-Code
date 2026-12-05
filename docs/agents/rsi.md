@@ -188,6 +188,28 @@ unaffected — all of it is fork glue.
   counts only), so the next proposal gets a regret bundle: the cases the last edit broke come first,
   with an instruction to narrow the offending rule (`only when …`) instead of deleting it, and the
   cases that failed both times follow. Sealed ids are dropped before that text is built.
+- **Partial credit** (`lib/rsi-eval-partial.ts`, P2a/P2b). A case may carry a fork-only `checks[]`
+  on disk; `check` stays required and must equal their conjunction, so the vendored loader, the
+  legacy `runImprovement` path and an older client all keep binary semantics. The vendored
+  `validateTask()` drops unknown keys, so `readEvalStore` mounts the field after the vendored load
+  and rejects a `check` that disagrees with its `checks`. Only `assert` checks are allowed (≤5):
+  regex/reference/rubric cannot be expressed as one equivalent `check`, and a rubric would multiply
+  judge calls. Scoring is `score = passed/checks` per run, the case score is its mean, and
+  `baselinePassRate`/`candidatePassRate` keep their names and become mean scores (identical for a
+  binary case). Two verdict rules deliberately coexist:
+  - a **binary** case keeps `Δpasses ≥ ceil(runs/2)` for wins *and* regressions — the calibrated
+    rule is not loosened, since that would promote noise on cases like baseline 1/3;
+  - a **partial** case wins by closing at least half the remaining gap (`2Δ ≥ runs − base`) and
+    regresses by losing at least half of the score it already had (`2·lost ≥ base`).
+  `wins`, `regressions`, `hurtRate` and the Soft-HURT trade all use these rules, and control runs /
+  `sealedScore` sum scores rather than pass counts (a case stuck at 0 full passes can still wobble
+  in score). Sealed hashes, provenance `artifactHash`, leakage screening, replay fixtures and
+  contract-probe comparison include `checks`; editing a sub-check invalidates the frozen/earned
+  evidence exactly like editing `check`. Auto-solidification writes `checks` when the answer proves
+  two distinct anchors (`extractDecidableChecks`, the legacy `check` is their conjunction), the
+  evals API accepts them and reports `checkCount`, and the panel shows `· N checks`. Existing cases
+  are **not** bulk-migrated: `node scripts/rsi-partial-preview.mjs` is a read-only diagnostic that
+  lists graded cases, splittable two-anchor asserts, and the last measured counts.
 - **Authority gate** (`lib/rsi-authority.ts`, `authority.jsonl`, `approvals/`). Independent of the
   score gate and checked after the backup exists: `leakageOk && noiseOk && costOk && editsOk &&
   guardrailOk && backupReady`, with mode `allow | deny | review`. `force` relaxes the vendored

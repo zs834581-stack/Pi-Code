@@ -180,6 +180,8 @@ export interface HarnessImproveReport {
 	 * Soft-HURT trade reads it.
 	 */
 	hurtRate?: number;
+	/** How many scored cases were graded by `checks` rather than all-or-nothing. */
+	partialCases?: number;
 	gateReason: string;
 	/** Present when the eval set could not be loaded; explains a zero-task round. */
 	evalLoadError?: string;
@@ -1272,6 +1274,7 @@ export async function runHarnessImprovement(
 	// the per-case record also lets the next round rank regressions above gaps.
 	const hurtRate = hurtRateOf(details, runCount);
 	const outcomes = caseOutcomes(details);
+	const partialCases = feedback.filter((task) => isPartial(task)).length;
 
 	// Scores built on failed graded checks are not a measurement of the
 	// candidate. Report the transport fault instead of a "no measurable gain"
@@ -1368,6 +1371,7 @@ export async function runHarnessImprovement(
 		score,
 		summary,
 		...(hurtRate > 0 ? { hurtRate } : {}),
+		...(partialCases > 0 ? { partialCases } : {}),
 		gateReason: evalLoadError !== undefined
 			? `eval set load failed: ${evalLoadError}`
 			: timedOut

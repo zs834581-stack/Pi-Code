@@ -114,7 +114,8 @@ function parseChecks(body: Record<string, unknown>): { checks?: Check[]; error?:
 }
 
 /** Serializable view of the frozen sealed evaluator (R13). */
-async function sealedView(dir: string) {	const integrity = await readSealedIntegrity(dir);
+async function sealedView(dir: string) {
+	const integrity = await readSealedIntegrity(dir);
 	return {
 		frozen: integrity.frozen,
 		count: integrity.count,

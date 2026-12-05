@@ -366,6 +366,7 @@ export const zhTWLocale: LocalePlugin = {
     "rsi.impBaselineRate": "基線通過率",
     "rsi.impCandidateRate": "候選通過率",
     "rsi.impWins": "勝出",
+    "rsi.impPartialCases": "部分分用例",
     "rsi.impRegressions": "回退",
     "rsi.impRuns": "回放輪數",
     "rsi.impTasks": "評測用例數",

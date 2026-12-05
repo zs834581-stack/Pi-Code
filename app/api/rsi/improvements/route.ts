@@ -172,6 +172,13 @@ interface LedgerEvidence {
 	round: number;
 }
 
+/**
+ * `report.json` is written by the harness path, which adds fork-only fields on
+ * top of the vendored `ImprovementReport` (partial-credit bookkeeping). Reading
+ * it through the narrower type would drop them from the response.
+ */
+type HarnessReportFile = ImprovementReport & { partialCases?: number; hurtRate?: number };
+
 function summaryLite(report: ImprovementReport): SummaryLite {
 	const summary = report.summary ?? EMPTY_SUMMARY;
 	return {
@@ -195,7 +202,7 @@ export async function GET(req: Request) {
 			if (!ID.test(id)) validateImprovementId(id);
 			const paths = isHarnessId(id) ? harnessPaths(dir, id) : improvementPaths(dir, id);
 			const [report, baseline, candidate, applied] = await Promise.all([
-				readJsonSafe<ImprovementReport>(paths.reportJson),
+				readJsonSafe<HarnessReportFile>(paths.reportJson),
 				readTextSafe(paths.baselinePath),
 				readTextSafe(paths.candidatePath),
 				readApplied(paths.appliedPath),
@@ -255,6 +262,7 @@ export async function GET(req: Request) {
 				durationMs: report.durationMs,
 				forced: report.forced,
 				summary: summaryLite(report),
+				...(report.partialCases === undefined ? {} : { partialCases: report.partialCases }),
 				tasksDetail: report.tasksDetail,
 				sealedSummary: report.sealedSummary,
 				sealedDetail: report.sealedDetail,

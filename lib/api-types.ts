@@ -1082,6 +1082,8 @@ export interface RsiImproveReportInfo {
     regressions: number;
     complete: boolean;
   };
+  /** Scored cases graded by `checks` (partial credit); absent on binary rounds. */
+  partialCases?: number;
   errors: string[];
 }
 
