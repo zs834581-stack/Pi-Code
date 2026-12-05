@@ -255,9 +255,10 @@ export interface HarnessImproveReport {
 	 * Size of the held-out exam this round actually scored. `shortfall` is set
 	 * when the store could not grow the holdout to `floor`: two sealed cases
 	 * decide almost nothing, so the round should say so instead of implying a
-	 * full exam.
+	 * full exam. `decisive` is the machine-readable half of that sentence —
+	 * `sealedScore` off an indecisive exam must never move the policy.
 	 */
-	holdout?: { sealed: number; floor: number; eligible?: number; shortfall?: string };
+	holdout?: { sealed: number; floor: number; eligible?: number; shortfall?: string; decisive?: boolean };
 }
 
 /**
@@ -283,8 +284,8 @@ function admissionNote(admission: {
 function holdoutNote(holdout: HoldoutResult | undefined, floor: number | undefined): string {
 	if (holdout === undefined) return "";
 	const target = floor ?? SEALED_FLOOR;
-	if (holdout.shortfall === undefined && holdout.sealed >= target) return "";
-	return `; holdout ${holdout.sealed}/${target} (${holdout.shortfall ?? "below floor"})`;
+	if (holdout.decisive) return "";
+	return `; holdout ${holdout.sealed}/${target} (${holdout.shortfall ?? "below floor"}; exam not decisive — sealed score cannot guard the policy)`;
 }
 
 /**
@@ -405,12 +406,20 @@ export async function archiveAbandonedRounds(
  *      wildcard trace cases first (they are `gate`, deterministic-looking and
  *      carry a `cwd`) spent the whole case budget on cases that could never
  *      flip and held `wins` at 0;
- *   2. a deterministic check before a judged one. The judge moves with the
+ *   2. a rule-backed case before a bare assertion. A trace case whose rule
+ *      lives in `contracts/` is the surface this edit writes to: the rule states
+ *      the expected behaviour, so a flip is attributable. A case that asserts a
+ *      literal (`Autumn-27`, `1\.26`) measures a file-shape fact instead — worth
+ *      measuring for collateral damage, but it is not evidence about the rule.
+ *      Ordering by id instead let eight `check-*` literal cases take every gate
+ *      slot ahead of the six `probe-rule-*` cases the round was aimed at, so a
+ *      round that measured twelve cases reported "6 probes" while scoring one;
+ *   3. a deterministic check before a judged one. The judge moves with the
  *      judge, not with the skill: in a real store most `model_rubric` cases
  *      measured 0.0% gain because both arms scored the same;
- *   3. a case with a replay workspace before one without. A case that asserts
+ *   4. a case with a replay workspace before one without. A case that asserts
  *      on project files can only be measured where those files exist;
- *   4. `gate` before `train`, so a trimmed round still measures the admitted
+ *   5. `gate` before `train`, so a trimmed round still measures the admitted
  *      cases rather than quietly scoring only the unadmitted ones.
  *
  * A trace case stores its wildcard on purpose — the verdict comes from its rule
@@ -423,9 +432,10 @@ function caseRank(task: EvalTask, traced?: ReadonlySet<string>): number {
 	const judged = !decided && task.check.type === "model_rubric";
 	const inert = !decided && !judged && checkCannotFail(task.check);
 	const tier = judged ? 1 : inert ? 2 : 0;
-	return tier * 8
-		+ (task.cwd === undefined ? 4 : 0)
-		+ (task.split === "gate" ? 0 : 2);
+	return tier * 16
+		+ (decided ? 0 : 4)
+		+ (task.cwd === undefined ? 2 : 0)
+		+ (task.split === "gate" ? 0 : 1);
 }
 
 /**
@@ -458,7 +468,7 @@ function orderForBudget(
 	// Breadth means "a case the edit was not aimed at that can still fail
 	// deterministically". A judged or inert train case cannot show collateral
 	// damage, so it must not consume a slot reserved for breadth.
-	const rest = ranked.filter((task) => task.split !== "gate" && caseRank(task, traced) < 8);
+	const rest = ranked.filter((task) => task.split !== "gate" && caseRank(task, traced) < 16);
 	if (rest.length === 0) return ranked.slice(0, budget);
 	// Reserve half for breadth, then hand every unused slot back: a store with
 	// few gate cases must still fill the budget (the quota is a floor for the
@@ -1150,6 +1160,7 @@ export async function runHarnessImprovement(
 			sealed: 0,
 			eligible: 0,
 			shortfall: error instanceof Error ? error.message : String(error),
+			decisive: false,
 		}));
 	}
 	const sealedIds = await sealedCaseIds(options.rsiDir).catch(() => new Set<string>());
@@ -1696,6 +1707,7 @@ export async function runHarnessImprovement(
 				floor: options.sealedFloor ?? SEALED_FLOOR,
 				...(holdout.eligible === 0 ? {} : { eligible: holdout.eligible }),
 				...(holdout.shortfall === undefined ? {} : { shortfall: holdout.shortfall }),
+				...(holdout.decisive ? {} : { decisive: false }),
 			},
 		}),
 		...(evalLoadError === undefined ? {} : { evalLoadError }),

@@ -13,9 +13,13 @@
  *   - decidable check only — a rubric case cannot be frozen meaningfully and
  *     cannot differ between arms in this environment;
  *   - provenance present and current, of a kind the workspace can vouch for
- *     (`contract-policy`, `adversarial`). `experience` cases are the loop's own
- *     regression guards and `measured-failure` prompts are shown to the proposer,
- *     so neither is exam material;
+ *     (`contract-policy`, `adversarial`, `trace-policy`). `experience` cases are
+ *     the loop's own regression guards and `measured-failure` prompts are shown
+ *     to the proposer, so neither is exam material. `trace-policy` is derived
+ *     from an observed project trajectory (its `evidence` names the project, not
+ *     the loop), so it is vouched for exactly like a contract policy — leaving it
+ *     out was an oversight that kept a store with ten derivation rules at a
+ *     two-case exam;
  *   - not already withdrawn — evidence a rollback voided must not be promoted
  *     into the exam.
  *
@@ -42,6 +46,13 @@ export interface HoldoutResult {
 	eligible: number;
 	/** Why the floor could not be met, when it could not. */
 	shortfall?: string;
+	/**
+	 * Whether the sealed split is large enough to decide anything. A shortfall
+	 * exam may still be scored, but its pass-rate difference is noise: two cases
+	 * disagree with themselves a quarter of the time, so nothing may revert or
+	 * be justified on that difference.
+	 */
+	decisive: boolean;
 }
 
 /**
@@ -58,10 +69,12 @@ export async function ensureSealedFloor(
 	const floor = Math.max(1, options.floor ?? SEALED_FLOOR);
 	const store = await readEvalStore(dir).catch(() => undefined);
 	if (store === undefined || store.error !== undefined) {
-		return { promoted: [], sealed: 0, eligible: 0, shortfall: store?.error ?? "eval store unreadable" };
+		return { promoted: [], sealed: 0, eligible: 0, shortfall: store?.error ?? "eval store unreadable", decisive: false };
 	}
 	const sealed = store.tasks.filter((task) => task.split === "sealed");
-	if (sealed.length >= floor) return { promoted: [], sealed: sealed.length, eligible: 0 };
+	if (sealed.length >= floor) {
+		return { promoted: [], sealed: sealed.length, eligible: 0, decisive: true };
+	}
 
 	const records = await readProvenance(dir).catch(() => new Map());
 	const eligible = store.tasks
@@ -75,7 +88,7 @@ export async function ensureSealedFloor(
 			// An `experience` case is a regression guard for one specific lesson;
 			// sealing it would remove that guard and, worse, let the loop grade
 			// itself on material it produced.
-			if (record.kind !== "contract-policy" && record.kind !== "adversarial") return false;
+			if (record.kind !== "contract-policy" && record.kind !== "adversarial" && record.kind !== "trace-policy") return false;
 			if (record.retractedAt !== undefined) return false;
 			return true;
 		})
@@ -101,12 +114,19 @@ export async function ensureSealedFloor(
 			sealed: sealed.length,
 			eligible: 0,
 			shortfall: `no eligible train case (need ${need}; measured-failure prompts are training material, not holdout)`,
+			decisive: false,
 		};
 	}
 
 	const written = await writeEvalSplit(dir, new Set(chosen.map((task) => task.id)), "sealed");
 	if (written === 0) {
-		return { promoted: [], sealed: sealed.length, eligible: eligible.length, shortfall: "eval files did not contain the selected cases" };
+		return {
+			promoted: [],
+			sealed: sealed.length,
+			eligible: eligible.length,
+			shortfall: "eval files did not contain the selected cases",
+			decisive: false,
+		};
 	}
 
 	// Freeze immediately: an unfrozen sealed case makes `readSealedIntegrity`
@@ -126,6 +146,7 @@ export async function ensureSealedFloor(
 		...(sealedAfter >= floor
 			? {}
 			: { shortfall: `only ${eligible.length} eligible train case(s); sealed ${sealedAfter}/${floor}` }),
+		decisive: sealedAfter >= floor,
 	};
 }
 

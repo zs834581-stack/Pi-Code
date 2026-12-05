@@ -57,6 +57,12 @@ export interface MetaRecord {
 	holdoutBefore: number;
 	/** Filled by the settling round. */
 	holdoutAfter?: number;
+	/**
+	 * How the change was judged. `insufficient` means the sealed split was below
+	 * its floor, so the held-out difference was noise: the change is settled
+	 * (it stays in force, which it did anyway) but never reverted on it.
+	 */
+	exam?: "decisive" | "insufficient";
 	state: "active" | "settled" | "reverted";
 	settledAt?: string;
 }
@@ -235,23 +241,30 @@ export interface SettleResult {
  */
 export async function settleMetaChanges(
 	rsiDir: string,
-	input: { holdoutAfter: number; base: ImproveGatePolicy; at?: Date },
+	input: { holdoutAfter: number; base: ImproveGatePolicy; at?: Date; decisive?: boolean },
 ): Promise<SettleResult> {
 	const history = await readMetaHistory(rsiDir);
 	const active = history.filter((record) => record.state === "active");
 	if (active.length === 0) return { settled: [], reverted: [] };
 	const at = (input.at ?? new Date()).toISOString();
+	// A shortfall exam gets no authority in either direction. Reverting is the
+	// destructive half — it deletes a change a human or a policy ratchet chose
+	// and stamps it "overfit" — and two cases cannot support that; keeping it is
+	// harmless, because the change is already in force and the next decidable
+	// exam still judges it. So: settle, record why, never revert on noise.
+	const decisive = input.decisive !== false;
+	const exam: MetaRecord["exam"] = decisive ? "decisive" : "insufficient";
 	const settled: MetaRecord[] = [];
 	const reverted: MetaRecord[] = [];
 	const next = history.map((record) => {
 		if (record.state !== "active") return record;
 		const after = input.holdoutAfter;
-		if (after < record.holdoutBefore - REVERT_MARGIN) {
-			const undone: MetaRecord = { ...record, state: "reverted", holdoutAfter: after, settledAt: at };
+		if (decisive && after < record.holdoutBefore - REVERT_MARGIN) {
+			const undone: MetaRecord = { ...record, state: "reverted", holdoutAfter: after, exam, settledAt: at };
 			reverted.push(undone);
 			return undone;
 		}
-		const kept: MetaRecord = { ...record, state: "settled", holdoutAfter: after, settledAt: at };
+		const kept: MetaRecord = { ...record, state: "settled", holdoutAfter: after, exam, settledAt: at };
 		settled.push(kept);
 		return kept;
 	});
@@ -302,7 +315,7 @@ export async function revertMetaChange(
 export function describeMetaResult(result: SettleResult): string {
 	const parts = [
 		...result.reverted.map((record) => `meta revert: ${record.field} ${record.from}→${record.to} overfit the held-out set (${record.holdoutBefore}→${record.holdoutAfter})`),
-		...result.settled.map((record) => `meta settled: ${record.field} → ${record.to} (held-out ${record.holdoutBefore}→${record.holdoutAfter})`),
+		...result.settled.map((record) => `meta settled: ${record.field} → ${record.to} (held-out ${record.holdoutBefore}→${record.holdoutAfter}${record.exam === "insufficient" ? ", exam too small to judge" : ""})`),
 	];
 	return parts.join("; ");
 }

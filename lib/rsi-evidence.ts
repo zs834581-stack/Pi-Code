@@ -164,29 +164,48 @@ export interface NoiseVerdict {
 	ok: boolean;
 	floor: number;
 	delta: number;
+	/** What the floor was anchored to. `none` means no ratchet could be applied. */
+	basis: "best" | "baseline" | "none";
 	reason?: string;
 }
 
-/** RRSI's S >= S* - delta: a chain of small regressions must not walk downhill. */
+/**
+ * RRSI's S >= S* - delta: a chain of small regressions must not walk downhill.
+ *
+ * `bestScore` is the all-time best (`best.json`). On a store that never promoted
+ * anything there is no S*, and falling back to *this round's* score made the
+ * check vacuously true — `score >= score - delta` always holds — so item E of
+ * the admission list was never actually enforced on a first or failed round.
+ * The ratchet falls back to the baseline arm instead ("do not end below where
+ * you started"), which is a real floor, and says which anchor it used.
+ */
 export function checkNoiseFloor(options: {
 	score: number;
 	bestScore: number | undefined;
+	/** Fallback anchor when no best score exists yet. */
+	baselineScore?: number;
 	stddev: number;
 	sigmas: number;
 	settings: HarnessSettings;
 }): NoiseVerdict {
 	const { settings } = options;
-	if (!settings.noise.enabled) return { ok: true, floor: -Infinity, delta: 0 };
+	if (!settings.noise.enabled) return { ok: true, floor: -Infinity, delta: 0, basis: "none" };
 	const delta = Math.max(settings.noise.delta, options.sigmas * options.stddev);
-	const best = options.bestScore ?? options.score;
+	const best = options.bestScore ?? options.baselineScore;
+	if (best === undefined) {
+		// Nothing to ratchet against: report it instead of pretending a pass.
+		return { ok: true, floor: -Infinity, delta, basis: "none" };
+	}
+	const basis = options.bestScore === undefined ? "baseline" : "best";
 	const floor = best - delta;
 	return options.score >= floor
-		? { ok: true, floor, delta }
+		? { ok: true, floor, delta, basis }
 		: {
 				ok: false,
 				floor,
 				delta,
-				reason: `score ${options.score.toFixed(4)} below noise floor ${floor.toFixed(4)} (S* ${best.toFixed(4)} - ${delta.toFixed(4)})`,
+				basis,
+				reason: `score ${options.score.toFixed(4)} below noise floor ${floor.toFixed(4)} (${basis === "best" ? "S*" : "baseline"} ${best.toFixed(4)} - ${delta.toFixed(4)})`,
 			};
 }
 
@@ -326,6 +345,7 @@ export function evaluateEvidence(options: {
 	const noise = checkNoiseFloor({
 		score: options.score,
 		bestScore: options.bestScore,
+		baselineScore: options.baselineScore,
 		stddev: options.stddev,
 		sigmas: options.sigmas,
 		settings: options.settings,

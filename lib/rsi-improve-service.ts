@@ -226,8 +226,15 @@ async function settleAndProposeMeta(input: {
 	const report = input.last?.report;
 	const holdout = report?.sealedScore;
 	if (report === undefined || holdout === undefined) return "";
-	const settled = await settleMetaChanges(input.dir, { holdoutAfter: holdout, base: input.base });
-	const notes = [describeMetaResult(settled)];
+	// A two-case exam cannot guard a policy change: at a 0.02 revert margin the
+	// spread of two coin flips is routinely larger than the margin, so a
+	// shortfall holdout would revert a sound change — or bless a bad one — on
+	// noise. `decisive` is passed through so the change is settled, never
+	// reverted, on an exam that cannot judge it.
+	const decisive = report.holdout?.decisive !== false;
+	const settled = await settleMetaChanges(input.dir, { holdoutAfter: holdout, base: input.base, decisive });
+	const examNote = decisive ? "" : `; held-out ${report.holdout?.sealed}/${report.holdout?.floor} cannot judge it (settled unjudged)`;
+	const notes = [describeMetaResult(settled) + examNote];
 	if (settled.reverted.length > 0 || input.last?.status !== "rejected") {
 		return notes.filter((note) => note.length > 0).map((note) => `; ${note}`).join("");
 	}
