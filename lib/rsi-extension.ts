@@ -17,8 +17,16 @@ import type { PiRsiResolverOptions } from "./rsi-pi-bin.ts";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay.ts";
 import { retryPendingExperiences, writePendingReport } from "./rsi-maintenance.ts";
 import { hasEvalTasks, solidifySessionIntoEvalDetailed } from "./rsi-eval-ingest.ts";
-import { recordAutoLearnOutcome, type RsiAutoLearnConfig, type RsiAutoLearnTrigger } from "./rsi-autolearn.ts";
-import { drainAutoLearnRetries, runAutoLearnRuleWithRetry } from "./rsi-autolearn-retry.ts";
+import {
+  evaluateRule,
+  loadAutoLearnState,
+  recordAutoLearnOutcome,
+  summarizeAutoLearnOutcome,
+  type RsiAutoLearnConfig,
+  type RsiAutoLearnTrigger,
+} from "./rsi-autolearn.ts";
+import { recordAutoLearnEvent } from "./rsi-autolearn-events.ts";
+import { drainAutoLearnRetries, runAutoLearnRuleWithRetry, type AutoLearnRetryDeps } from "./rsi-autolearn-retry.ts";
 import {
   defaultRetryQueueIO,
   mutateRetryQueue,
@@ -33,6 +41,14 @@ import { formatRsiStatus, readRsiStatus } from "./rsi-status.ts";
 import { applyCredit } from "./pi-rsi/credit.ts";
 import { adoptedIds, appendRecallEvent, applyAdoption, readRecallEvents, type RecallOutcome } from "./rsi-recall-log.ts";
 import { appendReuse, detectSkillUse, readReuse } from "./rsi-reuse.ts";
+import {
+  injectedPromptFor,
+  noteInjectedPrompt,
+  observeSession,
+  promptFingerprint,
+  summarizeSession,
+} from "./rsi-session-watch.ts";
+import { maybeSettlePromptRegression } from "./rsi-prompt-regression.ts";
 import { detectRememberedIds, readExperienceSources, recordExperienceSources } from "./rsi-experience-source.ts";
 import { withStoreLock } from "./pi-rsi/lock.ts";
 import {
@@ -66,6 +82,12 @@ export function resolvePiRsiDataDir(
 
 export interface PiWebRsiExtensionOptions extends PiRsiResolverOptions {
   rsiFactory?: (pi: ExtensionAPI, options?: RsiOptions) => void;
+  /**
+   * Injection seam for the auto-learn actions. Production leaves it undefined
+   * and the real runners are used; tests pass fakes so a lifecycle hook can be
+   * exercised end to end without spending a replay round.
+   */
+  autoLearnDeps?: AutoLearnRetryDeps;
 }
 
 function pickContextModel(
@@ -103,8 +125,17 @@ function registerPendingReplay(
       sections[RSI_STATUS_PROMPT_SECTION] = RSI_STATUS_GUIDANCE;
       try {
         const text = (await readFile(join(dataDir, "recall-prompt.md"), "utf8")).trim();
-        if (text.length > 0) sections[HARNESS_PROMPT_SECTION] = text.slice(0, 4000);
-        else delete sections[HARNESS_PROMPT_SECTION];
+        // What the model sees is trimmed and clipped, so the fingerprint is taken
+        // over the injected string, not the file: a hash of the raw file would
+        // not match what this session actually received.
+        const injected = text.slice(0, 4000);
+        if (injected.length > 0) {
+          sections[HARNESS_PROMPT_SECTION] = injected;
+          // Stash it for the settle handler: that is the only place that knows
+          // how the session went, and re-reading the file there could attribute
+          // the session to bytes a later round already replaced.
+          noteInjectedPrompt(ctx.sessionManager.getSessionId?.() ?? "", promptFingerprint(injected));
+        } else delete sections[HARNESS_PROMPT_SECTION];
       } catch {
         // No prompt file yet: never break the session.
       }
@@ -351,6 +382,52 @@ function registerRecallAttribution(pi: ExtensionAPI, dataDir: string): void {
   });
 }
 
+/**
+ * Record what each real session did with the bytes it was given.
+ *
+ * This is the row the loop was missing: `recall.jsonl` only exists for turns
+ * that injected an experience, so a prompt-only promotion produced no evidence
+ * at all, and `rsi-regression` could only act on skill promotions. A row is
+ * written on every settle (cheap: counts plus a hash, never text) and readers
+ * keep the last one per session, because the row is cumulative within a session.
+ */
+function registerSessionWatch(pi: ExtensionAPI, dataDir: string): void {
+  pi.on("agent_settled", async (_event, ctx) => {
+    try {
+      const sessionManager = ctx.sessionManager as unknown as {
+        getBranch?: () => unknown[];
+        getSessionId?: () => string;
+      };
+      const branch = sessionManager.getBranch?.() ?? [];
+      // An empty branch means nothing happened yet; recording it would only add
+      // a zero-work row that every cohort statistic then has to filter out.
+      if (branch.length === 0) return;
+      const sessionId = sessionManager.getSessionId?.() ?? "";
+      const signals = summarizeSession(branch);
+      // Only the injected hash from `before_agent_start` is authoritative. A
+      // session with no hash predates the prompt (or had an empty one), which
+      // is exactly the baseline cohort a regression check compares against.
+      const fingerprint = sessionId.length === 0 ? undefined : injectedPromptFor(sessionId);
+      const model = ctx.model === undefined ? undefined : `${ctx.model.provider}/${ctx.model.id}`;
+      await observeSession(dataDir, {
+        at: new Date().toISOString(),
+        ...(sessionId.length === 0 ? {} : { sessionId }),
+        ...(ctx.cwd === undefined || ctx.cwd.length === 0 ? {} : { cwd: ctx.cwd }),
+        ...(model === undefined ? {} : { model }),
+        ...(fingerprint === undefined ? {} : { promptHash: fingerprint }),
+        ...signals,
+        source: "live",
+      });
+      // Real-session verdict on the live prompt: judged from work, not replay.
+      // Fire-and-forget and throttled inside — the settle hook is on the critical
+      // path of every turn and must not wait on a statistics pass.
+      void maybeSettlePromptRegression({ dir: dataDir, cwd: ctx.cwd }).catch(() => {});
+    } catch {
+      // Observation is bookkeeping: it must never break a session.
+    }
+  });
+}
+
 export function createPiWebRsiExtension(
   options: PiWebRsiExtensionOptions = {},
 ): InlineExtension {
@@ -387,7 +464,7 @@ export function createPiWebRsiExtension(
       console.error("[pi-web] RSI pending replay failed to register:", error);
     }
     try {
-      registerAutoLearn(pi, dataDir, settings.autoLearn);
+      registerAutoLearn(pi, dataDir, settings.autoLearn, options.autoLearnDeps);
     } catch (error) {
       console.error("[pi-web] RSI auto-learn failed to register:", error);
     }
@@ -395,6 +472,14 @@ export function createPiWebRsiExtension(
       registerRsiAgentTools(pi, dataDir, settings);
     } catch (error) {
       console.error("[pi-web] RSI agent tools failed to register:", error);
+    }
+    try {
+      // Registered before recall attribution on purpose: observation is the
+      // simpler read of the same branch, and keeping attribution last preserves
+      // the hook order other code (and the panel's handler index) relies on.
+      registerSessionWatch(pi, dataDir);
+    } catch (error) {
+      console.error("[pi-web] RSI session observation failed to register:", error);
     }
     try {
       registerRecallAttribution(pi, dataDir);
@@ -421,6 +506,7 @@ function registerAutoLearn(
   pi: ExtensionAPI,
   dataDir: string,
   autoLearn: RsiAutoLearnConfig,
+  deps?: AutoLearnRetryDeps,
 ): void {
   if (autoLearn.rules.length === 0) return;
   const fire = (trigger: RsiAutoLearnTrigger) => (_event: unknown, ctx: ExtensionContext) => {
@@ -459,22 +545,68 @@ function registerAutoLearn(
         ...(skillsRoot === undefined ? {} : { skillsRoot }),
       };
       for (const rule of autoLearn.rules) {
-        if (rule.on !== trigger) continue;
-        void runAutoLearnRuleWithRetry(rule, autoLearn, ruleCtx).catch(
-          (error: unknown) => {
+        // A disabled rule is a configuration fact, not a trigger that failed:
+        // recording one row per disabled rule per session would drown the log
+        // that exists to explain missing rounds.
+        if (rule.on !== trigger || !rule.enabled) continue;
+        void (async () => {
+          try {
+            const result = await runAutoLearnRuleWithRetry(rule, autoLearn, ruleCtx, deps);
+            if (!result.ran) {
+              // The guardrail said no. Record *which* guardrail: "skipped" with
+              // no reason is the state that made a live rule look broken.
+              const decision = evaluateRule(rule, autoLearn, loadAutoLearnState(dataDir), ruleCtx);
+              await recordAutoLearnEvent(dataDir, {
+                at: new Date().toISOString(),
+                ruleId: rule.id,
+                action: rule.action,
+                trigger,
+                ...(cwd.length === 0 ? {} : { cwd }),
+                decision: decision.reason === "disabled" ? "disabled" : "guardrail",
+                ...(decision.reason === undefined ? {} : { reason: decision.reason }),
+                ...(decision.elapsedMin === undefined ? {} : { elapsedMin: decision.elapsedMin }),
+                ...(decision.waitMin === undefined ? {} : { waitMin: decision.waitMin }),
+              });
+              return;
+            }
+            const outcome = summarizeAutoLearnOutcome(result.detail);
+            const detail = result.detail as { improvementId?: unknown } | null;
+            await recordAutoLearnEvent(dataDir, {
+              at: new Date().toISOString(),
+              ruleId: rule.id,
+              action: rule.action,
+              trigger,
+              ...(cwd.length === 0 ? {} : { cwd }),
+              decision: "ran",
+              status: outcome.status,
+              summary: outcome.summary,
+              ...(typeof detail?.improvementId === "string" ? { roundId: detail.improvementId } : {}),
+            });
+          } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : String(error);
             // A failure outside the action (state I/O, guardrail) is still a
             // failed unattended round. Persist it instead of silently dropping
             // it, so the status report can explain a missing ledger entry.
             try {
-              recordAutoLearnOutcome(dataDir, rule.id, {
-                status: "error",
-                summary: error instanceof Error ? error.message : String(error),
-              });
+              recordAutoLearnOutcome(dataDir, rule.id, { status: "error", summary: message });
             } catch {
               // Auto-learn must never surface as a session error.
             }
-          },
-        );
+            try {
+              await recordAutoLearnEvent(dataDir, {
+                at: new Date().toISOString(),
+                ruleId: rule.id,
+                action: rule.action,
+                trigger,
+                ...(cwd.length === 0 ? {} : { cwd }),
+                decision: "error",
+                reason: message.slice(0, 300),
+              });
+            } catch {
+              // The trigger log is best effort, like the outcome above.
+            }
+          }
+        })();
       }
     })();
   };

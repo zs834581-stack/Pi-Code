@@ -11,7 +11,12 @@
  *   gates     — how many gate cases have provenance (the measured surface);
  *   loop      — when the unattended trigger last ran, what the last rounds
  *               concluded, and whether the bytes on disk are still the bytes
- *               the last promotion applied (drift = the record is a lie).
+ *               the last promotion applied (drift = the record is a lie);
+ *   trigger   — every auto-learn consideration, including the ones that did
+ *               nothing: "never fired" and "skipped for a named reason" are
+ *               different facts and only one of them is a problem;
+ *   sessions  — real sessions grouped by the harness bytes they received, so a
+ *               promotion can be judged on work rather than on replay alone.
  *
  * The point is to separate "the code is broken" from "no run has happened yet":
  * three of these can be healthy in code while the data on disk is empty because
@@ -270,8 +275,10 @@ const report = { rsiDir, checkedAt: new Date().toISOString() };
 			id: rule.id,
 			enabled: rule.enabled !== false,
 			on: rule.on,
+			// Guardrail state is per project (`<rule>@<project>`), so the rule id
+			// no longer points at a single `lastRunAt`. Report the newest run.
 			lastStatus: state[rule.id]?.lastStatus,
-			lastRunAt: state[rule.id]?.lastRunAt,
+			lastRunAt: newestRunAt(state, rule.id) ?? state[rule.id]?.lastRunAt,
 			lastSummary: state[rule.id]?.lastSummary,
 		})),
 		retryQueue: {
@@ -283,6 +290,120 @@ const report = { rsiDir, checkedAt: new Date().toISOString() };
 		lastRound: last,
 		acceptedRounds: accepted.length,
 		drift,
+	};
+}
+
+/**
+ * Newest `lastRunAt` across a rule's per-project guardrail entries.
+ *
+ * Inline rather than imported so this script stays runnable with a bare `node`
+ * (it is the first thing to run when the app will not start).
+ */
+function newestRunAt(state, ruleId) {
+	const prefix = `${ruleId}@`;
+	let best;
+	for (const [key, entry] of Object.entries(state ?? {})) {
+		if (key !== ruleId && !key.startsWith(prefix)) continue;
+		const at = entry?.lastRunAt;
+		if (typeof at !== "string") continue;
+		if (best === undefined || at > best) best = at;
+	}
+	return best;
+}
+
+/* 6 — every trigger consideration, including the ones that did nothing. */
+{
+	const text = await readFile(join(rsiDir, "auto-learn-events.jsonl"), "utf8").catch(() => "");
+	const rows = [];
+	for (const line of text.split("\n")) {
+		if (!line.trim()) continue;
+		try {
+			const row = JSON.parse(line);
+			if (typeof row.at === "string" && typeof row.ruleId === "string") rows.push(row);
+		} catch {
+			// ignore a torn line
+		}
+	}
+	const now = Date.now();
+	const weekAgo = now - 7 * 86_400_000;
+	const byRule = new Map();
+	for (const row of rows) {
+		const entry = byRule.get(row.ruleId) ?? { ruleId: row.ruleId, fired: 0, ran: 0, skipped: 0, last7d: { ran: 0, guardrail: 0, error: 0 } };
+		entry.fired += 1;
+		if (row.decision === "ran") {
+			entry.ran += 1;
+			if (new Date(row.at).getTime() >= weekAgo) entry.last7d.ran += 1;
+			if (entry.lastRanAt === undefined || row.at > entry.lastRanAt) {
+				entry.lastRanAt = row.at;
+				entry.lastStatus = row.status;
+			}
+		} else {
+			entry.skipped += 1;
+			if (new Date(row.at).getTime() >= weekAgo) entry.last7d[row.decision === "error" ? "error" : "guardrail"] += 1;
+			if (entry.lastSkippedAt === undefined || row.at > entry.lastSkippedAt) {
+				entry.lastSkippedAt = row.at;
+				entry.lastSkippedReason = row.reason ?? row.decision;
+			}
+		}
+		byRule.set(row.ruleId, entry);
+	}
+	report.trigger = { events: rows.length, rules: [...byRule.values()], last: rows.slice(-5) };
+}
+
+/* 7 — real sessions, grouped by the harness bytes they received. */
+{
+	const text = await readFile(join(rsiDir, "session-observations.jsonl"), "utf8").catch(() => "");
+	const bySession = new Map();
+	let anonymous = 0;
+	for (const line of text.split("\n")) {
+		if (!line.trim()) continue;
+		try {
+			const row = JSON.parse(line);
+			if (typeof row.at !== "string") continue;
+			if (typeof row.sessionId === "string") bySession.set(row.sessionId, row);
+			else anonymous += 1;
+		} catch {
+			// ignore a torn line
+		}
+	}
+	const sessions = [...bySession.values()];
+	const promptPath = join(rsiDir, "recall-prompt.md");
+	let livePromptHash;
+	try {
+		// Must hash what `before_agent_start` injects: trimmed, then clipped.
+		const injected = (await readFile(promptPath, "utf8")).trim().slice(0, 4000);
+		if (injected.length > 0) livePromptHash = createHash("sha256").update(injected, "utf8").digest("hex");
+	} catch {
+		// no prompt file: nothing is live
+	}
+	const cohorts = new Map();
+	for (const row of sessions) {
+		const key = typeof row.promptHash === "string" ? row.promptHash : "none";
+		const entry = cohorts.get(key) ?? { promptHash: key, sessions: 0, toolCalls: 0, toolErrors: 0, errors: 0, compliant: 0, models: new Set() };
+		entry.sessions += 1;
+		entry.toolCalls += Number(row.toolCalls ?? 0);
+		entry.toolErrors += Number(row.toolErrors ?? 0);
+		entry.errors += row.outcome === "error" ? 1 : 0;
+		entry.compliant += row.compliance === true ? 1 : 0;
+		if (typeof row.model === "string") entry.models.add(row.model);
+		cohorts.set(key, entry);
+	}
+	const shaped = [...cohorts.values()].map((entry) => ({
+		promptHash: entry.promptHash,
+		live: livePromptHash !== undefined && entry.promptHash === livePromptHash,
+		sessions: entry.sessions,
+		toolCalls: entry.toolCalls,
+		toolErrors: entry.toolErrors,
+		errorRate: entry.sessions === 0 ? 0 : entry.errors / entry.sessions,
+		toolErrorRate: entry.toolCalls === 0 ? 0 : entry.toolErrors / entry.toolCalls,
+		complianceRate: entry.sessions === 0 ? 0 : entry.compliant / entry.sessions,
+		models: [...entry.models],
+	}));
+	report.sessions = {
+		observed: sessions.length + anonymous,
+		livePromptHash: livePromptHash?.slice(0, 12),
+		withLivePrompt: sessions.filter((row) => row.promptHash !== undefined && row.promptHash === livePromptHash).length,
+		cohorts: shaped.sort((left, right) => right.sessions - left.sessions),
 	};
 }
 
@@ -315,9 +436,31 @@ if (json) {
 			const verdict = !component.present ? "MISSING" : component.matches ? "matches applied.json" : "DRIFTED from applied.json";
 			console.log(`    live bytes: ${component.id} (${component.kind}) ${verdict}`);
 		}
-		const promptOnly = loop.drift.components.every((component) => component.kind === "prompt");
-		if (promptOnly && loop.drift.components.length > 0) {
-			console.log("    note: prompt-only promotion — live-session rollback (rsi-regression) covers skill bytes only");
+	}
+	const trigger = report.trigger;
+	if (trigger.events === 0) {
+		console.log("[6] trigger   no consideration recorded — either no session has ended since this build, or the hook is not registered");
+	} else {
+		for (const rule of trigger.rules) {
+			const ran = rule.lastRanAt === undefined ? "never ran" : `ran ${rule.lastRanAt.slice(0, 16).replace("T", " ")}${rule.lastStatus ? ` (${rule.lastStatus})` : ""}`;
+			const skipped = rule.lastSkippedAt === undefined ? "" : `; last skip ${rule.lastSkippedReason} at ${rule.lastSkippedAt.slice(0, 16).replace("T", " ")}`;
+			const week = `7d: ${rule.last7d.ran} ran / ${rule.last7d.guardrail} skipped / ${rule.last7d.error} error`;
+			console.log(`    ${rule.ruleId}: fired ${rule.fired}, ${ran}${skipped} (${week})`);
 		}
+	}
+	const sessions = report.sessions;
+	const live = sessions.cohorts.find((cohort) => cohort.live);
+	const baseline = sessions.cohorts.find((cohort) => !cohort.live);
+	console.log(`[7] sessions  ${sessions.observed} observed; live prompt ${sessions.livePromptHash ?? "(none)"} has ${sessions.withLivePrompt} session(s)`);
+	if (live !== undefined) {
+		console.log(`    live cohort: error ${(live.errorRate * 100).toFixed(1)}%, tool-error ${(live.toolErrorRate * 100).toFixed(1)}%, compliant ${(live.complianceRate * 100).toFixed(1)}%`);
+	}
+	if (baseline !== undefined) {
+		console.log(`    baseline:    ${baseline.sessions} session(s) without it — error ${(baseline.errorRate * 100).toFixed(1)}%, tool-error ${(baseline.toolErrorRate * 100).toFixed(1)}%, compliant ${(baseline.complianceRate * 100).toFixed(1)}%`);
+	}
+	if (sessions.observed === 0) {
+		console.log("    note: real-session evidence is empty — a promotion can only be judged in replay until the app is used");
+	} else if (sessions.withLivePrompt === 0 && sessions.livePromptHash !== undefined) {
+		console.log("    note: no session has run with the live prompt yet — its real-world effect is unmeasured");
 	}
 }

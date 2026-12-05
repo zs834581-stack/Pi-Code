@@ -1805,11 +1805,14 @@ export async function runHarnessImprovement(
 	const reverts = await readReverts(options.rsiDir).catch(() => []);
 	if (reverts.length > 0) {
 		for (const spec of specs) {
-			if (!targets.includes(spec.id) || spec.kind !== "skill") continue;
-			const skill = skillFolderName(spec.path) ?? spec.id;
+			if (!targets.includes(spec.id)) continue;
+			// Keyed like the revert record: skill folder for a skill, component id
+			// otherwise. Restricting this loop to skills let a prompt that real
+			// sessions had just rejected come straight back.
+			const revertKey = spec.kind === "skill" ? (skillFolderName(spec.path) ?? spec.id) : spec.id;
 			const text = await composeComponentText(spec, candidate[spec.id] ?? "").catch(() => undefined);
 			if (text === undefined) continue;
-			const blocked = revertWithin(reverts, { skill, hash: hashText(text), now: now() });
+			const blocked = revertWithin(reverts, { skill: revertKey, hash: hashText(text), now: now() });
 			if (blocked === undefined) continue;
 			const reason = `re-promotion blocked: these bytes were auto-rolled back at ${blocked.at} (${blocked.improvementId}); propose a different change`;
 			return finish(
@@ -1853,7 +1856,20 @@ export async function runHarnessImprovement(
 		}
 		await writeFile(
 			join(root, "applied.json"),
-			`${JSON.stringify({ id, at: now().toISOString(), components: written, score, gate: gate.reason, authority: authority.auditId }, null, 2)}\n`,
+			`${JSON.stringify({
+				id,
+				at: now().toISOString(),
+				components: written,
+				score,
+				gate: gate.reason,
+				authority: authority.auditId,
+				// The project and model the round ran in. A rollback resolves the
+				// component surface from a cwd, and a real-session cohort may only
+				// compare sessions from the same brain — neither can be recovered
+				// later if the record omits them.
+				cwd: options.cwd,
+				...(report.model === undefined ? {} : { model: report.model }),
+			}, null, 2)}\n`,
 			"utf8",
 		);
 	} catch (error) {
@@ -2023,8 +2039,14 @@ export async function rollbackHarnessRun(options: {
 			};
 			for (const component of applied.components ?? []) {
 				if (typeof component.path !== "string" || typeof component.hash !== "string") continue;
-				if (!/[\\/]SKILL\.md$/i.test(component.path)) continue;
-				const skill = skillFolderName(component.path);
+				// Every component, not only skills: a prompt promotion has no
+				// `SKILL.md` and used to be exempt, so the exact bytes the real world
+				// rejected came back in the very next round. The revert key is the
+				// skill folder for a skill (the same key `reuse.jsonl` uses) and the
+				// component id otherwise.
+				const skill = /[\\/]SKILL\.md$/i.test(component.path)
+					? skillFolderName(component.path)
+					: (component.id ?? undefined);
 				if (skill === undefined) continue;
 				await recordRevert(options.rsiDir, {
 					at: new Date().toISOString(),

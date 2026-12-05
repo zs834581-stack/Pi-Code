@@ -22,7 +22,7 @@ import { readExperienceBindings } from "./rsi-experience-case.ts";
 import { readLedger, type LedgerEntry } from "./rsi-ledger.ts";
 import { readBestScore, type BestScore } from "./rsi-evidence.ts";
 import { readAudit, APPROVALS_DIR, type AuditEntry } from "./rsi-authority.ts";
-import { loadAutoLearnState } from "./rsi-autolearn.ts";
+import { latestRunEntry, loadAutoLearnState } from "./rsi-autolearn.ts";
 import { dedupeEvalTasks, readEvalStore } from "./rsi-eval-ingest.ts";
 import { evalSetQuality } from "./rsi-eval-seeds.ts";
 import { configuredReplayBin } from "./rsi-replay-bin.ts";
@@ -361,11 +361,16 @@ export async function readRsiStatus(options: {
 
 	const rules = (settings.autoLearn.rules ?? []).map((rule) => {
 		const entry = autoLearnState[rule.id];
+		// Guardrail state is per project (`<rule>@<project>`); the outcome is
+		// written under the rule id. Report the newest run anywhere, else the
+		// rule looks like it never fired just because the last run was in a
+		// different project.
+		const ran = latestRunEntry(autoLearnState, rule.id);
 		return {
 			id: rule.id,
 			enabled: rule.enabled,
-			...(entry?.lastRunAt !== undefined ? { lastRunAt: entry.lastRunAt } : {}),
-			...(entry?.count !== undefined ? { count: entry.count } : {}),
+			...((ran?.lastRunAt ?? entry?.lastRunAt) !== undefined ? { lastRunAt: ran?.lastRunAt ?? entry?.lastRunAt } : {}),
+			...((ran?.count ?? entry?.count) !== undefined ? { count: ran?.count ?? entry?.count } : {}),
 			...(entry?.lastStatus !== undefined ? { lastStatus: entry.lastStatus } : {}),
 			...(entry?.lastSummary !== undefined ? { lastSummary: entry.lastSummary } : {}),
 			...(entry?.lastFinishedAt !== undefined ? { lastFinishedAt: entry.lastFinishedAt } : {}),

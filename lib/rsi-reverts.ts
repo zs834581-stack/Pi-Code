@@ -30,7 +30,12 @@ export const RE_PROMOTION_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface RevertRecord {
 	at: string;
-	/** Skill folder, the same key `reuse.jsonl` uses. */
+	/**
+	 * Component key the refusal is scoped to: the skill folder (the same key
+	 * `reuse.jsonl` uses) for a skill component, the component id otherwise
+	 * (`recall-prompt`). A prompt promotion has no folder, and scoping by folder
+	 * would have left its rejected bytes free to return.
+	 */
 	skill: string;
 	improvementId: string;
 	/** Hash of the bytes the promotion wrote; identical bytes are refused. */

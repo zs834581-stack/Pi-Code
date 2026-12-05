@@ -103,3 +103,67 @@ test("the doctor names the loop's own gaps instead of leaving them to guesswork"
 		await rm(agentDir, { recursive: true, force: true });
 	}
 });
+
+test("the doctor can say why a rule did not run, and whether the live prompt was ever used", async () => {
+	const prompt = "# rules\nread the skill first\n";
+	// The injected bytes are trimmed, so the fingerprint must be taken the same
+	// way or every session looks like it ran without the prompt.
+	const hash = createHash("sha256").update(prompt.trim(), "utf8").digest("hex");
+	const { agentDir } = await fixture({
+		models: { A: { baseUrl: "http://127.0.0.1:9/v1", apiKey: "x", models: [{ id: "a" }] } },
+		rsiConfig: {
+			improve: { model: "A/a" },
+			autoLearn: { rules: [{ id: "improve-on-session", enabled: true, on: "session_end", action: "improve" }] },
+		},
+		promptText: prompt,
+	});
+	const rsiDir = join(agentDir, "rsi");
+	try {
+		const now = new Date();
+		const iso = (minutesAgo) => new Date(now.getTime() - minutesAgo * 60_000).toISOString();
+		// Guardrail state is per project now: a run recorded under `<rule>@<cwd>`
+		// must still show up as "when did this rule last run".
+		await writeFile(
+			join(rsiDir, "auto-learn-state.json"),
+			`${JSON.stringify({ "improve-on-session@d:\\repo": { lastRunAt: iso(90), day: "x", count: 1 }, "improve-on-session": { lastStatus: "accepted", lastSummary: "promoted" } })}\n`,
+			"utf8",
+		);
+		await writeFile(
+			join(rsiDir, "auto-learn-events.jsonl"),
+			[
+				{ at: iso(180), ruleId: "improve-on-session", action: "improve", trigger: "session_end", decision: "guardrail", reason: "cooldown", waitMin: 40 },
+				{ at: iso(90), ruleId: "improve-on-session", action: "improve", trigger: "session_end", decision: "ran", status: "accepted", roundId: "harness-9" },
+			].map((row) => JSON.stringify(row)).join("\n") + "\n",
+			"utf8",
+		);
+		await writeFile(
+			join(rsiDir, "session-observations.jsonl"),
+			[
+				{ at: iso(300), sessionId: "old", model: "A/a", turns: 3, toolCalls: 20, toolErrors: 1, outcome: "completed", compliance: false, source: "backfill" },
+				{ at: iso(60), sessionId: "new-1", promptHash: hash, model: "A/a", turns: 4, toolCalls: 30, toolErrors: 6, outcome: "error", compliance: true, source: "live" },
+				{ at: iso(30), sessionId: "new-2", promptHash: hash, model: "A/a", turns: 5, toolCalls: 30, toolErrors: 2, outcome: "completed", compliance: false, source: "live" },
+			].map((row) => JSON.stringify(row)).join("\n") + "\n",
+			"utf8",
+		);
+
+		const report = await doctor(agentDir);
+		assert.equal(report.loop.improveRules[0].lastRunAt, iso(90), "a per-project run is reported, not hidden by the scoped key");
+		assert.equal(report.trigger.events, 2);
+		assert.equal(report.trigger.rules[0].lastRanAt, iso(90));
+		assert.equal(report.trigger.rules[0].lastSkippedReason, "cooldown");
+		assert.deepEqual(report.trigger.rules[0].last7d, { ran: 1, guardrail: 1, error: 0 });
+
+		assert.equal(report.sessions.observed, 3);
+		assert.equal(report.sessions.withLivePrompt, 2);
+		const live = report.sessions.cohorts.find((cohort) => cohort.live);
+		assert.equal(live.sessions, 2);
+		assert.equal(live.complianceRate, 0.5, "one of the two sessions obeyed the precondition");
+		assert.equal(live.toolErrorRate, 8 / 60);
+		assert.equal(live.errorRate, 0.5);
+		const baseline = report.sessions.cohorts.find((cohort) => !cohort.live);
+		assert.equal(baseline.sessions, 1);
+		assert.equal(baseline.complianceRate, 0, "the baseline never read the skill first");
+	} finally {
+		await rm(agentDir, { recursive: true, force: true });
+	}
+});

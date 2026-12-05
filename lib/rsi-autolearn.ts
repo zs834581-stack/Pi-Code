@@ -25,6 +25,7 @@ import type { ScheduledTask } from "./scheduled-tasks/types";
 import type { ConcreteToolPreset } from "./tool-presets";
 import { solidifySessionIntoEval, type EvalTask } from "./rsi-eval-ingest";
 import { autoGenerateProjectSkill } from "./rsi-skill-gen.ts";
+import { projectKey } from "./rsi-project-key.ts";
 import {
 	type RsiAutoLearnConfig,
 	type RsiAutoLearnRule,
@@ -166,19 +167,110 @@ export function shouldRunRule(
 	state: AutoLearnState,
 	ctx: RuleContext,
 ): boolean {
-	if (!rule.enabled) return false;
-	const entry = state[rule.id];
+	return evaluateRule(rule, config, state, ctx).run;
+}
+
+export type RuleBlockReason = "disabled" | "cooldown" | "daily-cap" | "no-evals";
+
+export interface RuleDecision {
+	run: boolean;
+	reason?: RuleBlockReason;
+	/** Minutes since the last run, when one is on record. */
+	elapsedMin?: number;
+	/** Minutes left in the cooldown, when `reason === "cooldown"`. */
+	waitMin?: number;
+}
+
+/**
+ * Why a rule did or did not run, in the caller's words.
+ *
+ * `shouldRunRule` answered a boolean and nothing else, so an unattended round
+ * that never happened left one word — `guardrail` — in a status field. That is
+ * indistinguishable from a broken trigger, and it was the reason "the rule has
+ * not fired since 12-03" could not be explained without reading code. The
+ * decision now carries the reason and the numbers behind it.
+ */
+export function evaluateRule(
+	rule: RsiAutoLearnRule,
+	config: RsiAutoLearnConfig,
+	state: AutoLearnState,
+	ctx: RuleContext,
+): RuleDecision {
+	if (!rule.enabled) return { run: false, reason: "disabled" };
 	const cooldownMin = rule.cooldownMin ?? config.defaultCooldownMin ?? DEFAULT_AUTO_LEARN_COOLDOWN_MIN;
-	if (entry?.lastRunAt !== undefined) {
-		const elapsedMin = (ctx.now.getTime() - new Date(entry.lastRunAt).getTime()) / 60_000;
+	// Cooldown and daily budget are *per project*: one global window meant a
+	// session in project A consumed project B's budget, so a busy project could
+	// starve every other project's unattended round and look like a dead rule.
+	// The bare rule id is still consulted as a migration floor: entries written
+	// before the split carry a `lastRunAt` that no longer advances, so it blocks
+	// at most one extra window after the upgrade instead of double-running.
+	const scoped = state[autoLearnStateKey(rule.id, ctx.cwd)];
+	const legacy = state[rule.id];
+	const lastRunAt = newestIso(scoped?.lastRunAt, legacy?.lastRunAt);
+	if (lastRunAt !== undefined) {
+		const elapsedMin = (ctx.now.getTime() - new Date(lastRunAt).getTime()) / 60_000;
 		// A clock rollback leaves lastRunAt in the future. Treating that as
 		// "still cooling down" blocks the rule until wall time catches up.
-		if (elapsedMin >= 0 && elapsedMin < cooldownMin) return false;
+		if (elapsedMin >= 0 && elapsedMin < cooldownMin) {
+			return {
+				run: false,
+				reason: "cooldown",
+				elapsedMin: Math.round(elapsedMin),
+				waitMin: Math.max(1, Math.round(cooldownMin - elapsedMin)),
+			};
+		}
 	}
 	const maxPerDay = rule.maxPerDay ?? config.defaultMaxPerDay ?? Number.POSITIVE_INFINITY;
-	if (entry?.day === dayKey(ctx.now) && (entry.count ?? 0) >= maxPerDay) return false;
-	if (rule.action === "improve" && rule.requireEvals === true && !ctx.hasEvals) return false;
-	return true;
+	if (scoped?.day === dayKey(ctx.now) && (scoped.count ?? 0) >= maxPerDay) {
+		return { run: false, reason: "daily-cap", elapsedMin: lastRunAt === undefined ? undefined : Math.round((ctx.now.getTime() - new Date(lastRunAt).getTime()) / 60_000) };
+	}
+	if (rule.action === "improve" && rule.requireEvals === true && !ctx.hasEvals) return { run: false, reason: "no-evals" };
+	return { run: true };
+}
+
+/**
+ * Guardrail key for one rule in one project.
+ *
+ * Exported so status/reporting can aggregate the scoped entries without
+ * re-deriving the key (and without guessing how a path was normalized).
+ */
+export function autoLearnStateKey(ruleId: string, cwd: string): string {
+	return `${ruleId}@${projectKey(cwd)}`;
+}
+
+function newestIso(...values: Array<string | undefined>): string | undefined {
+	let best: string | undefined;
+	let bestAt = Number.NEGATIVE_INFINITY;
+	for (const value of values) {
+		if (value === undefined) continue;
+		const at = new Date(value).getTime();
+		if (!Number.isFinite(at) || at <= bestAt) continue;
+		best = value;
+		bestAt = at;
+	}
+	return best;
+}
+
+/**
+ * The run record that should be shown for a rule, across every project it ran in.
+ *
+ * Guardrail state is per project, so the rule id alone no longer points at a
+ * `lastRunAt`. Status has to answer "when did this rule last run anywhere" and
+ * must not silently report "never" because the newest record lives under
+ * `<rule>@<project>`.
+ */
+export function latestRunEntry(state: AutoLearnState, ruleId: string): AutoLearnRuleState | undefined {
+	const prefix = `${ruleId}@`;
+	let best: AutoLearnRuleState | undefined;
+	let bestAt = Number.NEGATIVE_INFINITY;
+	for (const [key, entry] of Object.entries(state)) {
+		if (key !== ruleId && !key.startsWith(prefix)) continue;
+		const at = entry.lastRunAt === undefined ? Number.NEGATIVE_INFINITY : new Date(entry.lastRunAt).getTime();
+		if (!Number.isFinite(at) || at <= bestAt) continue;
+		best = entry;
+		bestAt = at;
+	}
+	return best;
 }
 
 export type AutoLearnActionResult =
@@ -377,13 +469,14 @@ export function recordAutoLearnOutcome(
 	deps.saveState(dir, state);
 }
 
-function recordRun(state: AutoLearnState, ruleId: string, now: Date): void {
-	const day = dayKey(now);
-	const prev = state[ruleId];
+function recordRun(state: AutoLearnState, rule: RsiAutoLearnRule, ctx: RuleContext): void {
+	const key = autoLearnStateKey(rule.id, ctx.cwd);
+	const day = dayKey(ctx.now);
+	const prev = state[key];
 	if (prev?.day === day) {
-		state[ruleId] = { lastRunAt: now.toISOString(), day, count: (prev.count ?? 0) + 1 };
+		state[key] = { lastRunAt: ctx.now.toISOString(), day, count: (prev.count ?? 0) + 1 };
 	} else {
-		state[ruleId] = { lastRunAt: now.toISOString(), day, count: 1 };
+		state[key] = { lastRunAt: ctx.now.toISOString(), day, count: 1 };
 	}
 }
 
@@ -401,7 +494,7 @@ export async function runAutoLearnRule(
 	if (!rule.enabled) return { ran: false, reason: "disabled" };
 	const state = deps.loadState(ctx.dir);
 	if (!shouldRunRule(rule, config, state, ctx)) return { ran: false, reason: "guardrail" };
-	recordRun(state, rule.id, ctx.now);
+	recordRun(state, rule, ctx);
 	deps.saveState(ctx.dir, state);
 	let detail: unknown;
 	try {
