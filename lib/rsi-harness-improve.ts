@@ -82,6 +82,7 @@ import {
 	measureStddev,
 	readBestScore,
 	screenLeakage,
+	sensitiveFragments,
 	writeBestScore,
 	type BestScore,
 	type EvidenceVerdict,
@@ -703,6 +704,14 @@ async function proposeBodies(options: {
 	/** component id → routed experience section. */
 	experience?: Readonly<Record<string, string>>;
 	pruned: readonly string[];
+	/**
+	 * Benchmark fragments that must not appear in an edit. Screening happens
+	 * before any replay, so a quote costs a whole round (round 14 died in 9s on
+	 * `把仓库里一处不准确的注释改掉…直接开始`). One bounded rewrite is cheaper than
+	 * the rejected round, and the outer screen still rejects a draft that keeps
+	 * quoting.
+	 */
+	sensitive?: readonly string[];
 	deps: HarnessImproveDeps;
 }): Promise<{
 	bodies: Record<string, string>;
@@ -729,7 +738,7 @@ async function proposeBodies(options: {
 		// Kept in one closure so the rewrite below asks the same question again
 		// instead of drifting into a different task.
 		const completion = options.deps.completion;
-		const ask = async (rewrite?: { draft: string; missing: string }): Promise<string> => {
+		const ask = async (rewrite?: { draft: string; missing: string } | { draft: string; quoted: string }): Promise<string> => {
 			if (completion === undefined) throw new Error("no completion configured");
 			return completeRsiText(completion.runtime, completion.model, {
 				systemPrompt:
@@ -747,12 +756,19 @@ async function proposeBodies(options: {
 					`\n${scopedProposalInstruction()}`,
 					...(rewrite === undefined
 						? []
-						: [
-								"",
-								`Your previous draft is not executable yet: missing ${rewrite.missing}. Rewrite the SAME change as an executable prerequisite, keep it short, and change nothing else.`,
-								"Previous draft:",
-								rewrite.draft.slice(0, 4000),
-							]),
+						: "quoted" in rewrite
+							? [
+									"",
+									`Your previous draft copies benchmark wording verbatim (${rewrite.quoted.slice(0, 200)}). Rewrite the SAME change without quoting any task prompt: state the trigger in your own words, and drop the example if it came from a task. Keep it short.`,
+									"Previous draft:",
+									rewrite.draft.slice(0, 4000),
+								]
+							: [
+									"",
+									`Your previous draft is not executable yet: missing ${rewrite.missing}. Rewrite the SAME change as an executable prerequisite, keep it short, and change nothing else.`,
+									"Previous draft:",
+									rewrite.draft.slice(0, 4000),
+								]),
 				].join("\n"),
 				maxTokens: 2000,
 				temperature: 0.2,
@@ -776,6 +792,29 @@ async function proposeBodies(options: {
 		// and never a silent pass. Injected proposers (tests) are left untouched
 		// so their rounds stay deterministic.
 		let rewritten = false;
+		const canRewrite = options.deps.propose === undefined && completion !== undefined;
+		// Leakage first: a quoted benchmark fragment is rejected before any replay
+		// (screening sits in front of the scoring budget), so fixing it costs one
+		// proposer call instead of the whole round. Round 14 died this way in 9s.
+		const quotedIn = (draft: string): string[] => {
+			const added = addedLines(input.current, sanitizeBody(draft)).join("\n").toLowerCase();
+			return (options.sensitive ?? []).filter((fragment) => added.includes(fragment.toLowerCase()));
+		};
+		if (canRewrite) {
+			const quoted = quotedIn(next);
+			if (quoted.length > 0) {
+				try {
+					const second = await ask({ draft: next, quoted: quoted.join(" | ") });
+					if (quotedIn(second).length === 0) {
+						next = second;
+						rewritten = true;
+					}
+				} catch {
+					// Keep the draft: the outer screen still rejects it, and the
+					// round reports why instead of dying inside the proposer.
+				}
+			}
+		}
 		let grade = assessRuleStrength(addedLines(input.current, next).join("\n"));
 		// "mixed" is not a pass. Round 13 shipped a rule carrying an obligation but
 		// no anchor, no named wrong example and no conflict resolution — graded
@@ -783,7 +822,7 @@ async function proposeBodies(options: {
 		// `advisory` (no obligation at all) triggered the rewrite. A rule that says
 		// 必须 without saying *what to run first* is advisory in effect, so the one
 		// bounded rewrite now fires on anything below `operational`.
-		if (grade.level !== "operational" && options.deps.propose === undefined && completion !== undefined) {
+		if (grade.level !== "operational" && canRewrite) {
 			try {
 				const second = await ask({ draft: next, missing: grade.missing.join("、") });
 				const regraded = assessRuleStrength(addedLines(input.current, second).join("\n"));
@@ -1160,6 +1199,10 @@ export async function runHarnessImprovement(
 	// direction) and let the retry queue own it.
 	let proposal: Awaited<ReturnType<typeof proposeBodies>>;
 	try {
+		// The leakage screen runs after scoring is planned, but the proposer needs
+		// the fragments now. One extra read of the same store is cheaper than the
+		// round a quoted prompt costs.
+		const screening = await readEvalStore(options.rsiDir).then((store) => store.tasks).catch(() => []);
 		proposal = await proposeBodies({
 			specs,
 			baseline,
@@ -1168,6 +1211,7 @@ export async function runHarnessImprovement(
 			positive: proposerEvidence,
 			experience: experienceByComponent,
 			pruned,
+			sensitive: sensitiveFragments(screening.filter((task) => task.split !== "sealed"), settings.leakage.minMatchChars),
 			deps,
 		});
 	} catch (error) {
