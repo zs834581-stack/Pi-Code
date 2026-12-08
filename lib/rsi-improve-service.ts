@@ -231,14 +231,22 @@ async function ensureSeedSkill(cwd: string, dir: string, harness: HarnessSetting
  * relaxation cannot be followed by another. Only a clean, still-bottlenecked
  * round is allowed to move the bar again, and only `proposeMetaChange` decides
  * that — a regression, a guardrail or an incomplete run never qualifies.
+ * Only a writing round may take part at all: a dry or proposal-only round is an
+ * observation, and letting it settle moved the bar under the next real round.
  */
-async function settleAndProposeMeta(input: {
+export async function settleAndProposeMeta(input: {
 	dir: string;
 	base: ImproveGatePolicy;
 	policy: ImproveGatePolicy;
 	history: readonly MetaRecord[];
 	last: HarnessImproveResult | undefined;
+	/** False for proposal-only and dry rounds, which write nothing. */
+	writing: boolean;
 }): Promise<string> {
+	// A round that wrote nothing must not teach the loop anything. A dry run is
+	// an observation: settling a change on it moves the bar the next *real*
+	// round is judged against, and proposing on it moves the bar twice.
+	if (!input.writing) return "";
 	const report = input.last?.report;
 	const holdout = report?.sealedScore;
 	if (report === undefined || holdout === undefined) return "";
@@ -246,10 +254,16 @@ async function settleAndProposeMeta(input: {
 	// spread of two coin flips is routinely larger than the margin, so a
 	// shortfall holdout would revert a sound change — or bless a bad one — on
 	// noise. `decisive` is passed through so the change is settled, never
-	// reverted, on an exam that cannot judge it.
-	const decisive = report.holdout?.decisive !== false;
+	// reverted, on an exam that cannot judge it. A *missing* exam is not a
+	// decisive one: `holdout` is absent exactly when no exam could be measured,
+	// and defaulting to decisive recorded unguarded changes as guarded.
+	const decisive = report.holdout !== undefined && report.holdout.decisive !== false;
 	const settled = await settleMetaChanges(input.dir, { holdoutAfter: holdout, base: input.base, decisive });
-	const examNote = decisive ? "" : `; held-out ${report.holdout?.sealed}/${report.holdout?.floor} cannot judge it (settled unjudged)`;
+	const examNote = decisive
+		? ""
+		: report.holdout === undefined
+			? "; no exam measured (settled unjudged)"
+			: `; held-out ${report.holdout.sealed}/${report.holdout.floor} cannot judge it (settled unjudged)`;
 	const notes = [describeMetaResult(settled) + examNote];
 	if (settled.reverted.length > 0 || input.last?.status !== "rejected") {
 		return notes.filter((note) => note.length > 0).map((note) => `; ${note}`).join("");
@@ -261,7 +275,14 @@ async function settleAndProposeMeta(input: {
 	const proposal = proposeMetaChange({
 		policy: input.policy,
 		history: records.length === 0 ? input.history : records,
-		evidence: { round: report.round, rejection: report.gateReason, headroom, required },
+		evidence: {
+			round: report.round,
+			rejection: report.gateReason,
+			headroom,
+			required,
+			tasks,
+			gain: report.summary.candidatePassRate - report.summary.baselinePassRate,
+		},
 	});
 	if (proposal === undefined) return notes.filter((note) => note.length > 0).map((note) => `; ${note}`).join("");
 	await applyMetaChange(input.dir, {
@@ -578,6 +599,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 			policy: effectiveGate,
 			history: meta.records,
 			last,
+			writing: options.proposalOnly !== true && options.dryRun !== true,
 		}).catch(() => "");
 		// The only edge from evidence back into the store: a lesson the rounds
 		// proved or dropped changes how likely it is to be recalled next time.

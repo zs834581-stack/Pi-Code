@@ -43,10 +43,15 @@ import {
 /**
  * Post-cohort size needed before the comparison is allowed to decide anything.
  *
- * Eight is the smallest cohort where a single session is still less than a
- * quarter of the evidence, and where the majority rule has something to count.
+ * Four, not eight. The statistical power of this test comes from the call counts
+ * (`REQUIRED_CALLS`) and the exact test, not from the number of sessions; eight
+ * only guaranteed that one session stayed below a quarter of the evidence. In a
+ * single-user install, however, eight sessions under one promoted prompt can take
+ * weeks, so the check never becomes decidable at all — and an undecidable check
+ * protects nothing. Four sessions still require a majority to agree and two
+ * failing sessions to act, which is what the conservative half of the rule is.
  */
-export const REQUIRED_POST_SESSIONS = 8;
+export const REQUIRED_POST_SESSIONS = 4;
 /** Two baseline sessions is thin, but they can still supply ~100 calls each. */
 export const REQUIRED_BASELINE_SESSIONS = 2;
 /** Calls, not sessions: the exact test is on calls, so it needs call-level n. */

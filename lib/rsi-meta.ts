@@ -146,6 +146,10 @@ export interface MetaEvidence {
 	headroom: number;
 	/** Wins the gate demanded. */
 	required: number;
+	/** Cases this round scored, so a fraction of them has a meaning. */
+	tasks: number;
+	/** Measured gain (candidate − baseline). Negative means it lost ground. */
+	gain: number;
 }
 
 /**
@@ -163,7 +167,17 @@ export function proposeMetaChange(input: {
 }): MetaProposal | undefined {
 	const { policy, evidence } = input;
 	const winsShort = /\bwins:\s*\d+\s*<\s*\d+/.test(evidence.rejection);
-	const gainUnreachable = /no measurable gain/i.test(evidence.rejection) && evidence.headroom < evidence.required;
+	// "No measurable gain" says the candidate missed the line, which is not the
+	// same claim as "the line is unreachable". A round that lost ground proves
+	// nothing about the bar, and lowering it there rewards the loss; a round
+	// that gained but fell short only implicates the bar when winning *every*
+	// movable case still could not clear it. `headroom < required` is the wins
+	// test, not the gain one — using it here relaxed the wrong knob.
+	const bestPossibleGain = evidence.tasks > 0 ? evidence.headroom / evidence.tasks : 0;
+	const gainUnreachable =
+		/no measurable gain/i.test(evidence.rejection) &&
+		evidence.gain >= 0 &&
+		bestPossibleGain < policy.minAbsoluteGain;
 	if (!winsShort && !gainUnreachable) return undefined;
 
 	// Cooling: a change must survive at least a few rounds before another one.

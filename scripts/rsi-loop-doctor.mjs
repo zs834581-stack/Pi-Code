@@ -253,9 +253,14 @@ const report = { rsiDir, checkedAt: new Date().toISOString() };
 	// the file on disk no longer hashes to that, the loop's record of "what is
 	// live" is wrong — either a human edited it or a later write skipped the
 	// record. Either way the next round proposes against a fiction.
+	//
+	// The *last promotion*, not the last round: a rejected or dry round that ran
+	// afterwards wrote no `applied.json`, and saying "nothing to check" there
+	// would hide the bytes that are actually live.
 	let drift;
-	if (last?.accepted === true && last.id !== undefined) {
-		const applied = await readJson(join(rsiDir, "improvements", last.id, "applied.json"), {});
+	const promoted = accepted[accepted.length - 1];
+	if (promoted?.id !== undefined) {
+		const applied = await readJson(join(rsiDir, "improvements", promoted.id, "applied.json"), {});
 		const components = [];
 		for (const component of applied?.components ?? []) {
 			const text = await readFile(component.path, "utf8").catch(() => undefined);

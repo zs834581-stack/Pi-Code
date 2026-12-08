@@ -28,6 +28,9 @@ export interface SoftHurtPolicy {
 	tradeMargin: number;
 }
 
+/** Fewest flipped cases that can prove a behaviour change (see `saturatedWinExemption`). */
+const SATURATED_MIN_FLIPS = 2;
+
 function readInt(raw: string | undefined, fallback: number, min: number, max: number): number {
 	if (raw === undefined) return fallback;
 	const value = Number.parseInt(raw, 10);
@@ -78,6 +81,34 @@ export interface SoftHurtGateInput {
 }
 
 /**
+ * The win rule deadlocks when the exam has run out of failures.
+ *
+ * `minWinFraction` asks for a share of the scored set, but the baseline already
+ * passes most of it. Once fewer cases remain failing than the gate demands wins,
+ * no candidate can satisfy the rule — every round is refused on arithmetic rather
+ * than on quality, and the loop parks at its saturation point forever.
+ *
+ * The exemption is deliberately narrow: it applies only to a `wins:` refusal
+ * (everything above it — noise, gain, completeness, regressions — has already
+ * passed) and only when the candidate flipped *every* case the baseline left
+ * failing. A candidate that flipped fewer is still refused, so this cannot
+ * promote a weak edit; it only stops a perfect one from being refused.
+ */
+function saturatedWinExemption(input: SoftHurtGateInput, decision: GateDecision): GateDecision | undefined {
+	if (decision.promote || !decision.reason.startsWith("wins:")) return undefined;
+	const tasks = Math.max(1, Math.floor(input.summary.tasks));
+	const failedAtBaseline = Math.round(tasks * (1 - Math.min(1, Math.max(0, input.summary.baselinePassRate))));
+	// Two flipped cases is the smallest evidence that behaviour changed. A baseline
+	// that leaves a single failure is not a saturated exam, it is noise.
+	if (failedAtBaseline < SATURATED_MIN_FLIPS) return undefined;
+	if (input.summary.wins < failedAtBaseline) return undefined;
+	return {
+		promote: true,
+		reason: `${decision.reason} (exam saturated: all ${failedAtBaseline} failing case(s) flipped)`,
+	};
+}
+
+/**
  * Decide promotion with the Soft-HURT trade.
  *
  * The vendored gate still owns every other line (noise band, absolute gain,
@@ -96,11 +127,14 @@ export function decideImprovementWithSoftHurt(input: SoftHurtGateInput): GateDec
 		...(input.control === undefined ? {} : { control: input.control }),
 		...(input.guardrail === undefined ? {} : { guardrail: input.guardrail }),
 	});
-	if (!decision.promote) return decision;
+	// A saturated exam is the one refusal this layer may overturn, and only for a
+	// candidate that flipped every remaining failure. Everything else passes through.
+	const settled = decision.promote ? decision : (saturatedWinExemption(input, decision) ?? decision);
+	if (!settled.promote) return settled;
 	const gain = input.summary.candidatePassRate - input.summary.baselinePassRate;
 	const hurt = Math.max(0, input.hurtRate);
 	if (hurt > 0 && gain <= hurt + soft.tradeMargin) {
 		return { promote: false, reason: `gain ${formatPct(gain)} does not cover hurt ${formatPct(hurt)}` };
 	}
-	return hurt > 0 ? { promote: true, reason: `${decision.reason}, hurt ${formatPct(hurt)}` } : decision;
+	return hurt > 0 ? { promote: true, reason: `${settled.reason}, hurt ${formatPct(hurt)}` } : settled;
 }
