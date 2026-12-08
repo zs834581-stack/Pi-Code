@@ -223,6 +223,17 @@ export interface HarnessImproveReport {
 	promote: boolean;
 	/** Model this round ran on (`provider/id`); baselines are model-specific. */
 	model?: string;
+	/**
+	 * R3 — what the score was measured under. Two rounds are only comparable
+	 * when this tuple matches; a yield report must refuse to difference scores
+	 * across a mismatch instead of pretending they share a scale.
+	 */
+	identity?: {
+		evalSetHash: string;
+		gateConfigHash: string;
+		judgeModel: string | null;
+		runtime: string;
+	};
 	evidence?: EvidenceVerdict;
 	authority?: AuthorityDecision;
 	calls: number;
@@ -314,6 +325,46 @@ export interface HarnessImproveResult {
 
 function hashText(text: string): string {
 	return createHash("sha256").update(text).digest("hex");
+}
+
+/**
+ * The tuple that makes two scores comparable (R3).
+ *
+ * A score is a pass rate over a specific eval set, judged by a specific gate,
+ * answered by a specific brain. Editing one check, relaxing a threshold or
+ * switching the model changes what the number means, so every round records the
+ * tuple it was measured under. The eval-set hash covers the case bodies, not
+ * just the ids: a rewritten check must void the comparison even when the id
+ * survives.
+ */
+function roundIdentity(
+	tasks: readonly EvalTask[],
+	config: ImproveConfig,
+	settings: HarnessSettings,
+	modelId: string | undefined,
+): NonNullable<HarnessImproveReport["identity"]> {
+	const evalSetHash = hashText(
+		tasks
+			.map((task) => `${task.id}:${task.split ?? "none"}:${JSON.stringify(task.check)}`)
+			.sort()
+			.join("\n"),
+	);
+	const gateConfigHash = hashText(
+		JSON.stringify({
+			gate: config.gate,
+			// The trim that decides how many cases a round can afford is part of
+			// the measurement, so a budget change cannot pass as the same score.
+			maxTasks: config.maxTasks,
+			noise: settings.noise,
+			cost: settings.cost,
+		}),
+	);
+	return {
+		evalSetHash,
+		gateConfigHash,
+		judgeModel: modelId ?? null,
+		runtime: `node ${process.version} ${process.platform}`,
+	};
 }
 
 function newImprovementId(now: Date): string {
@@ -1701,6 +1752,7 @@ export async function runHarnessImprovement(
 		components: order,
 		targets,
 		pruned,
+		identity: roundIdentity(deduped, options.config, settings, modelId),
 		baselineScore: summary.baselinePassRate,
 		score,
 		summary,
