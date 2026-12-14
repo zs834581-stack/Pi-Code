@@ -157,6 +157,15 @@ function judgeFor(
 }
 
 /**
+ * Replay calls one legacy round will spend: both arms per case, plus the noise
+ * baseline. The baseline used to be invisible here, so an enabled control run
+ * turned into a `total timeout` instead of a refused, explainable budget.
+ */
+export function legacyRoundCalls(input: { tasks: number; runs: number; controlRuns: number }): number {
+	return Math.max(0, input.tasks) * (Math.max(1, input.runs) * 2 + Math.max(0, input.controlRuns));
+}
+
+/**
  * Run one improvement round. Every entry point funnels through here (UI job,
  * scheduled task, auto-learn, synchronous route), so the per-project claim is
  * what actually prevents two rounds from writing the same components at once.
@@ -651,6 +660,21 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		}
 	}
 
+	// The legacy engine reads its noise baseline from `PI_RSI_EVAL_CONTROL_RUNS`
+	// and defaults to none, so a branched round could promote a gain that is pure
+	// run-to-run noise while the harness path already measures two control runs.
+	// The settings are the single source of that number (the panel shows it, and
+	// the harness default is 2); an operator-provided value always wins. The
+	// variable is process-wide and the vendored reader looks nowhere else, so the
+	// first round in a process fixes it — extra baseline runs are the safe
+	// direction to be wrong in.
+	const noise = resolveHarnessSettings(settings.harness).noise;
+	if (process.env.PI_RSI_EVAL_CONTROL_RUNS === undefined && noise.enabled) {
+		process.env.PI_RSI_EVAL_CONTROL_RUNS = String(noise.controlRuns);
+	}
+	const parsedControlRuns = Number.parseInt(process.env.PI_RSI_EVAL_CONTROL_RUNS ?? "0", 10);
+	const legacyControlRuns = Number.isFinite(parsedControlRuns) ? Math.max(0, parsedControlRuns) : 0;
+
 	// The legacy engine replays every loaded case (it has no scoring plan), so a
 	// store that grew past the wall clock used to end in `total timeout`, which
 	// then read like a rejected candidate. Refuse up front with a reason a human
@@ -658,7 +682,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	const legacyTasks = dedupeEvalTasks(await listEvalTasksSafe(options.dir));
 	const legacyRuns = Math.max(3, options.runs ?? improve.runs);
 	const legacyPerCall = Math.max(1_000, Math.min(improve.timeoutMs, improve.totalTimeoutMs) / 4);
-	const legacyNeed = legacyTasks.length * legacyRuns * 2 * legacyPerCall;
+	const legacyNeed = legacyRoundCalls({ tasks: legacyTasks.length, runs: legacyRuns, controlRuns: legacyControlRuns }) * legacyPerCall;
 	if (legacyTasks.length > 0 && legacyNeed > improve.totalTimeoutMs * 0.8) {
 		return {
 			ok: false,

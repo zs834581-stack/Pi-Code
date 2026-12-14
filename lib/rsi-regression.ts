@@ -28,7 +28,7 @@
  * restored version's bytes are then refused for a week (`rsi-reverts`), which
  * is what stops the next round from re-deriving the change the world rejected.
  */
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { hashText } from "./pi-rsi/improve/skill-block.ts";
 import { nextRound, appendLedgerEntry, readLedger } from "./rsi-ledger.ts";
@@ -256,4 +256,61 @@ export async function settleSkillRegression(options: {
 	} catch (error) {
 		return { rolledBack: false, reason: error instanceof Error ? error.message : String(error) };
 	}
+}
+
+/** Cursor for the settle-time check; mirrors `prompt-watch-state.json`. */
+export const SKILL_WATCH_STATE = "skill-watch-state.json";
+const SKILL_WATCH_INTERVAL_MS = 15 * 60 * 1000;
+
+/**
+ * Settle-time entry point for the skill regression check.
+ *
+ * `settleSkillRegression` used to run only inside a writing improve round, so a
+ * version the world had already rejected stayed in `.pi/skills` until somebody
+ * started another round — which, without a schedule, could be days or never.
+ * This is the same shape as `maybeSettlePromptRegression`: the cheap guards run
+ * first (nothing live, nothing new since the last check), then the audited
+ * rollback. Every guard inside `settleSkillRegression` still applies.
+ */
+export async function maybeSettleSkillRegression(options: {
+	dir: string;
+	cwd: string;
+	harness?: RsiHarnessConfig;
+	minFailedSessions?: number;
+	now?: Date;
+	intervalMs?: number;
+	force?: boolean;
+}): Promise<RegressionOutcome | undefined> {
+	const now = options.now ?? new Date();
+	// Nothing is live, so there is nothing to check and nothing to write.
+	if (options.force !== true && (await latestAppliedSkillRun(options.dir)) === undefined) return undefined;
+	const statePath = join(options.dir, SKILL_WATCH_STATE);
+	let state: { lastCheckedAt?: string; reuse?: number } = {};
+	try {
+		state = JSON.parse(await readFile(statePath, "utf8")) as typeof state;
+	} catch {
+		state = {};
+	}
+	// Reuse rows are the only live signal this check consumes, so their count is
+	// what says "there is something new to judge". The settle hook is on the
+	// critical path of every turn: without this it would re-read the logs and
+	// re-run the joins after each one.
+	const events = (await readReuse(options.dir).catch(() => [])).length;
+	if (options.force !== true && state.reuse === events) {
+		const last = state.lastCheckedAt === undefined ? NaN : Date.parse(state.lastCheckedAt);
+		const interval = options.intervalMs ?? SKILL_WATCH_INTERVAL_MS;
+		if (Number.isFinite(last) && now.getTime() - last < interval) return undefined;
+	}
+	try {
+		await writeFile(statePath, `${JSON.stringify({ lastCheckedAt: now.toISOString(), reuse: events })}\n`, "utf8");
+	} catch {
+		// A read-only data dir must not stop the check itself.
+	}
+	return settleSkillRegression({
+		dir: options.dir,
+		cwd: options.cwd,
+		...(options.harness === undefined ? {} : { harness: options.harness }),
+		...(options.minFailedSessions === undefined ? {} : { minFailedSessions: options.minFailedSessions }),
+		now,
+	});
 }

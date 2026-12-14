@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { readFile, mkdir, rename, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
   getAgentDir,
@@ -49,6 +49,7 @@ import {
   summarizeSession,
 } from "./rsi-session-watch.ts";
 import { maybeSettlePromptRegression } from "./rsi-prompt-regression.ts";
+import { maybeSettleSkillRegression } from "./rsi-regression.ts";
 import { detectRememberedIds, readExperienceSources, recordExperienceSources } from "./rsi-experience-source.ts";
 import { withStoreLock } from "./pi-rsi/lock.ts";
 import {
@@ -258,7 +259,14 @@ async function readRecallCursor(dir: string): Promise<string | undefined> {
 
 async function writeRecallCursor(dir: string, lastEntryId: string): Promise<void> {
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, RECALL_STATE_FILE), `${JSON.stringify({ lastEntryId })}\n`, "utf8");
+  // Written through a temp file: a settle that is interrupted mid-write used to
+  // leave a truncated cursor, and the next settle then replayed the session from
+  // the beginning. Entry ids still dedupe, but the replay cost grows with the
+  // log.
+  const path = join(dir, RECALL_STATE_FILE);
+  const tmp = `${path}.${process.pid}.tmp`;
+  await writeFile(tmp, `${JSON.stringify({ lastEntryId })}\n`, "utf8");
+  await rename(tmp, path);
 }
 
 /**
@@ -280,50 +288,69 @@ function registerRecallAttribution(pi: ExtensionAPI, dataDir: string): void {
       if (window.length === 0) return;
       const fresh = window.filter((entry) => entry.customType === "rsi-usage" && isPlainRecord(entry.data));
       const rawSessionId = ctx.sessionManager.getSessionId?.() ?? "";
-      // The cursor is the fast path; the entry ids are the guarantee. If a settle
-      // arrives without a usable id the cursor cannot advance, and re-reading the
-      // same entry would credit adoption twice.
-      const logged = new Set(
-        (await readRecallEvents(dataDir)).map((event) => event.entryId).filter((id): id is string => id !== undefined),
-      );
-      for (const entry of fresh) {
-        if (entry.id !== undefined && logged.has(entry.id)) continue;
-        const data = entry.data as Record<string, unknown>;
-        const ids = stringList(data.ids);
-        if (ids.length === 0) continue;
-        const outcome = (
-          data.outcome === "completed" || data.outcome === "aborted" || data.outcome === "error"
-            ? data.outcome
-            : "unknown"
-        ) as RecallOutcome;
-        const penalized = stringList(data.penalized);
-        const adopted = adoptedIds(ids, penalized, outcome);
-        await appendRecallEvent(dataDir, {
-          at: typeof data.at === "string" ? data.at : new Date().toISOString(),
-          ...(rawSessionId.length === 0 ? {} : { sessionId: rawSessionId }),
-          ...(entry.id === undefined ? {} : { entryId: entry.id }),
-          ids,
-          outcome,
-          penalized,
-          adopted,
-        });
-        if (adopted.length === 0) continue;
-        // `adopted` only means "injected, unpenalised, finished". That is not a
-        // success, so it used to bump a counter and stop. Credit the turn's
-        // lessons for real only when some tool call actually succeeded; this is
-        // what keeps `stats.succeeded` from staying 0 forever and what gives
-        // `scoreExperience`'s reliability term something to measure.
-        const credited = didRealWork(window) ? adopted : [];
-        await withStoreLock(dataDir, async () => {
-          const file = experienceFilePath(dataDir);
-          const list = await loadExperiences(file);
-          const adoptedList = applyAdoption(list, adopted);
-          const target = new Set(credited);
-          await rewriteExperiences(
-            file,
-            target.size === 0 ? adoptedList : adoptedList.map((experience) => (target.has(experience.id) ? applyCredit(experience, "good") : experience)),
-          );
-        });
+      // Most settles carry no new injection. Reading `recall.jsonl` to build a
+      // dedupe set for nothing is the quadratic cost that grew with the log, so
+      // the attribution block is skipped then and the cursor simply stays put.
+      if (fresh.length > 0) {
+        // The cursor is the fast path; the entry ids are the guarantee. If a
+        // settle arrives without a usable id the cursor cannot advance, and
+        // re-reading the same entry would credit adoption twice.
+        const logged = new Set(
+          (await readRecallEvents(dataDir)).map((event) => event.entryId).filter((id): id is string => id !== undefined),
+        );
+        // Scoped per turn. A settle can carry several injections at once (the
+        // branch is sliced from the cursor), and crediting "some tool call in
+        // this window succeeded" to every adopted lesson in it inflated
+        // `stats.succeeded` and, through reliability, the weight of lessons no
+        // turn actually used. The injection is written when its turn settles, so
+        // its work precedes it; some transcripts record the marker first, which
+        // is why the entries up to the next injection are the fallback.
+        const usageAt = fresh.map((entry) => window.indexOf(entry));
+        for (let position = 0; position < fresh.length; position += 1) {
+          const entry = fresh[position];
+          const index = usageAt[position];
+          const previous = position === 0 ? -1 : usageAt[position - 1];
+          const next = position + 1 < usageAt.length ? usageAt[position + 1] : window.length;
+          const worked = didRealWork(window.slice(previous + 1, index < 0 ? window.length : index))
+            || didRealWork(window.slice(index + 1, next));
+          if (entry.id !== undefined && logged.has(entry.id)) continue;
+          const data = entry.data as Record<string, unknown>;
+          const ids = stringList(data.ids);
+          if (ids.length === 0) continue;
+          const outcome = (
+            data.outcome === "completed" || data.outcome === "aborted" || data.outcome === "error"
+              ? data.outcome
+              : "unknown"
+          ) as RecallOutcome;
+          const penalized = stringList(data.penalized);
+          const adopted = adoptedIds(ids, penalized, outcome);
+          await appendRecallEvent(dataDir, {
+            at: typeof data.at === "string" ? data.at : new Date().toISOString(),
+            ...(rawSessionId.length === 0 ? {} : { sessionId: rawSessionId }),
+            ...(entry.id === undefined ? {} : { entryId: entry.id }),
+            ids,
+            outcome,
+            penalized,
+            adopted,
+          });
+          if (adopted.length === 0) continue;
+          // `adopted` only means "injected, unpenalised, finished". That is not a
+          // success, so it used to bump a counter and stop. Credit the turn's
+          // lessons for real only when some tool call actually succeeded; this is
+          // what keeps `stats.succeeded` from staying 0 forever and what gives
+          // `scoreExperience`'s reliability term something to measure.
+          const credited = worked ? adopted : [];
+          await withStoreLock(dataDir, async () => {
+            const file = experienceFilePath(dataDir);
+            const list = await loadExperiences(file);
+            const adoptedList = applyAdoption(list, adopted);
+            const target = new Set(credited);
+            await rewriteExperiences(
+              file,
+              target.size === 0 ? adoptedList : adoptedList.map((experience) => (target.has(experience.id) ? applyCredit(experience, "good") : experience)),
+            );
+          });
+        }
       }
       // Reuse telemetry: a skill under `.pi/skills` that this session touched is
       // the only observation that a promotion landed in real work. Recorded once
@@ -422,6 +449,9 @@ function registerSessionWatch(pi: ExtensionAPI, dataDir: string): void {
       // Fire-and-forget and throttled inside — the settle hook is on the critical
       // path of every turn and must not wait on a statistics pass.
       void maybeSettlePromptRegression({ dir: dataDir, cwd: ctx.cwd }).catch(() => {});
+      // Same verdict for the skill version. It used to wait for the next writing
+      // improve round, which without a schedule never came.
+      void maybeSettleSkillRegression({ dir: dataDir, cwd: ctx.cwd }).catch(() => {});
     } catch {
       // Observation is bookkeeping: it must never break a session.
     }

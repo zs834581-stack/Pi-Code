@@ -87,19 +87,20 @@ async function appliedShape(dir: string, id: string): Promise<AppliedShape | und
 }
 
 /**
- * Pick the most recent promotion to undo when the caller gives no id. Harness
- * records are only eligible when every component they wrote lives inside this
- * project folder: rolling back from project B must never restore project A's
- * backup into B's files.
+ * Live promotions that belong to one project folder, newest first.
+ *
+ * Harness records are scoped by the component paths they wrote, a legacy record
+ * by the skill it replaced: rolling back from project B must never restore
+ * project A's backup into B's files.
  */
-async function latestApplied(dir: string, cwd: string): Promise<AppliedCandidate | undefined> {
+async function appliedRecordsFor(dir: string, cwd: string, skillRoot: string): Promise<Array<AppliedCandidate & { at: number }>> {
   let names: string[];
   try {
     names = await readdir(join(dir, "improvements"));
   } catch {
-    return undefined;
+    return [];
   }
-  let best: (AppliedCandidate & { at: number }) | undefined;
+  const records: Array<AppliedCandidate & { at: number }> = [];
   for (const name of names) {
     try {
       const parsed: unknown = JSON.parse(await readFile(join(dir, "improvements", name, "applied.json"), "utf8"));
@@ -109,18 +110,20 @@ async function latestApplied(dir: string, cwd: string): Promise<AppliedCandidate
       if (kind === "harness") {
         const paths = appliedPaths(parsed);
         if (paths.length === 0 || !paths.every((path) => pathInside(cwd, path))) continue;
+      } else if (typeof parsed.skillPath !== "string" || !pathInside(skillRoot, parsed.skillPath)) {
+        continue;
       }
       const stamp = typeof parsed.at === "string"
         ? parsed.at
         : typeof parsed.appliedAt === "string" ? parsed.appliedAt : "";
       const at = Date.parse(stamp);
-      const time = Number.isFinite(at) ? at : 0;
-      if (best === undefined || time > best.at) best = { id: name, kind, at: time };
+      records.push({ id: name, kind, at: Number.isFinite(at) ? at : 0 });
     } catch {
       // A half-written record is not a rollback candidate.
     }
   }
-  return best === undefined ? undefined : { id: best.id, kind: best.kind };
+  records.sort((a, b) => b.at - a.at || b.id.localeCompare(a.id));
+  return records;
 }
 
 function improveSummary(report: ImprovementReport) {
@@ -295,11 +298,22 @@ export async function POST(req: Request) {
         let candidateId: string | undefined;
         let candidateKind: AppliedShape["kind"] | undefined;
         let candidatePaths: string[] = [];
+        const skillRoot = skillsRootFor(body.cwd, readRsiFileConfig(dir));
+        const applied = await appliedRecordsFor(dir, cwd, skillRoot);
         if (explicitId === undefined) {
-          const latest = await latestApplied(dir, cwd);
+          const latest = applied[0];
           candidateId = latest?.id;
           candidateKind = latest?.kind;
         } else {
+          // Rolling back an older run while a newer one still holds the bytes
+          // restores stale backups over the newer version: lineage would keep
+          // naming the newer run as champion while the files carry the older
+          // one, and both regression watchers then read a hash mismatch and
+          // stop checking. A conflict says which run to undo instead.
+          const newest = applied[0];
+          if (newest !== undefined && newest.id !== explicitId && applied.some((record) => record.id === explicitId)) {
+            return errorResponse(`a newer promotion is in effect (${newest.id}); roll that back first`, 409);
+          }
           candidateId = explicitId;
           const shape = await appliedShape(dir, explicitId);
           candidateKind = shape?.kind;
@@ -326,7 +340,7 @@ export async function POST(req: Request) {
         }
         const result = await rollbackImprovement({
           rsiDir: dir,
-          skillRoot: skillsRootFor(body.cwd, readRsiFileConfig(dir)),
+          skillRoot,
           id: candidateId,
           now: new Date(),
         });

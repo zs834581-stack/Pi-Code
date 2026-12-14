@@ -184,7 +184,9 @@ unaffected — all of it is fork glue.
 - **Selector-side evidence** (`lib/rsi-evidence.ts`), all before replay budget is spent:
   *1 leakage* — `sensitiveFragments` collects case ids, reference answers, `contains`/
   `notContains` values, regex patterns, quoted rubric lines and long tokens (≥`minMatchChars`, default
-  8) and refuses a candidate that copies them; *2 noise floor* — a candidate may not score below
+  8) and refuses a candidate that copies them. The screen runs over the **whole** eval set, sealed
+  cases included: holding a case out must not make its answer safe to memorise. Sealed text is only
+  kept out of the avoid-list *shown to the proposer*, which would be a leak of its own; *2 noise floor* — a candidate may not score below
   `S* − delta` (control runs, default 2 runs / 0.02); *3 cost* — `dC ≤ β0 + β1·dS%` (defaults 20 / 10)
   rejects a change that buys a little score with a lot of context; *5 annealed edit budget* — the
   number of edited lines starts at `base` (4), decays to `min` (1) over `annealRounds` (12).
@@ -412,9 +414,11 @@ closed as well; see the Robustness section below.
   improvement-history report renders short hashes plus the runtime/judge, with an explicit hint that
   only matching identities are comparable. This is advisory — it makes drift visible rather than
   refusing the comparison.
-- **R10 — noise baseline / control runs.** `PI_RSI_EVAL_CONTROL_RUNS` (default **0**, off; clamped
-  0–20) makes `run.ts` replay the **unmodified** baseline skill over the feedback set that many
-  times and record `report.control { runs, mean, stddev }`. `decideImprovement` then rejects a gain
+- **R10 — noise baseline / control runs.** `PI_RSI_EVAL_CONTROL_RUNS` (clamped 0–20) makes `run.ts`
+  replay the **unmodified** baseline skill over the feedback set that many times and record
+  `report.control { runs, mean, stddev }`. The vendored reader defaults to `0` (off); the desktop and
+  branched paths seed the variable from the RSI settings (`harness.noise.controlRuns`, default **2**)
+  unless it is already set, so the noise guard is on by default there. `decideImprovement` then rejects a gain
   smaller than `2σ` of that spread before the absolute-gain check, so run-to-run variance (RSIHub
   measures 12–18.9% for an unchanged agent) cannot be mistaken for improvement. Kept as an env var
   rather than an `ImproveConfig` field so only four vendored files changed instead of five.
@@ -565,7 +569,10 @@ files / 8 patches; the two added in this pass are `score.ts` and `types.ts`, for
   (`MIN_FAILED_SESSIONS = 2`). The disk hash must still equal what the promotion wrote, otherwise
   a human edit is never overwritten. The rollback then writes the ledger entry, the audit line,
   the graduation revoke, the provenance retraction, a project block, and a `reverts.jsonl` record
-  that refuses the same bytes for seven days (`RE_PROMOTION_COOLDOWN_MS`).
+  that refuses the same bytes for seven days (`RE_PROMOTION_COOLDOWN_MS`). The check runs both at
+  the start of a writing improve round and from `agent_settled` (`maybeSettleSkillRegression`, one
+  pass per new reuse row per 15 min), so a version the world already rejected does not wait for the
+  next round to be removed.
 - **Scope** (`lib/rsi-scope.ts`, `scope.jsonl`). `originCwd` was never changed by anything, so a
   lesson learned in one repository was invisible everywhere else and a lesson that failed in one
   repository stayed available there. Two independent un-retracted `necessary` flips in a project
@@ -846,7 +853,9 @@ group, so an unlabeled switch fails the flywheel check rather than shipping.
   `PI_RSI_EVAL_MAX_TASKS`, `PI_RSI_EVAL_TIMEOUT_MS`, `PI_RSI_EVAL_TOTAL_TIMEOUT_MS`,
   `PI_RSI_IMPROVE_MAX_EXPERIENCES`, `PI_RSI_PI_BIN`.
 - Noise baseline (R10): `PI_RSI_EVAL_CONTROL_RUNS` — number of times to replay the **unmodified**
-  baseline skill to measure run-to-run pass-rate variance; **default 0 (off)**, clamped 0–20. A
+  baseline skill to measure run-to-run pass-rate variance; clamped 0–20, `0` in the vendored reader.
+  `runImproveForProject` fills it from `harness.noise.controlRuns` (default 2) when unset, so both
+  pipelines judge a gain against the same floor. A
   candidate gain below `2σ` of that spread is rejected as "gain within noise".
 - Gate: `PI_RSI_GATE_MIN_CASES`, `PI_RSI_GATE_MIN_RUNS`, `PI_RSI_GATE_MIN_GAIN`,
   `PI_RSI_GATE_MIN_WIN_FRACTION`, `PI_RSI_GATE_MAX_REGRESSIONS`.
@@ -900,8 +909,9 @@ the snapshot.
 - **Untrustworthy gains** — *closed (2026-10-30, R8/R9/R10)*: the eval pool was both the
   optimization target and the gate, with no held-out set, no run provenance and no measured noise
   floor. Now `evals/` cases can be tagged `sealed` (replayed, reported, never gated); every report
-  carries a fixed comparison identity (eval-set / gate / judge / runtime hashes); and opt-in
-  `PI_RSI_EVAL_CONTROL_RUNS` measures the unmodified skill's variance so a gain inside 2σ is rejected
+  carries a fixed comparison identity (eval-set / gate / judge / runtime hashes); and
+  `PI_RSI_EVAL_CONTROL_RUNS` (seeded from `harness.noise.controlRuns`, default 2, on the desktop and
+  branched paths) measures the unmodified skill's variance so a gain inside 2σ is rejected
   as noise. The robustness wave that closed these out — frozen evaluator (R13), declared surface +
   guardrails (R12) and candidate genealogy (R11) — is also closed as of 2026-10-30; see the
   "Robustness" section above.
@@ -988,7 +998,8 @@ cross-project row means "this turn worked", not "that lesson helped here" — th
   to get a held-out score. `sealedSummary` is `undefined` when there are no sealed tasks, and the
   sealed set never affects the gate (it cannot block a good candidate nor rescue a bad one). The
   `identity` is recorded but not enforced as a comparison gate. `PI_RSI_EVAL_CONTROL_RUNS` defaults
-  to `0` (off) — the noise guard only runs when it is set and a judge model is available; enabling it
+  to `0` in the vendored reader and is filled from `harness.noise.controlRuns` (default 2) when the
+  round starts unset — the noise guard needs a judge model, and enabling it
   costs `controlRuns × feedbackTasks` extra baseline evaluations.
 - The vendored changes to `improve/{types,evalset,gate,run}.ts` are recorded: R8/R9/R10 touch all
   four (split / identity / control), and R12 adds guardrail + declared-surface support to

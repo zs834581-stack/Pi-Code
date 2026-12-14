@@ -171,6 +171,39 @@ test("rollback refuses a promotion that belongs to another project", async () =>
   assert.match(await readFile(skillB, "utf8"), /new B/, "B is untouched");
 });
 
+test("rollback refuses an older promotion while a newer one holds the bytes", async () => {
+  const cwd = join(dir, "project-stale");
+  const skillPath = join(cwd, ".pi", "skills", "demo", "SKILL.md");
+  await mkdir(dirname(skillPath), { recursive: true });
+  await writeFile(skillPath, "# Demo\n<!-- rsi:begin -->\nnewest body\n<!-- rsi:end -->\n", "utf8");
+
+  const older = "imp_20261113040000_dddddddd";
+  const newer = "imp_20261113050000_eeeeeeee";
+  for (const [id, at, hash, backup] of [
+    [older, "2026-11-13T04:00:00.000Z", "d", "oldest body"],
+    [newer, "2026-11-13T05:00:00.000Z", "e", "previous body"],
+  ]) {
+    const root = join(dir, "improvements", id);
+    await mkdir(join(root, "backup"), { recursive: true });
+    await writeFile(join(root, "backup", "skill.backup"),
+      `# Demo\n<!-- rsi:begin -->\n${backup}\n<!-- rsi:end -->\n`, "utf8");
+    await writeFile(join(root, "applied.json"), JSON.stringify({
+      id,
+      at,
+      components: [{ id: "skill", path: skillPath, hash }],
+    }), "utf8");
+  }
+
+  const stale = await POST(post(JSON.stringify({ action: "rollback", cwd, id: older })));
+  assert.equal(stale.status, 409, "an older run cannot overwrite a newer promotion");
+  assert.match((await stale.json()).error, new RegExp(newer), "the conflict names the run to undo first");
+  assert.match(await readFile(skillPath, "utf8"), /newest body/, "the newer bytes are untouched");
+
+  const current = await POST(post(JSON.stringify({ action: "rollback", cwd, id: newer })));
+  assert.equal(current.status, 200, "the champion itself is still rollable");
+  assert.match(await readFile(skillPath, "utf8"), /previous body/);
+});
+
 test("GET reports an unknown improvement job instead of an empty list", async () => {
   const response = await GET(new Request("http://localhost/api/rsi?job=missing"));
   assert.equal(response.status, 404);

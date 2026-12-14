@@ -36,7 +36,7 @@ import {
 } from "./rsi-trace.ts";
 import { auditCandidate } from "./rsi-adversarial.ts";
 import { contractEpoch, discoverContract } from "./rsi-eval-contract.ts";
-import { ensureSealedFloor, sealedCaseIds, SEALED_FLOOR, type HoldoutResult } from "./rsi-holdout.ts";
+import { ensureSealedFloor, SEALED_FLOOR, type HoldoutResult } from "./rsi-holdout.ts";
 import { REVERT_MARGIN } from "./rsi-meta.ts";
 import { blockedInProject, readScope } from "./rsi-scope.ts";
 import {
@@ -1216,7 +1216,23 @@ export async function runHarnessImprovement(
 			decisive: false,
 		}));
 	}
-	const sealedIds = await sealedCaseIds(options.rsiDir).catch(() => new Set<string>());
+	// The exam is read once, here, before any evidence is assembled: the sealed
+	// set, the leakage screen and the sensitive-fragment list all describe the
+	// same snapshot. A store that cannot be read is remembered as a load failure
+	// — `sealedCaseIds` used to swallow it into an empty set, which quietly
+	// deleted every exclusion below and handed sealed prompts to the proposer.
+	// The failure is reported by the gate path, like any other load fault, and
+	// the proposer is not consulted at all.
+	let exam: EvalTask[] = [];
+	let examError: string | undefined;
+	try {
+		const store = await readEvalStore(options.rsiDir);
+		if (store.error !== undefined) throw new Error(store.error);
+		exam = store.tasks;
+	} catch (error) {
+		examError = error instanceof Error ? error.message : String(error);
+	}
+	const sealedIds = new Set(exam.filter((task) => task.split === "sealed").map((task) => task.id));
 	// A trajectory case is unlearnable from its scenario alone: the proposal that
 	// only saw "add an exported constant" wrote "recon with git status first",
 	// the opposite of the norm being measured. State the norms (never a case's
@@ -1262,25 +1278,32 @@ export async function runHarnessImprovement(
 	// preflight failure (empty hypothesis, so it never reads as a falsified
 	// direction) and let the retry queue own it.
 	let proposal: Awaited<ReturnType<typeof proposeBodies>>;
-	try {
-		// The leakage screen runs after scoring is planned, but the proposer needs
-		// the fragments now. One extra read of the same store is cheaper than the
-		// round a quoted prompt costs.
-		const screening = await readEvalStore(options.rsiDir).then((store) => store.tasks).catch(() => []);
-		proposal = await proposeBodies({
-			specs,
-			baseline,
-			targets,
-			negative,
-			positive: proposerEvidence,
-			experience: experienceByComponent,
-			pruned,
-			sensitive: sensitiveFragments(screening.filter((task) => task.split !== "sealed"), settings.leakage.minMatchChars),
-			deps,
-		});
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
-		return earlyFailure(`proposer unavailable before replay (${message})`);
+	if (examError !== undefined) {
+		// Without a readable exam there is no evidence to propose from and no
+		// sealed set to withhold: propose nothing, so the round reaches the gate
+		// path and reports the load failure with its real message.
+		proposal = { bodies: { ...baseline }, hypothesis: "", strength: [], contractRestored: false };
+	} else {
+		try {
+			// The avoid-list is the loaded snapshot, not a second read of the store.
+			// Sealed cases stay out of it on purpose: this list reaches the proposer,
+			// and a sealed answer quoted as "do not copy this" is still a leak. The
+			// screen below is what covers sealed text, and it runs on the whole exam.
+			proposal = await proposeBodies({
+				specs,
+				baseline,
+				targets,
+				negative,
+				positive: proposerEvidence,
+				experience: experienceByComponent,
+				pruned,
+				sensitive: sensitiveFragments(exam.filter((task) => task.split !== "sealed"), settings.leakage.minMatchChars),
+				deps,
+			});
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			return earlyFailure(`proposer unavailable before replay (${message})`);
+		}
 	}
 	const candidate = proposal.bodies;
 
@@ -1351,6 +1374,10 @@ export async function runHarnessImprovement(
 		// into an empty array and reported as "no eval tasks".
 		evalLoadError = error instanceof Error ? error.message : String(error);
 	}
+	// The evidence read above saw the same store first. If it failed, the round
+	// already refused to propose; this keeps the reason in the report even when
+	// the second read happens to succeed.
+	if (examError !== undefined && evalLoadError === undefined) evalLoadError = examError;
 	// Fitness has to be earned, not asserted. Two steps, in this order:
 	//   1. promote — a legacy case the loop failed in *every* run becomes a gate
 	//      candidate (the measurement chose it, not a human);
@@ -1454,9 +1481,10 @@ export async function runHarnessImprovement(
 	// 1 + 5 — before scoring: no replay budget is spent on a leaking or
 	// over-broad candidate.
 	// Leakage screening is a safety boundary over the whole eval set, not over
-	// the subset the wall-clock budget can score: a trimmed round must still
-	// reject a candidate that memorises an un-scored case's answer.
-	const leakage = screenLeakage({ baseline, candidate, tasks: allFeedback, settings });
+	// the subset the wall-clock budget can score, and not only over the feedback
+	// split: a candidate that memorises a sealed case's answer would otherwise
+	// pass the screen precisely because the case it copies is the one held out.
+	const leakage = screenLeakage({ baseline, candidate, tasks: exam, settings });
 	const edits = checkEditBudget({ baseline, candidate, round, settings });
 	const earlyReasons = [leakage.reason, edits.reason].filter((value): value is string => value !== undefined);
 	// Adversarial check before any replay: a candidate that cites a witness the

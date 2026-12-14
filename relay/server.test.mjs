@@ -16,12 +16,40 @@ async function startRelay(extra = {}) {
   return { relay, port, dir, url: `ws://127.0.0.1:${port}` };
 }
 
+// A missed event must fail its test instead of hanging the run. The suite runs
+// four files at once, and without a bound one dropped `open` — a refused or
+// delayed socket under load — left this file waiting forever: it held the whole
+// `npm test` at the file-level timeout with no test named.
+const EVENT_TIMEOUT_MS = 15_000;
+
 function waitFor(ws, event) {
-  return new Promise((resolve) => ws.once(event, (...args) => resolve(args)));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ws.off(event, onEvent);
+      reject(new Error(`no '${event}' event within ${EVENT_TIMEOUT_MS}ms`));
+    }, EVENT_TIMEOUT_MS);
+    timer.unref?.();
+    function onEvent(...args) {
+      clearTimeout(timer);
+      resolve(args);
+    }
+    ws.once(event, onEvent);
+  });
 }
 
 function nextMessage(ws) {
-  return new Promise((resolve) => ws.once("message", (data, isBinary) => resolve({ data, isBinary })));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ws.off("message", onMessage);
+      reject(new Error(`no 'message' event within ${EVENT_TIMEOUT_MS}ms`));
+    }, EVENT_TIMEOUT_MS);
+    timer.unref?.();
+    function onMessage(data, isBinary) {
+      clearTimeout(timer);
+      resolve({ data, isBinary });
+    }
+    ws.once("message", onMessage);
+  });
 }
 
 async function agentKeys() {
@@ -44,8 +72,16 @@ async function connectAgent(url, keys, { admin = ADMIN, signWith = keys } = {}) 
   return { ws, ...outcome };
 }
 
-function connectClient(url, agentId) {
-  const ws = new WebSocket(`${url}/client?agent=${encodeURIComponent(agentId)}`);
+/** Wait until the desktop has been handed `count` phone slots, oldest first. */
+async function waitForSlots(opens, count) {
+  const deadline = Date.now() + EVENT_TIMEOUT_MS;
+  while (opens.length < count) {
+    if (Date.now() > deadline) throw new Error(`only ${opens.length}/${count} phone slots arrived`);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+
+function connectClient(url, agentId) {  const ws = new WebSocket(`${url}/client?agent=${encodeURIComponent(agentId)}`);
   // Captured now: the event can fire while the test is awaiting something else.
   ws.opened = waitFor(ws, "open");
   return ws;
@@ -187,13 +223,21 @@ test("strangers cannot crowd out the owner: the oldest stranger makes room", asy
   const a = await connectAgent(url, await agentKeys());
   const opens = [];
   a.ws.on("message", (d) => { if (d[0] === KIND.open) opens.push(d.subarray(1, 17)); });
+  // "The oldest stranger" is decided by the order the relay *accepted* the two
+  // connections, so s2 must not race s1. Awaiting s1's slot (its id arriving at
+  // the desktop) proves the relay holds it before the next connection is made;
+  // the client's own `open` fires before that and left the order to chance.
   const s1 = connectClient(url, a.ready.agentId);
+  await s1.opened;
+  await waitForSlots(opens, 1);
   const s2 = connectClient(url, a.ready.agentId);
-  await Promise.all([s1.opened, s2.opened]);
+  await s2.opened;
+  await waitForSlots(opens, 2);
   const s1Closed = waitFor(s1, "close");
   const owner = connectClient(url, a.ready.agentId);
   await owner.opened;
   assert.equal((await s1Closed)[0], 4429, "the oldest stranger was dropped, the newcomer got in");
+  await waitForSlots(opens, 3);
   // The desktop authenticates the owner; authenticated phones have their own cap.
   await new Promise((r) => setTimeout(r, 50));
   a.ws.send(Buffer.concat([Buffer.of(KIND.auth), opens[2]]));
@@ -201,7 +245,15 @@ test("strangers cannot crowd out the owner: the oldest stranger makes room", asy
   const second = connectClient(url, a.ready.agentId);
   await second.opened;
   owner.send(Buffer.from("still here"));
-  const got = await new Promise((r) => a.ws.on("message", (d) => { if (d[0] === KIND.data) r(String(d.subarray(17))); }));
+  const got = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`no data frame within ${EVENT_TIMEOUT_MS}ms`)), EVENT_TIMEOUT_MS);
+    timer.unref?.();
+    a.ws.on("message", (d) => {
+      if (d[0] !== KIND.data) return;
+      clearTimeout(timer);
+      resolve(String(d.subarray(17)));
+    });
+  });
   assert.equal(got, "still here", "the authenticated owner is unaffected by newcomers");
   a.ws.close();
 });
