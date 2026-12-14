@@ -2648,6 +2648,30 @@ span.token.table {
   to { transform: rotate(360deg); }
 }
 
+/* 懒加载 chunk / 根 Suspense 期间的可见占位，避免切菜单时整块纯白。 */
+.app-loading,
+.view-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  width: 100%;
+  color: var(--text-muted);
+}
+
+.view-loading { min-height: 320px; }
+
+.app-loading::after,
+.view-loading::after {
+  content: "";
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
 @keyframes pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.5; }

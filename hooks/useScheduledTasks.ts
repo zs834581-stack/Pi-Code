@@ -37,6 +37,9 @@ const listeners = new Set<() => void>();
 let stopStream: (() => void) | null = null;
 let refetchTimer: ReturnType<typeof setTimeout> | null = null;
 let loadId = 0;
+/** The first subscriber asks for the list; the stream's onOpen asks again. Share one request. */
+let inFlightLoad: Promise<void> | null = null;
+let lastLoadStartedAt = 0;
 /** Raw events, for consumers that act on them (notifications) rather than on the list. */
 const eventHandlers = new Set<(event: ScheduledTaskEvent) => void>();
 /** Sessions known to be produced by a scheduled run, from events and from each task's latest run. */
@@ -47,8 +50,9 @@ function setState(next: Partial<ScheduledTasksState>): void {
   for (const listener of listeners) listener();
 }
 
-export async function refreshScheduledTasks(): Promise<void> {
+async function loadScheduledTasks(): Promise<void> {
   const id = ++loadId;
+  lastLoadStartedAt = Date.now();
   try {
     const data = await scheduledApi.list();
     if (id !== loadId) return;
@@ -65,6 +69,18 @@ export async function refreshScheduledTasks(): Promise<void> {
   } catch (error) {
     if (id !== loadId) return;
     setState({ loaded: true, error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** Concurrent callers (subscribe + stream open) share one in-flight GET. */
+export async function refreshScheduledTasks(): Promise<void> {
+  if (inFlightLoad) return inFlightLoad;
+  const load = loadScheduledTasks();
+  inFlightLoad = load;
+  try {
+    await load;
+  } finally {
+    if (inFlightLoad === load) inFlightLoad = null;
   }
 }
 
@@ -103,7 +119,12 @@ function connect(): void {
     url: "/api/scheduled-tasks/events",
     name: "pi-web:scheduled-events",
     onEvent: handleEvent,
-    onOpen: () => { void refreshScheduledTasks(); },
+    // subscribe() already kicked off a load when the first listener arrived.
+    // A reconnect only needs to reload when that load is not fresh.
+    onOpen: () => {
+      if (Date.now() - lastLoadStartedAt < 2_000) return;
+      void refreshScheduledTasks();
+    },
   });
 }
 

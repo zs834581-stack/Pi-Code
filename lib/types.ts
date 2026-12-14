@@ -410,6 +410,12 @@ export interface SessionInfo {
   worktreeBranch?: string;
   /** True while the sidebar has only header/stat metadata for this session. */
   detailsPending?: boolean;
+  /** Coordination container of an orchestration mission: a real session that
+   *  subagents attach to, hidden from the session list because it has no chat. */
+  orchestrationRoot?: boolean;
+  /** Root session created from the Agent console's group chat; listed as a group
+   *  even before the first subagent joins. */
+  groupRoot?: boolean;
   parentSessionId?: string; // source session for a fork, or parent session for a subagent or side chat
   /** How this session relates to another session. Forks remain top-level in the
    *  UI; subagent and side relations form a visible parent/child tree. */

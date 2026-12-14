@@ -19,6 +19,7 @@ import { attachScheduledRelations } from "@/lib/scheduled-tasks/run-index";
 import { ensureChatWorkspace, pruneEmptyChatFolders } from "@/lib/chat-workspace";
 import { allowFileRoot } from "@/lib/file-access";
 import { sessionListFirstMessage } from "@/lib/slash-display";
+import { isOrchestrationRootSession } from "@/lib/orchestration-root-meta";
 
 export const dynamic = "force-dynamic";
 
@@ -55,6 +56,9 @@ export async function GET(req: Request) {
     }
     perf?.span("scan+projects");
     const sessions = withSubagentDisplayStatus(attachScheduledRelations(mergeSessionLists(persistedSessions, runtimeSessions)))
+      // 编排容器会话只作为派发 parent 落盘，没有对话；它只在指挥台/群聊的 family 里出现，
+      // 不进侧边栏，否则用户点进去只有一句目标、没有回复。
+      .filter((session) => !isOrchestrationRootSession(session))
       .map((session) => {
         const firstMessage = sessionListFirstMessage(session.firstMessage);
         return firstMessage === session.firstMessage ? session : { ...session, firstMessage };

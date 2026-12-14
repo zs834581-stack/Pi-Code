@@ -42,8 +42,13 @@ export const PAYLOAD_RULES = [
     // Anchored on "Bearer ": a bare `ak_` sweep drowns in `ak_malloced` /
     // `ak_Slovakia` / `ak_ordering` symbols inside node.exe, libvips.dll and
     // the pdb files, which is why no path allowlist is needed for those.
+    // The match then demands key material after the prefix: this repo's own
+    // docs (AGENTS.md, docs/agents/fork-desktop.md) quote the bare `Bearer
+    // ak_` shape when describing THIS rule, and a prefix in prose is not a
+    // token. Real keys (and the payload canary) carry long `ak_...` material,
+    // so a token still cannot slip through as documentation.
     needle: "Bearer ak_",
-    matchesContent: (text) => text.includes("Bearer ak_"),
+    matchesContent: (text) => /Bearer ak_[A-Za-z0-9_-]{4}/.test(text),
   },
   {
     id: "private-key",
@@ -56,11 +61,24 @@ export const PAYLOAD_RULES = [
 /**
  * Known false positives, matched by payload-relative path.
  *
- * Only for rules where a *string that looks like* a secret is the documented
- * behaviour, never for a real one: an armoured key with a base64 body is not
- * allowlisted anywhere, so this list cannot hide a key.
+ * Only for documented, structurally-safe cases: an armoured key with a base64
+ * body is not allowlisted anywhere, a Bearer token is not allowlisted anywhere,
+ * and a `.pi` path is exempt only for a bundled provider package's exact
+ * `.pi/extensions/*.ts` extension entry point. A real credential (mcp.json,
+ * settings.json, or any other file under `.pi`) is never allowlisted, so this
+ * list cannot hide one.
  */
 export const PAYLOAD_ALLOWED = [
+  {
+    rule: "local-config",
+    // Bundled packages are third-party source we ship on purpose. superpowers
+    // registers its pi extension through package.json's `pi.extensions` field,
+    // which points at `.pi/extensions/superpowers.ts`; that file and its two
+    // parent directory entries are the only `.pi` paths we let into the payload.
+    // mcp.json / settings.json / any other `.pi` path still fail the scan.
+    path: /(^|\/)bundled\/packages\/[^/]+\/\.pi(\/extensions(\/[^/]+\.(ts|js))?)?$/,
+    reason: "a bundled provider package's .pi/extensions entry point is package source, not this checkout's mcp.json credentials",
+  },
   {
     rule: "private-key",
     path: /(^|\/)node_modules\/npm\/(docs|man)\//,

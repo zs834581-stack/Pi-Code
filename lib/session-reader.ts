@@ -15,6 +15,7 @@ import { sessionPathKey } from "./session-path";
 import { skillExpansionToCommand } from "./slash-display";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./tool-result-images";
 import { projectToolResultDetails, slimToolResultMessage } from "./tool-result-details";
+import { formatRsiUsageLine, parseRsiUsage } from "./rsi-ui";
 import { openSlimSessionManager } from "./session-slim-load";
 import { resolveProject, type ProjectInfo } from "./worktree";
 import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
@@ -107,6 +108,14 @@ function parseSessionEntries(lines: readonly string[]): SessionEntry[] {
 }
 
 /**
+ * 只读会话尾部定长窗口：列表预览（最近 3 条）和群聊详情（最近 N 条）都用不到
+ * 整份 JSONL。调用方应按文件大小/修改时间自行缓存结果。
+ */
+export function readSessionTailEntries(filePath: string, maxBytes: number): SessionEntry[] {
+  return parseSessionEntries(readBoundedTailLines(filePath, maxBytes));
+}
+
+/**
  * Entry id carried by one serialized JSONL line, or undefined when the line is
  * the session header, malformed, or a torn trailing write mid-append.
  *
@@ -152,7 +161,11 @@ export function readLatestSessionEntryId(filePath: string | undefined): string |
   }
 }
 
-function readSessionRelationEntries(filePath: string): SessionEntry[] {
+/**
+ * 只读会话头尾的定长窗口：子 Agent 的元数据写在开头、结果/状态写在结尾，
+ * 看板只需要这两段，不必为了一个状态字段反序列化整个 JSONL。
+ */
+export function readSessionRelationEntries(filePath: string): SessionEntry[] {
   const prefixEntries = parseSessionEntries(
     readBoundedLines(filePath, SESSION_RELATION_MAX_BYTES, SESSION_RELATION_MAX_LINES).slice(1),
   );
@@ -294,6 +307,8 @@ function mapScannedSession(
           : {}),
     transient: false,
     ...(detailsPending ? { detailsPending: true } : {}),
+    ...(scanned.orchestrationRoot ? { orchestrationRoot: true } : {}),
+    ...(scanned.groupRoot ? { groupRoot: true } : {}),
   };
 }
 
@@ -1186,6 +1201,21 @@ function entryToUiMessage(
         details: entry.details,
         timestamp: parseEntryTimestamp(entry.timestamp),
       };
+    case "custom": {
+      // Only the embedded RSI extension's usage marker is chat-visible. Other
+      // custom entries (state markers, extension storage) stay out of history.
+      if (entry.customType !== "rsi-usage") return null;
+      const summary = parseRsiUsage(entry.data);
+      if (summary === undefined) return null;
+      return {
+        role: "custom",
+        customType: "rsi-usage",
+        content: formatRsiUsageLine(summary),
+        display: true,
+        details: summary,
+        timestamp: parseEntryTimestamp(entry.timestamp),
+      };
+    }
     default:
       return null;
   }

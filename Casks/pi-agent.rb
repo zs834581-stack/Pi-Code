@@ -5,10 +5,10 @@ cask "pi-agent" do
   sha256 arm:   "47768f8eb63a36e6819ea5d3bb3f1c3937729014c39e1d23a25c2d6948478d09",
          intel: "59704c085d19039cc47724935abe32e777fef8b99125bc88dcb3de94e63ff39a"
 
-  url "https://github.com/abcwyc/pi-agent-desktop/releases/download/v#{version}/Pi.Agent_#{version}_macOS_#{arch}.dmg"
-  name "Pi Agent"
+  url "https://github.com/zs834581-stack/pi-agent-desktop-rsi/releases/download/v#{version}/Pi.Code_#{version}_macOS_#{arch}.dmg"
+  name "Pi Code"
   desc "Local AI agent desktop app built on pi"
-  homepage "https://github.com/abcwyc/pi-agent-desktop"
+  homepage "https://github.com/zs834581-stack/pi-agent-desktop-rsi"
 
   livecheck do
     url :url
@@ -21,7 +21,7 @@ cask "pi-agent" do
   # Homebrew's own floor, so a bare `depends_on :macos` is the whole requirement.
   depends_on :macos
 
-  app "Pi Agent.app"
+  app "Pi Code.app"
 
   # Sessions, models and credentials live in ~/.pi and are shared with the pi
   # CLI, so they are deliberately not part of zap.

@@ -82,6 +82,15 @@ jobs:
           TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
         run: node scripts/configure-updater-public-key.mjs
 
+      # tauri.conf.json ships `version: "pi-agent-desktop-package.json"` (a path
+      # to the desktop package manifest) so the build stays in sync with the
+      # Cargo/package versions. Tauri is supposed to resolve that path to a
+      # semver string, but the resolution is not reliable across runner
+      # environments, so resolve it explicitly here before `tauri build` parses
+      # the config (an unresolved path fails config validation).
+      - name: Resolve Tauri version from package manifest
+        run: node scripts/set-tauri-version.mjs
+
       # The window controls are drawn by the AppKit the binary links, not the
       # one it runs on: an SDK 15 build shows the legacy traffic lights even on
       # macOS 26+, and with different button geometry (0.7.1 shipped from a
@@ -151,9 +160,9 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ matrix.apple_signing_identity }}
         with:
           tagName: v__VERSION__
-          releaseName: pi-agent-desktop v__VERSION__
+          releaseName: Pi Code v__VERSION__
           releaseBody: |
-            ## Pi Agent Desktop 0.9.4
+            ## Pi Code 0.9.4
 
             ### Improved
 
@@ -166,7 +175,7 @@ jobs:
 
             ---
 
-            ## Pi Agent Desktop 0.9.4
+            ## Pi Code 0.9.4
 
             ### 改进
 
@@ -267,8 +276,8 @@ jobs:
           This issue is reused for subsequent failures; close it once a release is green."
           fi
 
-  # Keeps Casks/pi-agent.rb (the Homebrew tap: `brew tap abcwyc/pi-agent-desktop
-  # https://github.com/abcwyc/pi-agent-desktop`) on the release that was just
+  # Keeps Casks/pi-agent.rb (the Homebrew tap: `brew tap zs834581-stack/pi-agent-desktop-rsi
+  # https://github.com/zs834581-stack/pi-agent-desktop-rsi`) on the release that was just
   # published. Runs only after `manifest` has published it, so a draft or partly
   # failed release never reaches Homebrew users. Placed after `notify` because
   # release-workflows.test.mjs slices the manifest job up to `notify:`.

@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useEffect, useLayoutEffect, useMemo, useState, useCallback, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { createDedupedFetch } from "@/lib/deduped-fetch";
 import type { SessionInfo, SessionWorkspaceKind } from "@/lib/types";
 import { listSessionFamilies, sideChatTitle } from "@/lib/session-family";
 import {
@@ -60,6 +61,7 @@ import { ArchivedProjectsSection } from "./ArchivedProjectsSection";
 import { ScheduledSidebarRow } from "./scheduled/ScheduledSidebarRow";
 import { ArtifactsSidebarRow } from "./artifacts/ArtifactsSidebarRow";
 import { TasksSidebarRow } from "./tasks/TasksSidebarRow";
+import { MissionControlSidebarRow } from "./mission-control/MissionControlSidebarRow";
 import { isScheduledRunSession } from "@/hooks/useScheduledTasks";
 import { prefetchSessionData } from "@/lib/session-data-cache";
 import { isImeComposing } from "@/lib/ime";
@@ -85,6 +87,9 @@ import {
 } from "@/lib/archived-projects";
 import { useMenuPlacement } from "@/hooks/useMenuPlacement";
 import type { MenuAnchor } from "@/lib/menu-placement";
+
+// 侧栏与顶层外壳各自取会话列表；同端点/同 URL 的并发请求在短窗口内合并。
+const fetch = createDedupedFetch(1_500);
 
 function sessionListUrl(summary: boolean, force: boolean): string {
   if (summary) return "/api/sessions?summary=1";
@@ -124,6 +129,9 @@ interface Props {
   artifactsOpen?: boolean;
   onOpenTasks?: () => void;
   tasksOpen?: boolean;
+  /** Opens the Agent console (board + group chat tabs); the row is absent without it. */
+  onOpenMissionControl?: () => void;
+  missionControlOpen?: boolean;
 }
 
 interface WorktreeState {
@@ -298,7 +306,7 @@ const NO_LEGACY_UI_FLAGS: LegacySessionUiFlags = {
   archivedProjectRoots: [],
 };
 
-export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false }: Props) {
+export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onChatWorkspaceCwdChange, onProjectsChange, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, headerControls, onOpenTerminal, onOpenScheduled, scheduledOpen = false, onOpenArtifacts, artifactsOpen = false, onOpenTasks, tasksOpen = false, onOpenMissionControl, missionControlOpen = false }: Props) {
   const { t } = useI18n();
   const [allSessions, setAllSessions] = useState<SessionInfo[]>([]);
   const [chatWorkspaceCwd, setChatWorkspaceCwd] = useState<string | null>(null);
@@ -640,7 +648,9 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         if (!active) return;
         detailsHydrationTimerRef.current = setTimeout(() => {
           detailsHydrationTimerRef.current = null;
-          if (active) void loadSessions(false, true);
+          // 不要 force：summary 之后强制重扫会让整份会话目录被解析两遍。
+          // 服务端列表缓存未过期时这里直接拿到完整详情，过期才重扫。
+          if (active) void loadSessions(false, false);
         }, SESSION_DETAILS_HYDRATION_DELAY_MS);
       });
     } else {
@@ -900,7 +910,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
       };
       for (const id of completedWithNotifications) {
         void notifyDesktop({
-          title: "Pi Agent",
+          title: "Pi Code",
           body: `Finished: ${sessionName(id)}`,
         });
       }
@@ -2079,6 +2089,7 @@ export function SessionSidebar({ selectedSessionId, onSelectSession, onNewSessio
         </button>
 
         {onOpenTasks && <TasksSidebarRow active={tasksOpen} runningCount={runningSessionIds.size} onOpen={onOpenTasks} />}
+        {onOpenMissionControl && <MissionControlSidebarRow active={missionControlOpen} onOpen={onOpenMissionControl} />}
         {onOpenScheduled && <ScheduledSidebarRow active={scheduledOpen} onOpen={onOpenScheduled} />}
         {onOpenArtifacts && <ArtifactsSidebarRow active={artifactsOpen} onOpen={onOpenArtifacts} />}
       </div>
@@ -2802,6 +2813,7 @@ function SessionItem({
   const [folderDeleteOpen, setFolderDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [solidifying, setSolidifying] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [menuAnchor, setMenuAnchor] = useState<MenuAnchor | null>(null);
@@ -2846,6 +2858,37 @@ function SessionItem({
   const reportActionError = useCallback((message: string) => {
     appNotify.error({ message });
   }, []);
+
+  // RSI flywheel entry point: freeze this session into a regression case so a
+  // later improvement run can be judged against it. The API rejects sessions
+  // that did not finish cleanly, so the error path is the normal one for
+  // aborted chats.
+  const solidifySession = useCallback(async () => {
+    if (session.transient || solidifying) return;
+    setSolidifying(true);
+    try {
+      const res = await fetch("/api/rsi/evals", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: session.id,
+          ...(session.cwd ? { cwd: session.cwd } : {}),
+          autoRubric: true,
+        }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        reportActionError(t("rsi.solidifyFailed", { error: body.error ?? `HTTP ${res.status}` }));
+        return;
+      }
+      const body = (await res.json()) as { task?: { id?: string } };
+      appNotify.success({ message: t("rsi.solidifyDone", { id: body.task?.id ?? "" }) });
+    } catch (e) {
+      reportActionError(t("rsi.solidifyFailed", { error: e instanceof Error ? e.message : String(e) }));
+    } finally {
+      setSolidifying(false);
+    }
+  }, [reportActionError, session.cwd, session.id, session.transient, solidifying, t]);
 
   const commitRename = useCallback(async () => {
     const name = renameValue.trim();
@@ -2922,6 +2965,7 @@ function SessionItem({
       ...(archive
         ? [{ label: t(archive.archived ? "sidebar.unarchiveChat" : "sidebar.archiveChat"), onSelect: archive.onToggleArchive }]
         : []),
+      { label: t("rsi.solidifyMenuItem"), onSelect: () => { void solidifySession(); } },
       { label: t("sidebar.delete"), onSelect: beginDeleteConfirmation },
       { kind: "separator" },
       {
@@ -2935,7 +2979,7 @@ function SessionItem({
     ], at);
     setMenuOpen(false);
     return shown;
-  }, [archive, beginDeleteConfirmation, onContinueInProject, onFork, pin, session, locale, startRename, t]);
+  }, [archive, beginDeleteConfirmation, chatActions, onContinueInProject, onFork, pin, session, locale, solidifySession, startRename, t]);
 
   const handleContextMenu = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
     const handled = dispatchSessionRowContextMenu({
@@ -2967,6 +3011,7 @@ function SessionItem({
     if (menuOpen) { setMenuOpen(false); return; }
     const rect = e.currentTarget.getBoundingClientRect();
     const openDomMenu = () => {
+      const estHeight = 154 + (onContinueInProject ? 30 : 0) + (chatActions ? 60 : 0);
       const left = Math.max(8, Math.min(rect.right - MENU_WIDTH, window.innerWidth - MENU_WIDTH - 8));
       setMenuPos({ top: rect.bottom + 4, left });
       // The menu measures itself and flips above the row when the space below
@@ -3317,6 +3362,26 @@ function SessionItem({
                   </svg>
                   {t(archive.archived ? "sidebar.unarchiveChat" : "sidebar.archiveChat")}
                 </button>
+              )}
+              {!session.transient && (
+                <button
+                  role="menuitem"
+                  disabled={solidifying}
+                  onClick={() => { setMenuOpen(false); void solidifySession(); }}
+                  style={{
+                    display: "flex", alignItems: "center", gap: 8,
+                    width: "100%", height: 30, padding: "0 8px",
+                    background: "transparent", border: 0, borderRadius: 7,
+                    color: "var(--text)", cursor: solidifying ? "default" : "pointer",
+                    fontSize: "var(--fs-body)", textAlign: "left", opacity: solidifying ? 0.6 : 1,
+                  }}
+                >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                  <path d="M9 11l3 3 8-8" />
+                  <path d="M20 12v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9" />
+                </svg>
+                {t("rsi.solidifyMenuItem")}
+              </button>
               )}
               <button
                 role="menuitem"

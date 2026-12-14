@@ -3,12 +3,15 @@ import { existsSync, statSync } from "fs";
 import { isAbsolute } from "path";
 import { CONCRETE_TOOL_PRESET_VALUES, isConcreteToolPreset } from "../tool-presets";
 import { systemTimezone, validateCron } from "./cron";
+import { isValidTimezone, parseWindowClock, type MaintenanceWindow } from "./window";
 import {
   DEFAULT_MAX_DURATION_MINUTES,
   MAX_DURATION_MINUTES,
   MAX_NAME_LENGTH,
   MAX_PROMPT_LENGTH,
   ScheduledTaskValidationError,
+  isRsiIntent,
+  type ScheduledRsiIntent,
   type ScheduledTask,
   type ScheduledThinkingLevel,
   type TaskSchedule,
@@ -49,6 +52,31 @@ function parseCwd(value: unknown): string {
   return value;
 }
 
+function parseRsiIntent(value: unknown): ScheduledRsiIntent {
+  if (value === undefined || value === null) return "none";
+  if (!isRsiIntent(value)) fail("rsiIntent must be one of none, consolidate, extract, improve");
+  return value;
+}
+
+function parseRsiSkill(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") fail("rsiSkill must be a string");
+  const skill = value.trim();
+  return skill.length === 0 ? undefined : skill;
+}
+
+/**
+ * RSI tasks carry no prompt: the run executes the intent directly. The field
+ * stays populated anyway so lists and run history have something to show.
+ */
+function parsePromptForIntent(value: unknown, intent: ScheduledRsiIntent): string {
+  if (intent === "none") return parsePrompt(value);
+  if (value === undefined || value === null) return `RSI: ${intent}`;
+  if (typeof value !== "string") fail("prompt must be a string");
+  if (value.length > MAX_PROMPT_LENGTH) fail(`prompt must be at most ${MAX_PROMPT_LENGTH} characters`);
+  return value.trim() || `RSI: ${intent}`;
+}
+
 export function parseSchedule(value: unknown, now: Date): TaskSchedule {
   if (!isRecord(value)) fail("schedule is required");
   if (value.kind === "manual") return { kind: "manual" };
@@ -67,6 +95,32 @@ export function parseSchedule(value: unknown, now: Date): TaskSchedule {
     return { kind: "once", at: at.toISOString() };
   }
   return fail("schedule.kind must be manual, cron or once");
+}
+
+/**
+ * A window without a zone inherits the cron schedule's zone, so the two fields
+ * in the editor cannot disagree by accident. Tasks without a cron fall back to
+ * the machine's zone, which is what the user sees in the time picker.
+ */
+function parseWindow(value: unknown, schedule: TaskSchedule): MaintenanceWindow | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!isRecord(value)) fail("window must be an object");
+  if (parseWindowClock(value.start) === null) {
+    fail("window.start must be a time like 02:00", "scheduled.error.windowTime", { field: "start" });
+  }
+  if (parseWindowClock(value.end) === null) {
+    fail("window.end must be a time like 05:00", "scheduled.error.windowTime", { field: "end" });
+  }
+  const fallback = schedule.kind === "cron" ? schedule.timezone : systemTimezone();
+  const timezone = typeof value.timezone === "string" && value.timezone.trim().length > 0
+    ? value.timezone.trim()
+    : fallback;
+  if (!isValidTimezone(timezone)) fail(`Unknown time zone: ${timezone}`, "scheduled.error.timezone", { zone: timezone });
+  return {
+    start: (value.start as string).trim(),
+    end: (value.end as string).trim(),
+    timezone,
+  };
 }
 
 function parseModel(value: unknown): ScheduledTask["model"] {
@@ -115,13 +169,20 @@ export function buildTask(input: unknown, context: TaskInputContext): ScheduledT
   const description = typeof input.description === "string" && input.description.trim()
     ? input.description.trim()
     : undefined;
+  const rsiIntent = parseRsiIntent(input.rsiIntent);
+  const rsiSkill = parseRsiSkill(input.rsiSkill);
+  const schedule = parseSchedule(input.schedule, context.now);
+  const window = parseWindow(input.window, schedule);
   return {
     id: randomUUID(),
     name: parseName(input.name, context.otherNames),
     ...(description ? { description } : {}),
-    prompt: parsePrompt(input.prompt),
+    prompt: parsePromptForIntent(input.prompt, rsiIntent),
+    ...(rsiIntent === "none" ? {} : { rsiIntent }),
+    ...(rsiSkill === undefined ? {} : { rsiSkill }),
     cwd: parseCwd(input.cwd),
-    schedule: parseSchedule(input.schedule, context.now),
+    schedule,
+    ...(window === undefined ? {} : { window }),
     ...(model ? { model } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
     toolPreset,
@@ -174,6 +235,18 @@ export function applyTaskPatch(existing: ScheduledTask, patch: unknown, context:
   }
   if (patch.prompt !== undefined) next.prompt = parsePrompt(patch.prompt);
   if (patch.cwd !== undefined) next.cwd = parseCwd(patch.cwd);
+  if (patch.rsiIntent !== undefined) {
+    const intent = parseRsiIntent(patch.rsiIntent);
+    if (intent === "none") delete next.rsiIntent;
+    else next.rsiIntent = intent;
+    // Switching to RSI work leaves the stored prompt alone; switching back needs one.
+    if (intent === "none") next.prompt = parsePrompt(patch.prompt ?? next.prompt);
+  }
+  if (patch.rsiSkill !== undefined) {
+    const skill = parseRsiSkill(patch.rsiSkill);
+    if (skill === undefined) delete next.rsiSkill;
+    else next.rsiSkill = skill;
+  }
   if (patch.model !== undefined) {
     const model = parseModel(patch.model);
     if (model) next.model = model;
@@ -210,6 +283,13 @@ export function applyTaskPatch(existing: ScheduledTask, patch: unknown, context:
       delete next.autoPausedReason;
     }
     next.enabled = enabled;
+  }
+  if (patch.window !== undefined) {
+    // Last, so an edit that changes both the schedule and the window inherits
+    // the new zone rather than the old one.
+    const window = parseWindow(patch.window, next.schedule);
+    if (window === undefined) delete next.window;
+    else next.window = window;
   }
   if (restartWindow) next.lastScheduledFor = nowIso;
   next.updatedAt = nowIso;

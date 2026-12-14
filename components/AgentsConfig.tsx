@@ -40,6 +40,7 @@ import {
 } from "./SettingsUi";
 import { ModelSelector } from "./ModelSelector";
 import { ConfirmDangerButton } from "./ConfirmDangerButton";
+import { ExternalAgentsConfig } from "./ExternalAgentsConfig";
 import { projectTrustReloadKey } from "./settings-ui-helpers";
 
 const TOOL_OPTIONS = ["read", "bash", "edit", "write", "grep", "find", "ls"];
@@ -47,6 +48,7 @@ const THINKING_OPTIONS = ["", "off", "minimal", "low", "medium", "high", "xhigh"
 
 type EditableProfile = Omit<SubagentProfile, "scope" | "filePath">;
 type EditorMode = "view" | "edit" | "create";
+type AgentsTab = "internal" | "external";
 
 const EMPTY_PROFILE: EditableProfile = {
   name: "custom-agent",
@@ -186,6 +188,7 @@ export function AgentsConfig({
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [reloadNeeded, setReloadNeeded] = useState(false);
   const [reloading, setReloading] = useState(false);
+  const [tab, setTab] = useState<AgentsTab>("internal");
 
   const selected = useMemo(
     () => profiles.find((profile) => profileKey(profile) === selectedKey) ?? null,
@@ -471,6 +474,24 @@ export function AgentsConfig({
 
   return (
     <ConfigPanelShell embedded={embedded} title={t("common.agents")} subtitle={shortenPath(cwd)} closeLabel={t("agents.close")} onClose={onClose}>
+      <div role="tablist" aria-label={t("agents.tabsLabel")} className="agents-tabs">
+        {(["internal", "external"] as const).map((value) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={tab === value}
+            className={`agents-tab${tab === value ? " is-active" : ""}`}
+            onClick={() => setTab(value)}
+          >
+            {t(value === "internal" ? "agents.tabInternal" : "agents.tabExternal")}
+          </button>
+        ))}
+      </div>
+      {tab === "external" ? (
+        <ExternalAgentsConfig cwd={cwd} />
+      ) : (
+      <>
       <div className="agents-feature-setting">
         <div className="agents-feature-copy">
           <strong>{t("agents.builtInTitle")}</strong>
@@ -693,6 +714,8 @@ export function AgentsConfig({
           </ConfigButton>
         )}
       </ConfigFooter>
+      </>
+      )}
     </ConfigPanelShell>
   );
 }

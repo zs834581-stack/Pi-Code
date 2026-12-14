@@ -79,6 +79,8 @@ test("New restores the draft after session navigation and workspace auto-restore
         URLSearchParams,
         window: { location: { pathname: "/", search: "" } },
         router: { replace() {} },
+        // 源码把 ?session= 的 URL 写入包在 startTransition 里；沙箱里同步执行即可。
+        startTransition: (run) => run(),
         fetch: () => response.promise,
         getLastOpenSession: (key) => key === cwd ? session.id : null,
         clearLastOpen() {},

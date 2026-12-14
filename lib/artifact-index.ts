@@ -56,8 +56,12 @@ const MAX_MENTIONS = 500;
  * The slack covers clock skew between the timestamp and the file system.
  */
 const MENTION_BIRTH_SLACK_MS = 5 * 60_000;
-/** Larger files are streamed by line instead of read whole. */
-const WHOLE_READ_MAX_BYTES = 16 * 1024 * 1024;
+/**
+ * Larger files are streamed by line instead of read whole. Keeping this small
+ * matters: a whole-file read feeds parseSession's synchronous line loop, which
+ * blocks the Node event loop for a large session on a cold Artifacts visit.
+ */
+const WHOLE_READ_MAX_BYTES = 2 * 1024 * 1024;
 const READ_CONCURRENCY = 8;
 const MAX_RESULTS = 1000;
 const SNIPPET_CONTEXT = 80;
@@ -145,12 +149,19 @@ interface PersistState {
 
 declare global {
   var __piWebArtifactIndex: Map<string, FileIndex> | undefined;
+  var __piWebArtifactIndexInFlight: Map<string, Promise<FileIndex | null>> | undefined;
   var __piWebArtifactIndexPersist: PersistState | undefined;
 }
 
 function cache(): Map<string, FileIndex> {
   if (!globalThis.__piWebArtifactIndex) globalThis.__piWebArtifactIndex = new Map();
   return globalThis.__piWebArtifactIndex;
+}
+
+/** The list page and a detail request often index the same session at once. */
+function inFlight(): Map<string, Promise<FileIndex | null>> {
+  if (!globalThis.__piWebArtifactIndexInFlight) globalThis.__piWebArtifactIndexInFlight = new Map();
+  return globalThis.__piWebArtifactIndexInFlight;
 }
 
 function persistState(): PersistState {
@@ -354,7 +365,7 @@ async function parseLargeFile(path: string): Promise<ParsedSession> {
   return parser.finish();
 }
 
-async function indexFile(path: string): Promise<FileIndex | null> {
+async function indexFileUncached(path: string): Promise<FileIndex | null> {
   await loadPersisted();
   let fp: Fingerprint;
   try {
@@ -380,6 +391,19 @@ async function indexFile(path: string): Promise<FileIndex | null> {
   cache().set(path, next);
   schedulePersist();
   return next;
+}
+
+/** Share one parse per path while several routes wait on the same session. */
+async function indexFile(path: string): Promise<FileIndex | null> {
+  const pending = inFlight().get(path);
+  if (pending) return pending;
+  const task = indexFileUncached(path);
+  inFlight().set(path, task);
+  try {
+    return await task;
+  } finally {
+    if (inFlight().get(path) === task) inFlight().delete(path);
+  }
 }
 
 /** Indexes the catalogue's files, reusing every file whose fingerprint held. */
@@ -884,6 +908,11 @@ export async function getArtifact(session: SessionInfo, identifier: string): Pro
   return file?.artifacts.find((artifact) => artifact.identifier === identifier) ?? null;
 }
 
+/** Test hook: how many session files are currently being parsed. */
+export function artifactIndexPendingCount(): number {
+  return inFlight().size;
+}
+
 /** Test hook. Persistence stays off unless a test passes a path. */
 export function resetArtifactIndexForTests(
   persistPath: string | null = null,
@@ -893,6 +922,7 @@ export function resetArtifactIndexForTests(
   const timer = globalThis.__piWebArtifactIndexPersist?.timer;
   if (timer) clearTimeout(timer);
   globalThis.__piWebArtifactIndex = undefined;
+  globalThis.__piWebArtifactIndexInFlight = undefined;
   globalThis.__piWebArtifactIndexPersist = { path: persistPath, rolesPath, favoritesPath, loaded: null, dirty: false, timer: null };
 }
 

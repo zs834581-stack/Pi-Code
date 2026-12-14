@@ -8,6 +8,10 @@ import { formatRelativeTime } from "@/lib/i18n/format";
 import type { PendingPairing, RelayStatus } from "@/lib/relay/connector";
 import type { PairedDevice } from "@/lib/relay/store";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
+import { createDedupedFetch } from "@/lib/deduped-fetch";
+
+// live 态最快 1.5 秒轮询；在途/窗口内重复请求合并，写操作后自动失效。
+const fetch = createDedupedFetch(1_500);
 
 interface RelayResponse {
   local: boolean;

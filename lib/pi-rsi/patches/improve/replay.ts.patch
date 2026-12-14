@@ -1,0 +1,13 @@
+diff --git a/improve/replay.ts b/improve/replay.ts
+index 1815618..36c89f5 100644
+--- a/improve/replay.ts
++++ b/improve/replay.ts
+@@ -36,7 +36,7 @@ export function createReplayRunner(options: ReplayRunnerOptions): ReplayRunner {
+ 		run(request: ReplayRequest): Promise<ReplayOutcome> {
+ 			return new Promise((resolve) => {
+ 				const started = Date.now();
+-				const env: Record<string, string> = {};
++				const env = {} as NodeJS.ProcessEnv;
+ 				for (const [key, value] of Object.entries(process.env)) {
+ 					if (value !== undefined) env[key] = value;
+ 				}
