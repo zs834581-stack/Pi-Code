@@ -159,13 +159,13 @@ Under the fork layers is the normal Pi desktop experience:
 
 ![Pi Code dark mode](./docs/screenshots/pi-agent-dark.webp)
 
-**This fork's source:** [`zs834581-stack/pi-agent-desktop-rsi`](https://github.com/zs834581-stack/pi-agent-desktop-rsi) · current branch [`v0.8.8`](https://github.com/zs834581-stack/pi-agent-desktop-rsi/tree/v0.8.8). The fork's updater is wired to this repository, not to the upstream app. The upstream installer below installs the **base app** and does not contain the RSI layers or the Agent console; to get those, build this repository locally (or use a fork release when one is available).
+**This fork's source:** [`zs834581-stack/pi-agent-desktop-rsi`](https://github.com/zs834581-stack/pi-agent-desktop-rsi) · current branch [`v0.9.4`](https://github.com/zs834581-stack/pi-agent-desktop-rsi/tree/v0.9.4). The fork's updater is wired to this repository, not to the upstream app. The upstream installer below installs the **base app** and does not contain the RSI layers or the Agent console; to get those, build this repository locally (or use a fork release when one is available).
 
 ## Installation And Usage
 
 ### Install The Desktop App
 
-Upstream base-app builds are available from [GitHub Releases](https://github.com/abcwyc/pi-agent-desktop/releases) (they do not include this fork's RSI / console features). To build this fork with all features, use [Local Development](#local-development) below; a local build matches the `v0.8.8` source branch.
+Upstream base-app builds are available from [GitHub Releases](https://github.com/abcwyc/pi-agent-desktop/releases) (they do not include this fork's RSI / console features). To build this fork with all features, use [Local Development](#local-development) below; a local build matches the `v0.9.4` source branch.
 
 - Mac: `aarch64.dmg` on Apple Silicon or `x64.dmg` on Intel; open it and drag the app into `Applications`. Intel builds start at 0.8.5.
 - Mac with [Homebrew](https://brew.sh) (once to add the tap):

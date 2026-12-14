@@ -167,7 +167,7 @@ fork 层之下是原本的 Pi 桌面体验：
 
 ### 安装桌面 App
 
-上游基础 App 的构建可从 [GitHub Releases](https://github.com/abcwyc/pi-agent-desktop/releases) 下载（不含本分支的 RSI / 指挥台能力）。要构建包含全部能力的本分支，请使用下方的[本地开发](#本地开发)；本地构建对应 `v0.8.8` 源码分支。
+上游基础 App 的构建可从 [GitHub Releases](https://github.com/abcwyc/pi-agent-desktop/releases) 下载（不含本分支的 RSI / 指挥台能力）。要构建包含全部能力的本分支，请使用下方的[本地开发](#本地开发)；本地构建对应 `v0.9.4` 源码分支。
 
 - Mac：Apple Silicon 下载 `aarch64.dmg`，Intel 芯片下载 `x64.dmg`，打开后拖入 `Applications`。Intel 版从 0.8.5 起提供。
 - 使用 [Homebrew](https://brew.sh) 的 Mac（首次需添加 tap）：
