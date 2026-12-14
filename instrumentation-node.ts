@@ -6,7 +6,6 @@ import { applyCodemodeWorkerDefault } from "@/lib/codemode-workers";
 import { recordErrorValue, recordUsage } from "@/lib/telemetry/store";
 import { startTelemetryUploader, stopTelemetryForShutdown } from "@/lib/telemetry/uploader";
 import { takeDesktopApiToken } from "@/lib/desktop-server-token";
-import { seedBundledResources } from "@/lib/bundled-resources";
 
 export function registerNodeInstrumentation(): void {
   // Before anything can spawn: the desktop token moves from process.env into
@@ -29,11 +28,6 @@ export function registerNodeInstrumentation(): void {
   // configured. Without it the built-in five minutes aborts a provider stream
   // that stays quiet for longer, which a CLI session tolerates.
   configureHttpDispatcher(readHttpIdleTimeoutMs());
-
-  // Stage built-in skills/plugins before any SDK resource loader reads the
-  // agent dir. A missing or unreadable bundle only produces a warning.
-  const bundled = seedBundledResources();
-  if (bundled.error !== undefined) console.error("[bundled] staging failed:", bundled.error);
 
   // The relay connection (Settings › Remote relay) must also come up without a page:
   // a phone reaches this computer through it.
@@ -78,6 +72,19 @@ export function registerNodeInstrumentation(): void {
 const SDK_BACKGROUND_WORK_DELAY_MS = 3_000;
 
 function startSdkBackgroundWork(): void {
+  // Stage built-in skills/plugins before any SDK resource loader reads the
+  // agent dir. A missing or unreadable bundle only produces a warning. It runs
+  // here rather than in register() because lib/bundled-resources pulls the pi
+  // SDK, which must stay off the first-request path (#299).
+  void import("@/lib/bundled-resources")
+    .then(({ seedBundledResources }) => {
+      const bundled = seedBundledResources();
+      if (bundled.error !== undefined) console.error("[bundled] staging failed:", bundled.error);
+    })
+    .catch((error) => {
+      console.error("[bundled] staging failed:", error instanceof Error ? error.message : error);
+    });
+
   // Scheduled tasks must fire without anyone having opened a page, and the
   // packaged app keeps this server alive while its window is hidden in the tray.
   // The scheduler's catch-up rules cover a slot that fell due in these seconds.

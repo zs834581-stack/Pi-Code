@@ -307,6 +307,7 @@ jobs:
             --config "{\"version\":\"${TEST_VERSION}\",\"bundle\":{\"createUpdaterArtifacts\":false}}"
 
       - name: Upload installer
+        if: inputs.upload_installers && inputs.distribution == 'artifact'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pi-agent-${{ steps.version.outputs.value }}-${{ matrix.target }}

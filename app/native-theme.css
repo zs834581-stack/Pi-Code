@@ -13498,3 +13498,29 @@ html.dark .artifacts-thumb[data-tone="data"] { --tone: #4fc1d6; }
   font-family: var(--font-mono);
   font-size: var(--fs-micro);
 }
+
+/* 懒加载 chunk / 根 Suspense 期间的可见占位，避免切菜单时整块纯白。
+   Fork styling belongs here, not in app/globals.css, which scripts/upstream-css-baseline.mjs
+   keeps byte-identical to pi-web. */
+.app-loading,
+.view-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 180px;
+  width: 100%;
+  color: var(--text-muted);
+}
+
+.view-loading { min-height: 320px; }
+
+.app-loading::after,
+.view-loading::after {
+  content: "";
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}

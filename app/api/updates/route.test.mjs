@@ -37,11 +37,11 @@ function cachedState(latestVersion, checkedAt = Date.now()) {
       "pi-agent-desktop": {
         project: "pi-agent-desktop",
         name: "pi-agent-desktop",
-        repository: "abcwyc/pi-agent-desktop",
-        repositoryUrl: "https://github.com/abcwyc/pi-agent-desktop",
+        repository: "zs834581-stack/pi-agent-desktop-rsi",
+        repositoryUrl: "https://github.com/zs834581-stack/pi-agent-desktop-rsi",
         currentVersion: latestVersion,
         latestVersion,
-        releaseUrl: `https://github.com/abcwyc/pi-agent-desktop/releases/tag/v${latestVersion}`,
+        releaseUrl: `https://github.com/zs834581-stack/pi-agent-desktop-rsi/releases/tag/v${latestVersion}`,
         updateAvailable: false,
         releaseStatus: "available",
       },
@@ -52,7 +52,7 @@ function cachedState(latestVersion, checkedAt = Date.now()) {
 function githubRelease(version) {
   return {
     tag_name: `v${version}`,
-    html_url: `https://github.com/abcwyc/pi-agent-desktop/releases/tag/v${version}`,
+    html_url: `https://github.com/zs834581-stack/pi-agent-desktop-rsi/releases/tag/v${version}`,
     body: "",
     draft: false,
     prerelease: false,

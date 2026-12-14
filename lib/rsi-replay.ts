@@ -1,12 +1,12 @@
 import { isAbsolute, join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
-  DefaultResourceLoader,
-  ModelRuntime,
   SessionManager,
-  createAgentSession,
+  createAgentSessionFromServices,
+  createAgentSessionServices,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
+import { createAppModelRuntime } from "./app-model-runtime.ts";
 import type { ReplayOutcome, ReplayRequest, ReplayRunner } from "./pi-rsi/improve/types.ts";
 import { summarizeTrajectory, type Trajectory } from "./rsi-trace.ts";
 import { createReplayRunner } from "./pi-rsi/improve/replay.ts";
@@ -145,35 +145,34 @@ function defaultAgentDir(): string {
 }
 
 async function defaultDeps(agentDir: string): Promise<InProcessReplayDeps> {
-  const runtime = await ModelRuntime.create({
+  const runtime = await createAppModelRuntime({
     authPath: join(agentDir, "auth.json"),
     modelsPath: join(agentDir, "models.json"),
   });
   return {
     runtime,
     async createSession(options) {
-      const resourceLoader = new DefaultResourceLoader({
+      const services = await createAgentSessionServices({
         cwd: options.cwd,
         agentDir: options.agentDir,
-        noExtensions: true,
-        noSkills: true,
-        // Context files stay on, unlike project skills. A skill body is only
-        // read when the agent decides to open it, so a measured object that
-        // lives only there never reaches the model: both arms scored the same
-        // and 49 rounds reported "no measurable gain". `AGENTS.md` is loaded
-        // automatically, which is where the harness now writes each arm.
-        noContextFiles: false,
-        noThemes: true,
-        noPromptTemplates: true,
-        additionalSkillPaths: [options.skillPath],
-      });
-      await resourceLoader.reload();
-      const { session } = await createAgentSession({
-        cwd: options.cwd,
-        agentDir: options.agentDir,
-        model: options.model as Model<Api>,
         modelRuntime: runtime,
-        resourceLoader,
+        resourceLoaderOptions: {
+          noExtensions: true,
+          noSkills: true,
+          // Context files stay on, unlike project skills. A skill body is only
+          // read when the agent decides to open it, so a measured object that
+          // lives only there never reaches the model: both arms scored the same
+          // and 49 rounds reported "no measurable gain". `AGENTS.md` is loaded
+          // automatically, which is where the harness now writes each arm.
+          noContextFiles: false,
+          noThemes: true,
+          noPromptTemplates: true,
+          additionalSkillPaths: [options.skillPath],
+        },
+      });
+      const { session } = await createAgentSessionFromServices({
+        services,
+        model: options.model as Model<Api>,
         sessionManager: SessionManager.inMemory(options.cwd),
       });
       return session;
