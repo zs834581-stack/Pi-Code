@@ -6,7 +6,9 @@ const read = async (name) => (await readFile(new URL(name, import.meta.url), "ut
 const shell = await read("./AppShell.tsx");
 const terminal = await read("./LazyTerminalPanel.tsx");
 const page = await read("../app/page.tsx");
-const css = await read("../app/globals.css");
+// The fork's own styles live in native-theme.css: app/globals.css has to stay
+// byte-identical to pi-web upstream (scripts/upstream-css-baseline.test.mjs).
+const css = await read("../app/native-theme.css");
 
 test("懒加载的工作台视图都有可见 loading，不再闪整块空白", () => {
   const dynamics = shell.match(/dynamic\([\s\S]*?\{ ssr: false[^}]*\}/g) ?? [];
