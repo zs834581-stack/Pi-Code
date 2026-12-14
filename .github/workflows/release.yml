@@ -3,8 +3,10 @@ name: Publish signed desktop release
 on:
   workflow_dispatch:
 
+# Read-only by default; each job that writes the release or pushes the cask
+# asks for contents: write itself.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: pi-agent-desktop-release
@@ -12,6 +14,8 @@ concurrency:
 
 jobs:
   build:
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       max-parallel: 1
@@ -55,7 +59,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - name: Check out pi-agent-desktop
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Require updater signing secrets
         shell: bash
@@ -67,7 +71,7 @@ jobs:
           test -n "$UPDATER_PUBLIC_KEY"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           architecture: ${{ matrix.node_arch }}
@@ -90,8 +94,9 @@ jobs:
           test "${sdk%%.*}" -ge 26
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Install Linux desktop dependencies
@@ -137,7 +142,7 @@ jobs:
         run: cargo test --release --manifest-path src-tauri/Cargo.toml --lib --target ${{ matrix.target }}
 
       - name: Build, sign, and upload updater artifacts
-        uses: tauri-apps/tauri-action@v1
+        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PI_AGENT_DESKTOP_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
@@ -148,59 +153,29 @@ jobs:
           tagName: v__VERSION__
           releaseName: pi-agent-desktop v__VERSION__
           releaseBody: |
-            ## Pi Agent Desktop 0.8.8
-
-            ### New
-
-            - **Charts in replies.** A ```` ```chart ```` block in a reply is drawn as a themed SVG chart (bar, line, area, pie, scatter, heatmap, waterfall, funnel and more); hovering a mark shows its exact values.
-            - **Folded tool steps.** Runs of steps that only think and call tools fold into one row with tool counts, failures and time. Thinking in tool steps is hidden by default; "Show thinking" in Process details or Settings › General › Display & input brings it back.
-            - **Thinking level probe.** Settings › Models › "Test thinking levels" checks which levels a custom model's endpoint accepts and suggests a thinking level map.
-            - **Built-in provider match.** A custom provider at an endpoint pi already ships names the built-in provider, and "Use pi's settings" copies its reasoning, thinking map and compat settings.
+            ## Pi Agent Desktop 0.9.4
 
             ### Improved
 
-            - When a provider refuses the thinking level, the chat explains it and links to Model settings for that model.
-            - Tool-call arguments show as rows again instead of a JSON blob; a turn shows the model name once and tool steps no longer carry a Copy row.
-            - Blank HTML/SVG/React previews and Mermaid syntax errors report what went wrong and offer "Ask to fix"; a renderer that fails to load offers Retry.
-            - Transcript notices follow pi 1.7.0's per-notice switches (cache misses, cache warming, compaction costs, reasoning drops).
-            - A one-time GitHub star request after a week of use.
+            - **More files highlighted.** The file pane now highlights Verilog, VHDL, Tcl, CMake, Makefile, Solidity and many other source and config files, the same way chat code blocks already did.
+            - **Update check uses your token.** When `GITHUB_TOKEN` or `GH_TOKEN` is set (on macOS, exported in your login shell is enough), the update check uses it instead of GitHub's shared anonymous quota, and a rate-limit error now says when it resets.
+            - **Tighter security.** Shells, MCP servers and terminals the app starts no longer inherit its internal token or variables (so `npm install` no longer skips devDependencies), and "Open with default app" refuses programs and installers. Files on USB sticks and external drives still open normally.
+            - **Steadier background work.** A scheduled task no longer runs twice when two app processes race, and a session refresh no longer misses a very large entry written by another process.
 
-            ### Fixed
-
-            - Session titles no longer fail on endpoints that refuse reasoning effort "none".
-            - Version & Updates no longer reports an older cached release as current; the background check runs daily.
-            - Notices dismissed in quick succession no longer leave an invisible row that blocks clicks.
-            - Next.js 16.4.6 with its security fixes.
-
-            Bundled components: pi 1.7.0, pi-web 0.15.0.
+            Bundled components: pi 1.10.0, pi-web 0.15.0 with upstream fixes through 0.21.0.
 
             ---
 
-            ## Pi Agent Desktop 0.8.8
-
-            ### 新增
-
-            - **回复图表。** 回复中的 ```` ```chart ```` 代码块会画成随主题变化的 SVG 图表（柱状、折线、面积、饼图、散点、热力图、瀑布、漏斗等），鼠标悬停显示精确数值。
-            - **折叠工具步骤。** 连续只有思考和工具调用的步骤会折叠成一行，显示工具次数、失败数和耗时。工具步骤中的思考默认隐藏，可在“处理详情”或设置 › 常规 › 聊天显示与输入中打开“显示思考”。
-            - **探测思考档位。** 设置 › 模型 › “探测思考档位”会检测自定义模型的接口接受哪些档位，并给出思考档位映射建议。
-            - **匹配内置 Provider。** 自定义 Provider 的地址与 pi 内置的相同时，会提示对应的内置 Provider，“套用 pi 内置设置”可复制其推理、思考档位映射和兼容设置。
+            ## Pi Agent Desktop 0.9.4
 
             ### 改进
 
-            - Provider 拒绝当前思考档位时，聊天中会说明原因，并提供该模型的“模型设置”入口。
-            - 工具调用参数恢复为逐行显示，不再是一整段 JSON；同一轮只显示一次模型名，工具步骤不再带“复制”。
-            - HTML/SVG/React 预览空白和 Mermaid 语法错误会说明问题并提供“让模型修复”；渲染器加载失败时提供“重试”。
-            - 对话中的提示跟随 pi 1.7.0 的逐项开关（缓存未命中、缓存预热、压缩费用、推理丢弃）。
-            - 使用满一周后会邀请一次为项目点 GitHub Star。
+            - **更多文件高亮。** 文件面板现在为 Verilog、VHDL、Tcl、CMake、Makefile、Solidity 等更多源码和配置文件着色，与聊天里的代码块一致。
+            - **更新检查用 token。** 设置了 `GITHUB_TOKEN` 或 `GH_TOKEN`（macOS 上在登录 shell 里 export 即可）时，检查更新改用它，不再占用 GitHub 共享的匿名额度；遇到限流时会提示何时恢复。
+            - **安全加固。** 应用启动的 shell、MCP 服务器和终端不再继承它内部的 token 和环境变量（`npm install` 也不再跳过 devDependencies）；「用默认应用打开」会拒绝程序和安装包，U 盘和外接硬盘上的文件照常可以打开。
+            - **后台更稳。** 两个应用进程同时运行时，定时任务不会再被执行两次；会话刷新也不会再漏掉其他进程写入的超大条目。
 
-            ### 修复
-
-            - 接口不接受推理强度 "none" 时，会话标题不再生成失败。
-            - “版本与更新”不再把缓存里的旧版本当作最新版；后台检查改为每天一次。
-            - 快速连续关闭通知后，不再残留挡住点击的隐形通知。
-            - 升级到 Next.js 16.4.6，包含其安全修复。
-
-            内置组件版本：pi 1.7.0、pi-web 0.15.0。
+            内置组件版本：pi 1.10.0、pi-web 0.15.0（含上游至 0.21.0 的修复）。
           releaseDraft: true
           prerelease: false
           uploadUpdaterJson: true
@@ -208,11 +183,13 @@ jobs:
           args: ${{ matrix.args }}
 
   manifest:
+    permissions:
+      contents: write
     needs: build
     runs-on: ubuntu-latest
     steps:
       - name: Check out pi-agent-desktop
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Upload component manifest to the release
         env:
@@ -296,11 +273,13 @@ jobs:
   # failed release never reaches Homebrew users. Placed after `notify` because
   # release-workflows.test.mjs slices the manifest job up to `notify:`.
   homebrew:
+    permissions:
+      contents: write
     needs: manifest
     runs-on: ubuntu-latest
     steps:
       - name: Check out pi-agent-desktop
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
 
