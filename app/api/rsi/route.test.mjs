@@ -209,3 +209,31 @@ test("GET reports an unknown improvement job instead of an empty list", async ()
   assert.equal(response.status, 404);
   assert.deepEqual(await response.json(), { error: "No improvement job missing" });
 });
+
+test("rollback allows two promotions that wrote different components", async () => {
+  const cwd = join(dir, "project-disjoint");
+  const rulesPath = join(cwd, "AGENTS.md");
+  const promptPath = join(dir, "recall-prompt.md");
+  await mkdir(cwd, { recursive: true });
+  await writeFile(rulesPath, "rules v2\n", "utf8");
+  await writeFile(promptPath, "prompt v2\n", "utf8");
+
+  // The build is older, the prompt is newer, and they touch different files, so
+  // undoing the build cannot restore stale bytes over the prompt.
+  const older = "imp_20261113060000_ffffffff";
+  const newer = "imp_20261113070000_99999999";
+  for (const [id, at, component] of [
+    [older, "2026-11-13T06:00:00.000Z", { id: "project-rules", path: rulesPath, hash: "a" }],
+    [newer, "2026-11-13T07:00:00.000Z", { id: "recall-prompt", path: promptPath, hash: "b" }],
+  ]) {
+    const root = join(dir, "improvements", id);
+    await mkdir(join(root, "backup"), { recursive: true });
+    await writeFile(join(root, "backup", `${component.id}.backup`), `${component.id} v1\n`, "utf8");
+    await writeFile(join(root, "applied.json"), JSON.stringify({ id, at, components: [component] }), "utf8");
+  }
+
+  const response = await POST(post(JSON.stringify({ action: "rollback", cwd, id: older })));
+  assert.equal(response.status, 200, await response.json().then((body) => body.error ?? ""));
+  assert.equal(await readFile(rulesPath, "utf8"), "project-rules v1\n", "the build rollback restores only its own file");
+  assert.equal(await readFile(promptPath, "utf8"), "prompt v2\n", "the newer prompt promotion is untouched");
+});

@@ -728,6 +728,37 @@ no roadmap.
 
 ## Change log
 
+- 2026-12-14 — **second-opinion audit, all severities fixed** (user-directed "按严重/高危/中危/低危
+  全部修复", with the hard constraint that no existing behavior may regress). Six real defects, none
+  of them new features — every one is a case where the loop could *look* like it worked:
+  (1, severe) `backfillEvalFixtures` rewrote **every** file-shaped eval line, including `sealed` ones,
+  so a curation pass moved frozen cases to a snapshot `cwd` and — because `sealedTaskHash` folds `cwd`
+  into the content hash — invalidated the whole sealed lock; it now skips sealed lines (`report.frozen`)
+  and additionally `repairSealedCwdDrift()` reverts such drift *only* when the `.bak-*` `cwd` re-hashes
+  to the locked value (all-or-nothing, never a re-freeze). (2, medium) both store writers bypassed the
+  cross-process lock: backfill ran outside `withEvalStoreLock` and wrote with a bare `writeFile`, so a
+  concurrent append could be lost — `withEvalStoreLock` is now exported and every read-modify-replace
+  path (backfill / split / append) goes through it with `replaceFileAtomicSync`.
+  (3, medium) the retry queue was keyed by bare rule id, i.e. one global slot per rule: project B's
+  success cleared project A's backlog and B's failure overwrote A's attempt count. Key is now
+  `retryKeyFor(ruleId, cwd)` = `rule@sha1(projectKey)[0:12]`, old queues migrate in
+  `sanitizeRetryQueue`, `deadRuleIds` feeds the rule-level status, and auto-learn state is dual-written
+  under the scoped key. (4, high) a replay that never ran was read as a −100pp regression: cases whose
+  either arm did not reach `runs` are now `unmeasured` and dropped from both sides (they no longer
+  reach `summarize`, control runs, `recordMeasuredFailures`, settlement, or the gate denominator), a
+  truncated sealed arm now yields no `sealedScore` plus a `sealedNote` instead of a fake floor, and a
+  zero-measurement round refuses to gate. (5, high) harness rollback had no continuity anchor — it
+  restored a snapshot over a file edited since apply; `applied.json` now records per-component
+  `hash` and the rollback refuses with the drifted paths named (this is the harness counterpart of the
+  vendored `skill changed since apply`). (6, high) the 409 "newer promotion in effect" check compared
+  ids, so a run touching **disjoint** files was blocked; it is now a path-overlap test
+  (`sharesPath`, unknown paths conservatively conflict), which also un-breaks rolling back an older
+  record. Low: claim TTL / disk-lock stale raised to the call's real worst case
+  (`IMPROVEMENT_WORST_CASE_MS = 5 × 2h`); operator `key` truncation 64 → 96 in both the route and the
+  agent tool (a scoped key was silently unmatchable, so "clear" did nothing); `rollbackHarnessRun`
+  uses the normalised `cwd`. Six new/updated test files, `lib/rsi-*.test.mjs` + `app/api/rsi/**`
+  **644/644**, `scripts/rsi-*.test.mjs` 9/9, `npx tsc --noEmit` clean, `npm run lint` exit 0,
+  `rsi:sync:check` still *28 files, 9 patches* (zero vendored changes).
 - 2026-11-30 — **loop diagnosis + telemetry backfill** (user-directed fixes 1→3, re-measured).
   Re-checking the three "stuck" observations against the live store found one real gap, one
   self-healed environment fault, and one non-defect: (1) `recall.jsonl`/adoption had no writer until

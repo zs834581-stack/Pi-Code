@@ -4,7 +4,7 @@ import { completeRsiText } from "./rsi-completion";
 import { effectiveRsiSettings, skillsRootFor } from "./rsi-config";
 import { dedupeEvalTasks, listEvalTasksSafe, readSealedIntegrity } from "./rsi-eval-ingest";
 import { seedDecidableEvals } from "./rsi-eval-seeds";
-import { backfillEvalFixtures } from "./rsi-eval-fixtures.ts";
+import { backfillEvalFixtures, repairSealedCwdDrift } from "./rsi-eval-fixtures.ts";
 import { ensureProbeEvals } from "./rsi-eval-probes.ts";
 import { deriveExperienceCases } from "./rsi-experience-case.ts";
 import { experienceFilePath, loadExperiences } from "./pi-rsi/store.ts";
@@ -352,7 +352,15 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	// sealed set that was tampered with, is missing locked cases, has unfrozen
 	// additions, or whose checksum changed. The gate is the only thing keeping a
 	// bad self-modification out, so its held-out set must be intact first.
-	const sealed = await readSealedIntegrity(options.dir);
+	let sealed = await readSealedIntegrity(options.dir);
+	if (!sealed.ok) {
+		// An install that ran the old fixture backfill has sealed cases moved to
+		// their snapshots, which reads as `modified` and would block every round
+		// forever. That drift is repairable *provably* (see `repairSealedCwdDrift`),
+		// so try it once before refusing; a real content edit still fails the proof.
+		const repair = await repairSealedCwdDrift(options.dir).catch(() => ({ repaired: [], unresolved: [] as string[] }));
+		if (repair.repaired.length > 0) sealed = await readSealedIntegrity(options.dir);
+	}
 	if (!sealed.ok) {
 		const problem =
 			sealed.violations.length > 0
@@ -440,8 +448,15 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	// that contains it. Snapshot those files once, then every later round replays
 	// from the snapshot; a case already snapshotted is skipped, so this stays
 	// cheap on the hot path.
+	//
+	// A dry or proposal-only round promises to change nothing, so it only reports
+	// what it would snapshot: writing fixtures and rewriting eval `cwd`s there
+	// changed the store under a caller who asked for an observation.
 	try {
-		await backfillEvalFixtures(options.dir, { maxSourceFiles: 20_000 });
+		await backfillEvalFixtures(options.dir, {
+			maxSourceFiles: 20_000,
+			...(options.dryRun === true || options.proposalOnly === true ? { dryRun: true } : {}),
+		});
 	} catch {
 		// Snapshotting is an optimisation of the measurement, never a gate.
 	}

@@ -37,8 +37,10 @@ import {
 	writeFileSync,
 	writeSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { RsiAutoLearnAction, RsiAutoLearnRule, RsiAutoLearnTrigger } from "./rsi-autolearn-presets";
+import { projectKey } from "./rsi-project-key";
 
 export const RETRY_QUEUE_FILE = "auto-learn-retry-queue.json";
 /** Lifetime automatic revivals per rule; survives the queue entry being cleared. */
@@ -50,7 +52,15 @@ export const RETRY_QUEUE_VERSION = 1;
 export type RetryJobStatus = "pending" | "running" | "dead";
 
 export interface RetryJob {
-	/** Rule id. One entry per rule: a burst of failures must not queue a storm. */
+	/**
+	 * Scoped entry key: `retryKeyFor(rule.id, cwd)`.
+	 *
+	 * It used to be the bare rule id, which made one queue file shared by every
+	 * project: a round that failed in project A and then succeeded in project B
+	 * had A's backlog cleared by B's success, and A was never retried. The cwd is
+	 * hashed rather than spelled out so the key stays short and path-separator
+	 * independent.
+	 */
 	key: string;
 	/** Full rule snapshot, so a retry does not depend on the config still existing. */
 	rule: RsiAutoLearnRule;
@@ -121,6 +131,13 @@ export interface RetryQueueSummary {
 	dead: number;
 	/** Keys of exhausted entries, so a status report can name the affected rule. */
 	deadKeys?: string[];
+	/**
+	 * Rule ids among the exhausted entries, de-duplicated across projects.
+	 *
+	 * `deadKeys` are scoped entry keys (`rule@hash`), so a rule-level report must
+	 * read this instead of testing membership against a bare rule id.
+	 */
+	deadRuleIds?: string[];
 	/** Per-entry revival state; present only while something is dead. */
 	deadDetails?: RetryDeadDetail[];
 	/** Earliest scheduled retry, if any. */
@@ -139,6 +156,32 @@ export interface RetryDrainResult {
 
 const TRIGGERS: readonly string[] = ["task_complete", "session_end"];
 const ACTIONS: readonly string[] = ["extract", "consolidate", "generate_skill", "improve", "eval_solidify"];
+/** Longest stored key; a rule id may still be 64 characters. */
+const MAX_KEY_LENGTH = 96;
+
+/**
+ * One queue slot per (rule, project).
+ *
+ * A bare rule id made the queue global: project B's successful run cleared
+ * project A's failed entry (`clearRetryJob`) and B's failure overwrote A's
+ * attempt count, so the entry a project needed to replay was gone. `projectKey`
+ * normalises the two spellings of one directory; hashing keeps the key short.
+ */
+export function retryKeyFor(ruleId: string, cwd: string): string {
+	const digest = createHash("sha1").update(projectKey(cwd)).digest("hex").slice(0, 12);
+	return `${ruleId}@${digest}`.slice(0, MAX_KEY_LENGTH);
+}
+
+/**
+ * Operator-facing key matching.
+ *
+ * `retry_now` / `clear` accept the entry key the panel shows *or* a rule id, and
+ * a rule id means "every project's entry for this rule" — that is an explicit
+ * operator action, unlike the automatic paths, which always pass the exact key.
+ */
+function matchesKey(job: RetryJob, key: string): boolean {
+	return job.key === key || job.rule.id === key;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -221,8 +264,12 @@ export function sanitizeRetryQueue(
 		if (!isRecord(entry)) continue;
 		const rule = sanitizeRule(entry.rule);
 		if (rule === undefined) continue;
-		const key = typeof entry.key === "string" && entry.key.length > 0 ? entry.key.slice(0, 64) : rule.id;
 		if (typeof entry.cwd !== "string") continue;
+		// Migration: entries written before the key was project-scoped carry the
+		// bare rule id. Re-derive it, or the same rule keeps two slots (and the
+		// global one keeps being cleared by another project's success).
+		const stored = typeof entry.key === "string" && entry.key.length > 0 ? entry.key.slice(0, MAX_KEY_LENGTH) : "";
+		const key = stored.length === 0 || stored === rule.id ? retryKeyFor(rule.id, entry.cwd) : stored;
 		const status: RetryJobStatus = entry.status === "running" || entry.status === "dead" ? entry.status : "pending";
 		const createdAt = isoOr(entry.createdAt, iso);
 		const updatedAt = isoOr(entry.updatedAt, createdAt);
@@ -256,7 +303,23 @@ export function sanitizeRetryQueue(
 				? { autoReviveCount: clampInt(entry.autoReviveCount, 0, 20) } : {}),
 		});
 	}
-	return { version: RETRY_QUEUE_VERSION, jobs: capJobs(jobs, options.maxJobs) };
+	return { version: RETRY_QUEUE_VERSION, jobs: capJobs(dedupeJobs(jobs), options.maxJobs) };
+}
+
+/**
+ * Collapse entries that now share a key.
+ *
+ * The key migration above can map an old bare-id entry and a new scoped entry
+ * onto the same slot; keeping both would double-run the rule and split its
+ * attempt count. The newest failure wins, matching `upsertRetryFailure`.
+ */
+function dedupeJobs(jobs: RetryJob[]): RetryJob[] {
+	const byKey = new Map<string, RetryJob>();
+	for (const job of jobs) {
+		const current = byKey.get(job.key);
+		if (current === undefined || Date.parse(job.updatedAt) >= Date.parse(current.updatedAt)) byKey.set(job.key, job);
+	}
+	return byKey.size === jobs.length ? jobs : [...byKey.values()];
 }
 
 /** Drop the stalest entries first, keeping the newest failure (just upserted). */
@@ -291,7 +354,7 @@ export function upsertRetryFailure(
 	options: RetryQueueOptions = DEFAULT_RETRY_QUEUE_OPTIONS,
 ): RetryQueue {
 	const iso = now.toISOString();
-	const key = spec.rule.id;
+	const key = retryKeyFor(spec.rule.id, spec.cwd);
 	const existing = queue.jobs.find((job) => job.key === key);
 	// A permanent fault is recorded once as exhausted: replaying the identical
 	// round cannot heal a data/config problem, and six identical failures only
@@ -320,7 +383,10 @@ export function upsertRetryFailure(
 
 /** A rule is healthy again: forget its retries, including an old `dead` entry. */
 export function clearRetryJob(queue: RetryQueue, key: string): RetryQueue {
-	return { version: RETRY_QUEUE_VERSION, jobs: queue.jobs.filter((job) => job.key !== key) };
+	// `key` is the scoped entry key from every automatic path. A bare rule id is
+	// only accepted from the operator hatch, and then clears that rule's entries
+	// in every project.
+	return { version: RETRY_QUEUE_VERSION, jobs: queue.jobs.filter((job) => !matchesKey(job, key)) };
 }
 
 export function clearRetryQueue(): RetryQueue {
@@ -382,7 +448,7 @@ export function rescheduleDeadRetryJobs(
 	const iso = now.toISOString();
 	let count = 0;
 	const jobs = queue.jobs.map((job): RetryJob => {
-		if (job.status !== "dead" || (key !== undefined && job.key !== key)) return job;
+		if (job.status !== "dead" || (key !== undefined && !matchesKey(job, key))) return job;
 		count += 1;
 		return {
 			key: job.key,
@@ -510,6 +576,7 @@ export function retryQueueSummary(
 	let running = 0;
 	let dead = 0;
 	const deadKeys: string[] = [];
+	const deadRuleIds = new Set<string>();
 	const deadDetails: RetryDeadDetail[] = [];
 	let nextMs = Number.POSITIVE_INFINITY;
 	for (const job of queue.jobs) {
@@ -522,6 +589,7 @@ export function retryQueueSummary(
 		else if (job.status === "dead") {
 			dead += 1;
 			deadKeys.push(job.key);
+			deadRuleIds.add(job.rule.id);
 			const used = Math.max(
 				job.autoReviveCount ?? (job.autoRevivedAt === undefined ? 0 : 1),
 				Math.max(0, options.lifetimeCounts?.[job.rule.id] ?? 0),
@@ -551,6 +619,7 @@ export function retryQueueSummary(
 		running,
 		dead,
 		...(deadKeys.length === 0 ? {} : { deadKeys }),
+		...(deadRuleIds.size === 0 ? {} : { deadRuleIds: [...deadRuleIds] }),
 		...(deadDetails.length === 0 ? {} : { deadDetails }),
 		...(Number.isFinite(nextMs) ? { nextRunAt: new Date(nextMs).toISOString() } : {}),
 	};

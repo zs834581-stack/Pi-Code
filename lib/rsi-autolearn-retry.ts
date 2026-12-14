@@ -32,6 +32,7 @@ import {
 	drainRetryQueue,
 	mutateRetryQueue,
 	resolveRetryQueueOptions,
+	retryKeyFor,
 	upsertRetryFailure,
 	type RetryDrainResult,
 	type RetryQueueIO,
@@ -77,15 +78,22 @@ function messageOf(error: unknown): string {
 	return (error instanceof Error ? error.message : String(error)).slice(0, 500);
 }
 
-function recordOutcome(dir: string, ruleId: string, outcome: AutoLearnOutcome, deps: AutoLearnRetryDeps): void {
+function recordOutcome(
+	dir: string,
+	ruleId: string,
+	outcome: AutoLearnOutcome,
+	deps: AutoLearnRetryDeps,
+	cwd?: string,
+): void {
 	try {
 		if (deps.actionDeps === undefined) {
-			recordAutoLearnOutcome(dir, ruleId, outcome);
+			// `undefined` keeps `recordAutoLearnOutcome`'s own default deps.
+			recordAutoLearnOutcome(dir, ruleId, outcome, new Date(), undefined, cwd);
 		} else {
 			recordAutoLearnOutcome(dir, ruleId, outcome, new Date(), {
 				loadState: deps.actionDeps.loadState,
 				saveState: deps.actionDeps.saveState,
-			});
+			}, cwd);
 		}
 	} catch {
 		// Status bookkeeping must never turn a recovery into a session error.
@@ -115,11 +123,13 @@ function enqueueRuleFailure(
 	}
 }
 
-function clearRuleRetry(dir: string, ruleId: string, deps: AutoLearnRetryDeps): void {
+function clearRuleRetry(dir: string, ruleId: string, cwd: string, deps: AutoLearnRetryDeps): void {
 	const io = deps.io ?? defaultRetryQueueIO;
 	const options = resolveRetryQueueOptions(deps.options);
 	try {
-		mutateRetryQueue(dir, (queue) => clearRetryJob(queue, ruleId), io, options);
+		// Scoped key: a healthy round in this project must not clear another
+		// project's failed entry for the same rule.
+		mutateRetryQueue(dir, (queue) => clearRetryJob(queue, retryKeyFor(ruleId, cwd)), io, options);
 	} catch {
 		// best effort
 	}
@@ -144,7 +154,7 @@ export async function runAutoLearnRuleWithRetry(
 		// State I/O or guardrail failure: the action never ran, so it is exactly
 		// the kind of transient break the queue exists to survive.
 		const message = `auto-learn dispatch failed: ${messageOf(error)}`;
-		recordOutcome(ctx.dir, rule.id, { status: "error", summary: message }, deps);
+		recordOutcome(ctx.dir, rule.id, { status: "error", summary: message }, deps, ctx.cwd);
 		// Dispatch/state I/O is the transient class the queue exists for.
 		enqueueRuleFailure(ctx.dir, rule, ctx, message, false, deps);
 		return { ran: true, detail: { error: message } };
@@ -162,7 +172,7 @@ export async function runAutoLearnRuleWithRetry(
 		);
 	} else {
 		// A later healthy round proves the fault cleared; drop its backlog.
-		clearRuleRetry(ctx.dir, rule.id, deps);
+		clearRuleRetry(ctx.dir, rule.id, ctx.cwd, deps);
 	}
 	return result;
 }
@@ -248,7 +258,7 @@ export async function drainAutoLearnRetries(
 				recordOutcome(dir, job.rule.id, {
 					status: "skipped",
 					summary: "rule disabled; dropped from retry queue",
-				}, deps);
+				}, deps, job.cwd);
 				return;
 			}
 			let hasEvals = false;
@@ -271,7 +281,7 @@ export async function drainAutoLearnRetries(
 				const outcome = summarizeAutoLearnOutcome(detail);
 				throw new Error(`${outcome.status}: ${outcome.summary}`);
 			}
-			recordOutcome(dir, job.rule.id, summarizeAutoLearnOutcome(detail), deps);
+			recordOutcome(dir, job.rule.id, summarizeAutoLearnOutcome(detail), deps, job.cwd);
 		},
 	});
 }

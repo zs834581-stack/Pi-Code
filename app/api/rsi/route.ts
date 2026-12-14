@@ -38,6 +38,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 interface AppliedCandidate {
   id: string;
   kind: "harness" | "legacy";
+  /** Files this promotion wrote, as recorded at apply time. */
+  paths: string[];
 }
 
 interface AppliedShape {
@@ -67,12 +69,29 @@ function appliedPaths(record: Record<string, unknown>): string[] {
 }
 
 function pathInside(parent: string, child: string): boolean {
-  const norm = (value: string): string => {
-    const resolved = resolve(value);
-    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-  };
-  const rel = relative(norm(parent), norm(child));
+  const rel = relative(normPath(parent), normPath(child));
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function normPath(value: string): string {
+  const resolved = resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function samePath(left: string, right: string): boolean {
+  return normPath(left) === normPath(right);
+}
+
+/**
+ * Whether two promotions wrote the same file.
+ *
+ * An empty list means the record does not say which files it touched (old
+ * string-only records). That is "unknown", and unknown must read as a conflict:
+ * the alternative is restoring stale bytes over a newer promotion.
+ */
+function sharesPath(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length === 0 || right.length === 0) return true;
+  return left.some((path) => right.some((other) => samePath(path, other)));
 }
 
 async function appliedShape(dir: string, id: string): Promise<AppliedShape | undefined> {
@@ -80,7 +99,14 @@ async function appliedShape(dir: string, id: string): Promise<AppliedShape | und
     const parsed: unknown = JSON.parse(await readFile(join(dir, "improvements", id, "applied.json"), "utf8"));
     if (!isRecord(parsed)) return undefined;
     const kind = appliedKindOf(parsed);
-    return kind === undefined ? undefined : { kind, paths: appliedPaths(parsed) };
+    if (kind === undefined) return undefined;
+    const paths = appliedPaths(parsed);
+    // A legacy record names one skill and no `components`; its path is the file
+    // the rollback would overwrite, so it has to count for the overlap test.
+    if (paths.length === 0 && typeof parsed.skillPath === "string" && parsed.skillPath.length > 0) {
+      return { kind, paths: [parsed.skillPath] };
+    }
+    return { kind, paths };
   } catch {
     return undefined;
   }
@@ -107,17 +133,19 @@ async function appliedRecordsFor(dir: string, cwd: string, skillRoot: string): P
       if (!isRecord(parsed)) continue;
       const kind = appliedKindOf(parsed);
       if (kind === undefined) continue;
+      let paths: string[];
       if (kind === "harness") {
-        const paths = appliedPaths(parsed);
+        paths = appliedPaths(parsed);
         if (paths.length === 0 || !paths.every((path) => pathInside(cwd, path))) continue;
-      } else if (typeof parsed.skillPath !== "string" || !pathInside(skillRoot, parsed.skillPath)) {
-        continue;
+      } else {
+        if (typeof parsed.skillPath !== "string" || !pathInside(skillRoot, parsed.skillPath)) continue;
+        paths = [parsed.skillPath];
       }
       const stamp = typeof parsed.at === "string"
         ? parsed.at
         : typeof parsed.appliedAt === "string" ? parsed.appliedAt : "";
       const at = Date.parse(stamp);
-      records.push({ id: name, kind, at: Number.isFinite(at) ? at : 0 });
+      records.push({ id: name, kind, paths, at: Number.isFinite(at) ? at : 0 });
     } catch {
       // A half-written record is not a rollback candidate.
     }
@@ -305,19 +333,23 @@ export async function POST(req: Request) {
           candidateId = latest?.id;
           candidateKind = latest?.kind;
         } else {
-          // Rolling back an older run while a newer one still holds the bytes
-          // restores stale backups over the newer version: lineage would keep
-          // naming the newer run as champion while the files carry the older
-          // one, and both regression watchers then read a hash mismatch and
-          // stop checking. A conflict says which run to undo instead.
-          const newest = applied[0];
-          if (newest !== undefined && newest.id !== explicitId && applied.some((record) => record.id === explicitId)) {
-            return errorResponse(`a newer promotion is in effect (${newest.id}); roll that back first`, 409);
-          }
-          candidateId = explicitId;
+          // Rolling back an older run while a newer one still holds *the same
+          // files* restores stale backups over the newer version: lineage would
+          // keep naming the newer run as champion while the files carry the older
+          // one, and both regression watchers then read a hash mismatch and stop
+          // checking. Two promotions that wrote disjoint components are
+          // independent, though — the harness surface has several — so the
+          // conflict is a path overlap, not "some newer round exists".
           const shape = await appliedShape(dir, explicitId);
+          candidateId = explicitId;
           candidateKind = shape?.kind;
           candidatePaths = shape?.paths ?? [];
+          const index = applied.findIndex((record) => record.id === explicitId);
+          const newer = index < 0 ? [] : applied.slice(0, index);
+          const conflict = newer.find((record) => sharesPath(record.paths, candidatePaths));
+          if (conflict !== undefined) {
+            return errorResponse(`a newer promotion is in effect for the same files (${conflict.id}); roll that back first`, 409);
+          }
         }
         if (candidateId === undefined) return errorResponse("no applied improvement to roll back");
         if (candidateKind === undefined) {
@@ -330,7 +362,11 @@ export async function POST(req: Request) {
           const result = await rollbackHarnessRun({
             rsiDir: dir,
             improvementId: candidateId,
-            cwd: body.cwd,
+            // The resolved cwd, not the raw body value: `effectiveSkillCwd` may
+            // have redirected it (global skill scope), and the component surface
+            // is resolved from this path — the raw one can point at a project
+            // whose files were never promoted.
+            cwd,
             harness: effectiveRsiSettings(dir).harness,
           });
           // A missing backup or an unwritable component is a conflict, not a

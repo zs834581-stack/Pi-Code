@@ -16,9 +16,13 @@
  *     fabricated, so a round can still say why a case stayed flat.
  */
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
+import { replaceFileAtomicSync } from "./atomic-file.ts";
+import { withEvalStoreLock } from "./rsi-eval-ingest.ts";
+import { readSealedLock, sealedTaskHash } from "./rsi-sealed-lock.ts";
 import { checksOf } from "./rsi-eval-partial.ts";
 
 export const FIXTURES_DIR = "fixtures";
@@ -66,6 +70,12 @@ export interface FixtureBackfillReport {
 	written: number;
 	file?: string;
 	backup?: string;
+	/**
+	 * Frozen (`sealed`) cases left exactly as they were. Their content hash is
+	 * the holdout lock's integrity anchor — and `sealedTaskHash` covers `cwd` —
+	 * so rewriting one scores as tampering and refuses every later round.
+	 */
+	frozen?: string[];
 }
 
 /** A token is file-shaped when it looks like a path or carries a file suffix. */
@@ -390,8 +400,30 @@ export interface BackfillOptions {
  * and rewrite its `cwd` to the snapshot. The store is rewritten line by line so
  * ordering, comments and hand-written cases survive; a timestamped backup is
  * written first.
+ *
+ * Two rules protect the evaluator:
+ *
+ *   - a frozen `sealed` case is never rewritten. `sealedTaskHash` covers `cwd`,
+ *     so moving a sealed case to its snapshot reads as `modified` to the
+ *     holdout lock: the improve preflight, the round itself and `freezeSealed`
+ *     all refuse afterwards, and nothing in the product could undo it. The
+ *     snapshot is a replay convenience, never worth an exam;
+ *   - the whole rewrite happens under the eval store lock, because it is a
+ *     read-modify-replace of every `*.jsonl` and a concurrent solidify would
+ *     otherwise lose its line.
  */
 export async function backfillEvalFixtures(
+	dir: string,
+	options: BackfillOptions = {},
+): Promise<FixtureBackfillReport> {
+	const evalsDir = join(dir, "evals");
+	const empty: FixtureBackfillReport = { dir, dryRun: options.dryRun === true, tasks: [], notFileShaped: [], written: 0 };
+	// Nothing to do (and no directory to create) before a store exists.
+	if (!existsSync(evalsDir)) return empty;
+	return withEvalStoreLock(dir, () => backfillEvalFixturesLocked(dir, options));
+}
+
+async function backfillEvalFixturesLocked(
 	dir: string,
 	options: BackfillOptions = {},
 ): Promise<FixtureBackfillReport> {
@@ -409,6 +441,7 @@ export async function backfillEvalFixtures(
 		notFileShaped: [],
 		written: 0,
 	};
+	const frozen: string[] = [];
 	for (const name of names) {
 		const path = join(evalsDir, name);
 		const text = await readFile(path, "utf8");
@@ -430,6 +463,13 @@ export async function backfillEvalFixtures(
 			}
 			const task = raw as unknown as EvalTask;
 			if (typeof task.id !== "string" || typeof task.prompt !== "string") {
+				next.push(line);
+				continue;
+			}
+			// The frozen holdout is read-only by contract, not by convention: a
+			// `cwd` edit changes `sealedTaskHash` and permanently disables the gate.
+			if (task.split === "sealed") {
+				frozen.push(task.id);
 				next.push(line);
 				continue;
 			}
@@ -498,11 +538,15 @@ export async function backfillEvalFixtures(
 			// Keep the original in place until the rewrite is on disk, so a failed
 			// write cannot leave the store missing.
 			await copyFile(path, backup);
-			await writeFile(path, next.join("\n"), "utf8");
+			// Atomic replace: a concurrent reader sees the old complete file or the
+			// new one, never a half-written line. A bare `writeFile` here could also
+			// publish a truncated store if the process died mid-write.
+			replaceFileAtomicSync(path, next.join("\n"));
 			report.backup ??= backup;
 			report.file ??= path;
 		}
 	}
+	if (frozen.length > 0) report.frozen = frozen;
 	return report;
 }
 
@@ -532,6 +576,126 @@ async function countFiles(root: string): Promise<number> {
 export async function hasFixture(dir: string, taskId: string): Promise<boolean> {
 	const path = fixtureDirFor(dir, taskId);
 	return path !== undefined && (await isDir(path));
+}
+
+/**
+ * Undo the damage an older backfill did to the frozen holdout.
+ *
+ * Before the sealed skip above existed, `backfillEvalFixtures` moved *every*
+ * case to its snapshot, including sealed ones. `sealedTaskHash` covers `cwd`, so
+ * each such case stopped matching the holdout lock — and because the vendored
+ * loader refuses a task whose `cwd` is gone, the whole eval store became
+ * unreadable rather than merely "modified". The improve preflight refuses, and
+ * nothing in the product could put it back.
+ *
+ * The repair reverts the `cwd`, it does not re-freeze the lock: re-freezing is
+ * the operation an attacker wants, and it would only ratify whatever is on disk.
+ * A case is repaired only when its content, with the pre-rewrite `cwd` — still
+ * recoverable from the timestamped `.bak-*` file the backfill wrote — hashes
+ * exactly to the frozen entry. That proves the snapshot move was the only
+ * change, so restoring that `cwd` returns the case to the bytes the lock already
+ * vouches for. Anything that fails the proof is reported, never touched.
+ */
+export async function repairSealedCwdDrift(
+	dir: string,
+): Promise<{ repaired: string[]; unresolved: string[] }> {
+	const lock = await readSealedLock(dir);
+	if (lock === undefined || lock.frozen !== true) return { repaired: [], unresolved: [] };
+	return withEvalStoreLock(dir, async () => {
+		const evalsDir = join(dir, "evals");
+		let names: string[];
+		try {
+			names = (await readdir(evalsDir)).filter((name) => name.endsWith(".jsonl")).sort();
+		} catch {
+			return { repaired: [], unresolved: [] };
+		}
+		const origin = await backupCwds(dir);
+		const entries = new Map(lock.entries.map((entry) => [entry.id, entry]));
+		const repaired: string[] = [];
+		const unresolved: string[] = [];
+		const rewritten: Array<{ path: string; text: string }> = [];
+		for (const name of names) {
+			const path = join(evalsDir, name);
+			const text = await readFile(path, "utf8").catch(() => undefined);
+			if (text === undefined) continue;
+			let changed = false;
+			const lines = text.split(/\r?\n/).map((line) => {
+				const trimmed = line.trim();
+				if (trimmed.length === 0) return line;
+				let raw: Record<string, unknown>;
+				try {
+					raw = JSON.parse(trimmed) as Record<string, unknown>;
+				} catch {
+					return line;
+				}
+				const task = raw as unknown as EvalTask;
+				if (typeof task.id !== "string") return line;
+				const entry = entries.get(task.id);
+				// Only frozen sealed cases are protected here; everything else is
+				// out of scope for this repair.
+				if (entry === undefined || task.split !== "sealed") return line;
+				if (sealedTaskHash(task) === entry.hash) return line;
+				const fixtureCwd = fixtureDirFor(dir, task.id);
+				const previous = origin.get(task.id);
+				if (
+					fixtureCwd === undefined ||
+					previous === undefined ||
+					task.cwd === undefined ||
+					resolve(task.cwd) !== resolve(fixtureCwd) ||
+					previous === task.cwd
+				) {
+					unresolved.push(task.id);
+					return line;
+				}
+				// The proof: same content, original cwd, frozen hash.
+				if (sealedTaskHash({ ...task, cwd: previous }) !== entry.hash) {
+					unresolved.push(task.id);
+					return line;
+				}
+				changed = true;
+				repaired.push(task.id);
+				return JSON.stringify({ ...raw, cwd: previous });
+			});
+			if (changed) rewritten.push({ path, text: lines.join("\n") });
+		}
+		// All-or-nothing: a partially repaired store is a store nobody verified.
+		if (repaired.length === 0 || unresolved.length > 0) return { repaired: [], unresolved };
+		for (const file of rewritten) replaceFileAtomicSync(file.path, file.text);
+		return { repaired, unresolved };
+	});
+}
+
+/** `id → cwd` from the newest backfill backup that mentions the case. */
+async function backupCwds(dir: string): Promise<Map<string, string>> {
+	const evalsDir = join(dir, "evals");
+	let names: string[];
+	try {
+		names = (await readdir(evalsDir)).filter((name) => /\.jsonl\.bak-\d+$/.test(name)).sort().reverse();
+	} catch {
+		return new Map();
+	}
+	const found = new Map<string, string>();
+	for (const name of names) {
+		let text: string;
+		try {
+			text = await readFile(join(evalsDir, name), "utf8");
+		} catch {
+			continue;
+		}
+		for (const line of text.split(/\r?\n/)) {
+			const trimmed = line.trim();
+			if (trimmed.length === 0) continue;
+			try {
+				const parsed = JSON.parse(trimmed) as { id?: unknown; cwd?: unknown };
+				if (typeof parsed.id !== "string" || typeof parsed.cwd !== "string") continue;
+				if (parsed.cwd.length === 0 || found.has(parsed.id)) continue;
+				found.set(parsed.id, parsed.cwd);
+			} catch {
+				// A torn line in a backup is not evidence of anything.
+			}
+		}
+	}
+	return found;
 }
 
 /** Describe a snapshot for the settings panel without leaking absolute paths. */

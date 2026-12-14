@@ -13,6 +13,7 @@
 
 import { appendFile, mkdir, readFile, readdir, rename, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
+import { hashText } from "./pi-rsi/improve/skill-block.ts";
 import { replaceFileAtomicSync } from "./atomic-file.ts";
 import { restoreComponents } from "./rsi-harness-surface.ts";
 import type { HarnessComponentSpec, HarnessSettings } from "./rsi-harness-surface.ts";
@@ -226,7 +227,7 @@ export async function rollbackHarnessImprovement(options: {
 		// promotion, which is not a rollback of this improvement.
 		const recorded = appliedComponents(previous.components);
 		const specsById = new Map(options.specs.map((spec) => [spec.id, spec]));
-		const targets: HarnessComponentSpec[] = [];
+		const targets: Array<{ spec: HarnessComponentSpec; expected?: string }> = [];
 		for (const entry of recorded) {
 			const spec = specsById.get(entry.id);
 			// Prefer the path recorded at promotion time. Resolving it from the
@@ -234,16 +235,36 @@ export async function rollbackHarnessImprovement(options: {
 			// component moved) or into another project's file (specs come from cwd).
 			const path = entry.path ?? spec?.path;
 			if (path === undefined) continue;
-			targets.push(spec === undefined
-				? { id: entry.id, kind: "skill", path, root: dirname(path), mode: "whole-file", allowKeys: [] }
-				: { ...spec, path });
+			targets.push({
+				spec: spec === undefined
+					? { id: entry.id, kind: "skill", path, root: dirname(path), mode: "whole-file", allowKeys: [] }
+					: { ...spec, path },
+				...(entry.hash === undefined ? {} : { expected: entry.hash }),
+			});
 		}
-		if (recorded.length === 0) targets.push(...options.specs);
+		if (recorded.length === 0) targets.push(...options.specs.map((spec) => ({ spec })));
 		if (targets.length === 0) {
 			return { ok: false, reason: "applied record names no restorable component" };
 		}
+		// Contiguity: a rollback restores the bytes captured *before* the
+		// promotion, so it is only a rollback while the file still carries the
+		// promoted bytes. The legacy pipeline has always refused a chained edit
+		// ("skill changed since apply"); without the same test here, a hand edit
+		// made after the round was silently erased by the next automatic revert.
+		const drift: string[] = [];
+		for (const target of targets) {
+			if (target.expected === undefined) continue;
+			const current = await readFile(target.spec.path, "utf8").catch(() => "");
+			if (hashText(current) !== target.expected) drift.push(`${target.spec.id} (${target.spec.path})`);
+		}
+		if (drift.length > 0) {
+			return {
+				ok: false,
+				reason: `refusing to roll back: ${drift.join(", ")} changed after this promotion; re-promote the intended version or restore the file by hand first`,
+			};
+		}
 		const records = await Promise.all(
-			targets.map(async (spec) => ({
+			targets.map(async ({ spec }) => ({
 				spec,
 				text: await readFile(join(root, "backup", `${spec.id}.backup`), "utf8"),
 			})),
@@ -262,7 +283,7 @@ export async function rollbackHarnessImprovement(options: {
 			createdAt: new Date().toISOString(),
 			action: "rollback",
 			improvementId: options.improvementId,
-			components: targets.map((spec) => spec.id),
+			components: targets.map((target) => target.spec.id),
 			reason,
 		});
 		return { ok: true, reason };
@@ -274,6 +295,8 @@ export async function rollbackHarnessImprovement(options: {
 interface AppliedComponent {
 	id: string;
 	path?: string;
+	/** Whole-file hash written at promotion time; absent in hand-made records. */
+	hash?: string;
 }
 
 /**
@@ -300,8 +323,10 @@ function appliedComponents(value: unknown): AppliedComponent[] {
 		const path = typeof raw === "string" && isAbsolute(raw) && !raw.split(/[\\/]/).includes("..")
 			? raw
 			: undefined;
+		const rawHash = (entry as { hash?: unknown }).hash;
+		const hash = typeof rawHash === "string" && /^[0-9a-f]{64}$/i.test(rawHash) ? rawHash : undefined;
 		seen.add(id);
-		out.push({ id, ...(path === undefined ? {} : { path }) });
+		out.push({ id, ...(path === undefined ? {} : { path }), ...(hash === undefined ? {} : { hash }) });
 	}
 	return out;
 }

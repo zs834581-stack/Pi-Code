@@ -23,7 +23,7 @@ import { replaceFileAtomicSync } from "./atomic-file.ts";
 import { decideImprovementWithSoftHurt, hurtRateOf } from "./rsi-soft-hurt.ts";
 import { caseVerdict, evaluatePartial, isPartial, type CaseDetail } from "./rsi-eval-partial.ts";
 import { checkSurface } from "./rsi-guardrail.ts";
-import { prepareReplayWorkspace } from "./rsi-eval-fixtures.ts";
+import { prepareReplayWorkspace, repairSealedCwdDrift } from "./rsi-eval-fixtures.ts";
 import { caseOutcomes, latestCaseOutcomes, partitionRegret, regretEvidence } from "./rsi-regret.ts";
 import { nearMissEvidence } from "./rsi-harness-drafts.ts";
 import {
@@ -1100,13 +1100,23 @@ export async function runHarnessImprovement(
 	);
 
 	// R13 — the held-out evaluator must be intact before any self-modification.
-	const sealedIntegrity = await readSealedIntegrity(options.rsiDir);
+	let sealedIntegrity = await readSealedIntegrity(options.rsiDir);
 	// An unreadable store is a load fault, not a tampering verdict: fall through
 	// so the eval loader reports the real parser error (and the report carries
 	// `evalLoadError`). Real violations — modified, missing or unfrozen sealed
 	// cases — still hard-stop the round here.
-	if (!sealedIntegrity.ok && sealedIntegrity.unreadable === undefined) {
-		return earlyFailure("sealed eval integrity check failed");
+	if (!sealedIntegrity.ok) {
+		// Before diagnosing anything: a `cwd` moved to its snapshot by the old
+		// fixture backfill is provably not a content edit, so its `cwd` can be
+		// restored. Such a store reads as *unreadable* (the vendored loader
+		// rejects a task whose cwd is gone), so this must run for that case too —
+		// otherwise a standalone round (CLI, script) reports a data fault that the
+		// service entry point would have repaired.
+		const repair = await repairSealedCwdDrift(options.rsiDir).catch(() => ({ repaired: [], unresolved: [] as string[] }));
+		if (repair.repaired.length > 0) sealedIntegrity = await readSealedIntegrity(options.rsiDir);
+		if (!sealedIntegrity.ok && sealedIntegrity.unreadable === undefined) {
+			return earlyFailure("sealed eval integrity check failed");
+		}
 	}
 
 	const { specs, skipped } = await resolveHarnessSurface({
@@ -1617,8 +1627,25 @@ export async function runHarnessImprovement(
 	const candidateScore = await scoreArm("candidate", feedback, runCount);
 	const candidatePasses = candidateScore.passes;
 	const candidateScores = candidateScore.scores;
+	/**
+	 * A case is only measured when *both* arms completed every planned run.
+	 *
+	 * `scoreArm` stops on the wall clock or `maxCalls` and returns what it has, so
+	 * a truncated arm silently reported the missing runs as failures: the score
+	 * denominator stayed `tasks × runs` and the round rejected a candidate for
+	 * calls it never made. Worse, the two arms could be truncated at different
+	 * points, which turns the difference between them into an artefact of the
+	 * budget. Such a case is dropped from both sides instead (not counted as a
+	 * loss), and the round says how many it dropped.
+	 */
+	const unmeasured = new Set(
+		feedback
+			.filter((task) => (baselineScore.attempted[task.id] ?? 0) < runCount || (candidateScore.attempted[task.id] ?? 0) < runCount)
+			.map((task) => task.id),
+	);
+	const scored = unmeasured.size === 0 ? feedback : feedback.filter((task) => !unmeasured.has(task.id));
 	const details: Record<string, CaseDetail> = {};
-	for (const task of feedback) {
+	for (const task of scored) {
 		const baseline = baselinePasses[task.id] ?? 0;
 		const candidate = candidatePasses[task.id] ?? 0;
 		details[task.id] = isPartial(task)
@@ -1636,8 +1663,8 @@ export async function runHarnessImprovement(
 	// audit line records what this round admitted, demoted and promoted.
 	try {
 		await recordMeasuredFailures(options.rsiDir, {
-			tasks: feedback,
-			baselinePasses: Object.fromEntries(feedback.map((task) => [task.id, baselinePasses[task.id] ?? 0])),
+			tasks: scored,
+			baselinePasses: Object.fromEntries(scored.map((task) => [task.id, baselinePasses[task.id] ?? 0])),
 			attempted: baselineScore.attempted,
 			runs: runCount,
 			improvementId: id,
@@ -1653,7 +1680,7 @@ export async function runHarnessImprovement(
 		// after a rejection would credit a lesson that did not survive scoring.
 		await settleExperienceCases({
 			dir: options.rsiDir,
-			tasks: feedback,
+			tasks: scored,
 			passes: candidatePasses,
 			baseline: baselinePasses,
 			cited,
@@ -1672,13 +1699,18 @@ export async function runHarnessImprovement(
 	const wallClockExpired = now().getTime() >= deadline;
 	const completedAllPlannedCalls = calls >= scoringPlan.estimatedCalls;
 	const timedOut = wallClockExpired && !completedAllPlannedCalls;
-	const complete = calls < options.config.maxCalls && !timedOut;
-	const summary = summarize(details, feedback.length, runCount, complete);
+	const complete = calls < options.config.maxCalls && !timedOut && unmeasured.size === 0;
+	const summary = summarize(details, scored.length, runCount, complete);
 	// Soft-HURT reads how deep the damage was, not just how many cases moved;
 	// the per-case record also lets the next round rank regressions above gaps.
 	const hurtRate = hurtRateOf(details, runCount);
 	const outcomes = caseOutcomes(details);
-	const partialCases = feedback.filter((task) => isPartial(task)).length;
+	const partialCases = scored.filter((task) => isPartial(task)).length;
+	// Said out loud: a dropped case shrinks the denominator the gate counts
+	// against, and a silent shrink looks like a better round.
+	const unmeasuredNote = unmeasured.size === 0
+		? ""
+		: `; ${unmeasured.size} case(s) excluded (replay did not complete ${runCount} run(s) in both arms)`;
 
 	// Scores built on failed graded checks are not a measurement of the
 	// candidate. Report the transport fault instead of a "no measurable gain"
@@ -1700,30 +1732,53 @@ export async function runHarnessImprovement(
 			`replay unavailable: ${spawnErrors}/${calls} calls failed to start (${detail})`,
 		);
 	}
+	// Nothing measured at all is a budget/runner fault, not a verdict: a 0-of-0
+	// score would read as "no measurable gain" and teach the proposer a direction
+	// it never tested. A wall-clock timeout keeps its own (more specific) report
+	// below.
+	if (!timedOut && feedback.length > 0 && scored.length === 0) {
+		return earlyFailure(
+			`no feedback case completed ${runCount} run(s) in both arms (replay budget or runner exhausted); raise improve.totalTimeoutMs / maxCalls`,
+		);
+	}
 
 	// 2 — measured noise floor from extra unmodified control runs.
-	if (settings.noise.enabled && settings.noise.controlRuns > 0 && feedback.length > 0) {
+	if (settings.noise.enabled && settings.noise.controlRuns > 0 && scored.length > 0) {
 		const controlRates: number[] = [];
 		for (let index = 0; index < settings.noise.controlRuns; index += 1) {
-			const control = await scoreArm("baseline", feedback, 1);
+			const control = await scoreArm("baseline", scored, 1);
 			// Score, not pass count: a partial case can stay at 0 full passes while
 			// its fraction wobbles, and a pass-only control would report σ = 0.
 			const total = Object.values(control.scores).reduce((sum, value) => sum + value, 0);
-			controlRates.push(total / Math.max(1, feedback.length));
+			controlRates.push(total / Math.max(1, scored.length));
 			if (calls >= options.config.maxCalls) break;
 		}
 		stddev = measureStddev(controlRates);
 	}
 
 	let sealedScore: number | undefined;
+	let sealedNote = "";
 	if (heldOut.length > 0) {
 		// One run per arm: the score sum is already a 0..1 fraction per case, so a
 		// partial sealed case is measured instead of being read as a flat 0.
-		const sealedBaseline = (await scoreArm("baseline", heldOut, 1)).scores;
-		const sealedCandidate = (await scoreArm("candidate", heldOut, 1)).scores;
-		const b = Object.values(sealedBaseline).reduce((sum, value) => sum + value, 0);
-		const c = Object.values(sealedCandidate).reduce((sum, value) => sum + value, 0);
-		sealedScore = (c - b) / Math.max(1, heldOut.length);
+		const sealedBaseline = await scoreArm("baseline", heldOut, 1);
+		const sealedCandidate = await scoreArm("candidate", heldOut, 1);
+		// The exam is compared against `REVERT_MARGIN` (2pp), which only means
+		// something when every sealed case really ran in both arms. A truncated
+		// holdout arm (deadline, `maxCalls`) drops cases from the numerator while
+		// the denominator stays `heldOut.length`, so an unmeasured exam could read
+		// as a drop and block a sound promotion — or, read the other way, hide a
+		// real one. Report it as unmeasured instead of scoring a phantom.
+		const missing = heldOut.filter(
+			(task) => (sealedBaseline.attempted[task.id] ?? 0) < 1 || (sealedCandidate.attempted[task.id] ?? 0) < 1,
+		);
+		if (missing.length > 0) {
+			sealedNote = `; held-out exam not fully replayed (${missing.length}/${heldOut.length} case(s) did not run) — sealed score not measured`;
+		} else {
+			const b = Object.values(sealedBaseline.scores).reduce((sum, value) => sum + value, 0);
+			const c = Object.values(sealedCandidate.scores).reduce((sum, value) => sum + value, 0);
+			sealedScore = (c - b) / Math.max(1, heldOut.length);
+		}
 	}
 
 	const score = summary.candidatePassRate;
@@ -1731,14 +1786,14 @@ export async function runHarnessImprovement(
 	// keep demanding more cases than the round could actually score.
 	const truncatedGate = evalTruncated === undefined
 		? scoringPlan.gate
-		: { ...scoringPlan.gate, minCases: Math.min(scoringPlan.gate.minCases, Math.max(1, feedback.length)) };
+		: { ...scoringPlan.gate, minCases: Math.min(scoringPlan.gate.minCases, Math.max(1, scored.length)) };
 	// Feasibility, not leniency: a case that already passes at baseline cannot
 	// flip, so `ceil(tasks * minWinFraction)` can demand more wins than exist and
 	// no candidate can ever satisfy it. Cap the requirement at the observed
 	// headroom. Everything else — the absolute gain line, zero regressions, the
 	// noise band, the run count — is untouched.
-	const possibleWins = Math.max(1, Math.round(feedback.length * (1 - summary.baselinePassRate)));
-	const feasibleFraction = Math.min(truncatedGate.minWinFraction, possibleWins / Math.max(1, feedback.length));
+	const possibleWins = Math.max(1, Math.round(scored.length * (1 - summary.baselinePassRate)));
+	const feasibleFraction = Math.min(truncatedGate.minWinFraction, possibleWins / Math.max(1, scored.length));
 	const effectiveGate =
 		feasibleFraction < truncatedGate.minWinFraction
 			? { ...truncatedGate, minWinFraction: feasibleFraction }
@@ -1790,7 +1845,7 @@ export async function runHarnessImprovement(
 			? `eval set load failed: ${evalLoadError}`
 			: timedOut
 				? `total timeout after ${options.config.totalTimeoutMs}ms`
-				: `${examDropReason ?? gate.reason}${admissionNote(admission)}${holdoutNote(holdout, options.sealedFloor)}${strengthNote(proposal.strength)}${proposal.contractRestored ? "; contract block restored (pipeline-owned)" : ""}`,
+				: `${examDropReason ?? gate.reason}${admissionNote(admission)}${holdoutNote(holdout, options.sealedFloor)}${unmeasuredNote}${sealedNote}${strengthNote(proposal.strength)}${proposal.contractRestored ? "; contract block restored (pipeline-owned)" : ""}`,
 		...(proposal.contractRestored ? { contractRestored: true } : {}),
 		...(holdout === undefined ? {} : {
 			holdout: {

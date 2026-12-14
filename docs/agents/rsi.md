@@ -266,6 +266,21 @@ unaffected — all of it is fork glue.
   graduation, feedback, provenance and the ledger line. `rollbackHarnessRun` is the single rollback
   path, shared by the manual button and the regression detector; `recordHarnessPreflightFailure`
   keeps a round that could not even start visible instead of silently absent.
+  A rollback restores the bytes captured *before* the promotion, so it now requires the file to still
+  carry the promoted bytes (`applied.json.components[].hash`, the same test the vendored pipeline
+  applies with "skill changed since apply"). Without it a hand edit made after the round was silently
+  erased by the next automatic revert. Correspondingly, the API's 409 ("a newer promotion is in
+  effect") is a **path overlap**, not "some newer round exists": two promotions that wrote different
+  components are independent, while an unknown path list (an old string-only record) still counts as
+  overlapping.
+  **Only complete measurements count.** A case is scored only when both arms finished all
+  `runs` for it — `scoreArm` stops on the wall clock or `maxCalls` and used to report the missing runs
+  as failures, so a truncated round rejected a candidate for calls it never made (and the two arms
+  could be cut at different points, making the *difference* an artefact of the budget). Such cases are
+  dropped from both sides and named in the gate reason; a case that never ran at all makes the round
+  an error, not a "no gain". The held-out exam follows the same rule with the extra care its 0.02
+  margin needs: unless every sealed case ran in both arms, `sealedScore` is left unmeasured (no
+  `examDrop`, no meta settle) and the reason says the exam was not fully replayed.
 
 ## Round hygiene — what a round is allowed to spend its budget on (2026-12-01)
 
@@ -320,11 +335,15 @@ layer; none of them touches the vendored tree.
   the frozen content when the *question* changed (rewriting a frozen question is what the lock
   forbids) and retains a case whose item disappeared, reporting it as `sealedDrift`. Only
   `contracts/retired.json` can remove one.
-- **An improvement claim has a lease.** `tryClaimImprovementCwd` recorded claims in a `Set` released
-  only by the round's own `finally`, so a round killed without unwinding (ENOSPC rejection, killed
-  replay, restart) left the project claiming "already running" forever. Claims now carry their
-  timestamp and expire after `IMPROVEMENT_CLAIM_TTL_MS`, the same 2h05 cap the job registry uses, so
-  a leaked claim is recovered on the next attempt while two live rounds still cannot overlap.
+- **An improvement claim has a lease, sized for the whole call.** `tryClaimImprovementCwd` recorded
+  claims in a `Set` released only by the round's own `finally`, so a round killed without unwinding
+  (ENOSPC rejection, killed replay, restart) left the project claiming "already running" forever.
+  Claims now carry their timestamp and expire after `IMPROVEMENT_CLAIM_TTL_MS`, so a leaked claim is
+  recovered on the next attempt while two live rounds still cannot overlap. That TTL — and the
+  on-disk `improve-<hash>.lock` derived from it — is the **worst case of a whole call**
+  (`IMPROVEMENT_WORST_CASE_MS`: 5 recursive steps × the 2h `totalTimeoutMs` cap), not the 2h05
+  single-round job cap it used to copy. The short value expired the claim under a live recursive
+  round, and the next round then replayed against a baseline the first had not written yet.
 
 ## Replay and runtime (`lib/rsi-replay*.ts`, `lib/rsi-pi-bin.ts`)
 
@@ -354,7 +373,12 @@ layer; none of them touches the vendored tree.
   `timeoutMs`, `pendingMax`), merges through `mergeInto`, writes `rsi-pending-report.json`, keeps an
   item on timeout rather than dropping it, and prunes by TTL.
 - `lib/rsi-retry-queue.ts` + `lib/rsi-autolearn-retry.ts` make unattended work durable.
-  `auto-learn-retry-queue.json` is written atomically (mode 0600) and deduplicated per rule id;
+  `auto-learn-retry-queue.json` is written atomically (mode 0600) and deduplicated per
+  **(rule, project)** — the key is `retryKeyFor(rule, cwd)` (`rule@hash`), and an old queue keyed by
+  the bare rule id is migrated on load. The bare id made one slot shared by every project: project B's
+  healthy round cleared project A's failed entry, and B's failure overwrote A's attempt count. The
+  operator hatches (`rsi_retry_now`, `POST /api/rsi/retry-queue`) still accept either the entry key or
+  a rule id, where a rule id means "every project's entry for this rule";
   retries use exponential backoff with bounded attempts, after which an entry becomes `dead` but
   stays visible; a claimed entry carries a lease so a crash mid-retry is recovered on the next drain
   instead of being lost or double-run. The queue is drained at session start and on auto-learn events,
@@ -440,8 +464,17 @@ undermined by a later mutation or from being a disconnected overwrite. Done in o
   or delete a **frozen** sealed task (appends stay allowed and bump the checksum). `GET /api/rsi/evals`
   returns the integrity state and conflicting writes get **403**; `lib/rsi-improve-service.ts` runs a
   defense-in-depth check before the loop and aborts improve if the sealed set is tampered with, missing
-  locked cases, or has unfrozen additions. Zero vendored-tree changes — `rsi:sync:check` stays
-  *28 files, 6 patches*.
+  locked cases, or has unfrozen additions.
+  The fixture backfill is bounded by the same rule: `sealedTaskHash` covers `cwd`, so moving a sealed
+  case to its replay snapshot reads as `modified` — and since the vendored loader rejects a task whose
+  `cwd` is gone, the whole store becomes *unreadable* instead. `backfillEvalFixtures` therefore skips
+  `sealed` cases (reporting them as `frozen`) and writes only in a writing round; `repairSealedCwdDrift`
+  reverts the `cwd` of a case an older build moved, and only when the case with its pre-rewrite `cwd`
+  (recovered from the backfill's `.bak-*`) hashes exactly to the frozen entry. It restores the bytes the
+  lock already vouches for instead of re-freezing, because re-freezing is the attack the lock exists to
+  stop. Every eval-store rewrite — append, delete, split promotion, backfill — takes the same
+  `withEvalStoreLock`, so two of them can no longer publish over each other.
+  Zero vendored-tree changes — `rsi:sync:check` stays *28 files, 9 patches*.
 - **R12 — declared mutation surface + guardrails.** `lib/rsi-guardrail.ts` bounds the candidate to a
   declared surface (default: the managed block `<!--rsi:begin-->` … `<!--rsi:end-->`) via `checkSurface`,
   and skips near-duplicate candidates with `Novelty` against recent `candidate.md`s. The guardrail is wired
@@ -706,7 +739,11 @@ by stored rules in `rsi-config.json` (`autoLearn.rules`):
 Guardrails (per rule and as config defaults) bound unattended runs: `cooldownMin` (min minutes between
 runs of a rule), `maxPerDay` (rolling daily cap), and `requireEvals` for improve. `runAutoLearnRule`
 records run state to `auto-learn-state.json` *before* acting, so a slow or failed run still counts
-against the cooldown — no runaway loop. Dispatch maps each action onto `runRsiTask`
+against the cooldown — no runaway loop. That state is keyed per project (`<rule>@<projectKey>`, and
+`improve@<projectKey>` for the shared improve budget), and the outcome of the run is written under
+**both** keys: the bare rule id (the panel's "last outcome anywhere" line, which has no project
+selector) and the project-scoped key, so a per-project report can show what happened the last time
+*this* project ran the rule instead of inheriting another project's error. Dispatch maps each action onto `runRsiTask`
 (extract/consolidate), `runImproveForProject` (improve, honors `proposalOnly`), or
 `solidifySessionIntoEval` (eval-solidify). Hooks are registered in `lib/rsi-extension.ts`
 (`registerAutoLearn`), fork glue, so the vendored tree is untouched and `rsi:sync:check` stays green.

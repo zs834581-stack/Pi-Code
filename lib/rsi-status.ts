@@ -22,7 +22,7 @@ import { readExperienceBindings } from "./rsi-experience-case.ts";
 import { readLedger, type LedgerEntry } from "./rsi-ledger.ts";
 import { readBestScore, type BestScore } from "./rsi-evidence.ts";
 import { readAudit, APPROVALS_DIR, type AuditEntry } from "./rsi-authority.ts";
-import { latestRunEntry, loadAutoLearnState } from "./rsi-autolearn.ts";
+import { autoLearnStateKey, latestRunEntry, loadAutoLearnState } from "./rsi-autolearn.ts";
 import { dedupeEvalTasks, readEvalStore } from "./rsi-eval-ingest.ts";
 import { evalSetQuality } from "./rsi-eval-seeds.ts";
 import { configuredReplayBin } from "./rsi-replay-bin.ts";
@@ -366,14 +366,19 @@ export async function readRsiStatus(options: {
 		// rule looks like it never fired just because the last run was in a
 		// different project.
 		const ran = latestRunEntry(autoLearnState, rule.id);
+		// When the report is about one project, prefer that project's own last
+		// outcome: the global slot is last-write-wins across projects, so another
+		// project's error used to be shown as this project's result.
+		const scoped = options.cwd === undefined ? undefined : autoLearnState[autoLearnStateKey(rule.id, options.cwd)];
+		const outcome = scoped?.lastStatus === undefined ? entry : scoped;
 		return {
 			id: rule.id,
 			enabled: rule.enabled,
 			...((ran?.lastRunAt ?? entry?.lastRunAt) !== undefined ? { lastRunAt: ran?.lastRunAt ?? entry?.lastRunAt } : {}),
 			...((ran?.count ?? entry?.count) !== undefined ? { count: ran?.count ?? entry?.count } : {}),
-			...(entry?.lastStatus !== undefined ? { lastStatus: entry.lastStatus } : {}),
-			...(entry?.lastSummary !== undefined ? { lastSummary: entry.lastSummary } : {}),
-			...(entry?.lastFinishedAt !== undefined ? { lastFinishedAt: entry.lastFinishedAt } : {}),
+			...(outcome?.lastStatus !== undefined ? { lastStatus: outcome.lastStatus } : {}),
+			...(outcome?.lastSummary !== undefined ? { lastSummary: outcome.lastSummary } : {}),
+			...(outcome?.lastFinishedAt !== undefined ? { lastFinishedAt: outcome.lastFinishedAt } : {}),
 		};
 	});
 
@@ -516,7 +521,9 @@ export function formatRsiStatus(status: RsiStatus): string {
 			// it is already persisted for retry. An exhausted entry is different:
 			// it no longer drains on its own, but healed fault classes are
 			// automatically re-queued, so name it without calling the loop broken.
-			const exhausted = status.retryQueue.deadKeys?.includes(rule.id) === true;
+			// Queue keys are scoped per project (`rule@hash`), so a rule-level
+			// verdict reads the de-duplicated rule ids, never the entry keys.
+			const exhausted = status.retryQueue.deadRuleIds?.includes(rule.id) === true;
 			const deadDetail = status.retryQueue.deadDetails?.find((entry) => entry.rule === rule.id);
 			const transient = exhausted
 				? deadDetail === undefined

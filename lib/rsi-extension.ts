@@ -618,7 +618,7 @@ function registerAutoLearn(
             // failed unattended round. Persist it instead of silently dropping
             // it, so the status report can explain a missing ledger entry.
             try {
-              recordAutoLearnOutcome(dataDir, rule.id, { status: "error", summary: message });
+              recordAutoLearnOutcome(dataDir, rule.id, { status: "error", summary: message }, new Date(), undefined, cwd);
             } catch {
               // Auto-learn must never surface as a session error.
             }
@@ -803,7 +803,9 @@ function registerRsiAgentTools(
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
       try {
-        const key = typeof params.key === "string" && params.key.length > 0 ? params.key.slice(0, 64) : undefined;
+        // A scoped key is `rule@hash` and can exceed 64 characters; truncating it
+        // here made the match fail and the tool report "0 re-queued".
+        const key = typeof params.key === "string" && params.key.length > 0 ? params.key.slice(0, 96) : undefined;
         const now = new Date();
         let count = 0;
         const queue = mutateRetryQueue(dataDir, (current) => {

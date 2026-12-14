@@ -476,6 +476,14 @@ export async function executeAutoLearnAction(
  * Persist the outcome of a completed rule run. Re-reads state first: sibling
  * rules fire concurrently from the same lifecycle hook, so writing the pre-run
  * snapshot would clobber their counts.
+ *
+ * Two keys are written on purpose. The bare rule id stays the rule-level
+ * "last outcome anywhere" the settings panel shows (a single-view report has no
+ * project selector, and dropping it made a rule look like it never fired when
+ * its last run was in another project). `cwd`, when known, also records the same
+ * outcome under the project-scoped guardrail key, so a per-project reader can
+ * answer "what happened the last time *this* project ran the rule" instead of
+ * inheriting another project's error.
  */
 export function recordAutoLearnOutcome(
 	dir: string,
@@ -483,14 +491,20 @@ export function recordAutoLearnOutcome(
 	outcome: AutoLearnOutcome,
 	now: Date = new Date(),
 	deps: Pick<AutoLearnDeps, "loadState" | "saveState"> = defaultDeps,
+	cwd?: string,
 ): void {
 	const state = deps.loadState(dir);
-	state[ruleId] = {
-		...(state[ruleId] ?? {}),
+	const fields = {
 		lastStatus: outcome.status,
 		lastSummary: outcome.summary,
 		lastFinishedAt: now.toISOString(),
 	};
+	state[ruleId] = { ...(state[ruleId] ?? {}), ...fields };
+	if (cwd !== undefined && cwd.length > 0) {
+		const scoped = autoLearnStateKey(ruleId, cwd);
+		// Merge, never replace: this entry also carries the cooldown counters.
+		state[scoped] = { ...(state[scoped] ?? {}), ...fields };
+	}
 	deps.saveState(dir, state);
 }
 
@@ -536,7 +550,7 @@ export async function runAutoLearnRule(
 	// including a rejection or an error — must be visible to the status report.
 	const result: AutoLearnActionResult = { ran: true, detail };
 	try {
-		recordAutoLearnOutcome(ctx.dir, rule.id, summarizeAutoLearnOutcome(detail), new Date(), deps);
+		recordAutoLearnOutcome(ctx.dir, rule.id, summarizeAutoLearnOutcome(detail), new Date(), deps, ctx.cwd);
 	} catch {
 		// Auto-learn must never surface as a session error.
 	}

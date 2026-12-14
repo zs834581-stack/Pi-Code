@@ -191,6 +191,17 @@ export async function writeEvalSplit(
 	split: EvalSplit,
 ): Promise<number> {
 	if (ids.size === 0) return 0;
+	// A split change is a whole-file read-modify-replace like an append: without
+	// the same lock a concurrent solidify can append a line this rewrite drops,
+	// or this rewrite can publish a file the append is still building.
+	return withEvalStoreLock(dir, () => writeEvalSplitLocked(dir, ids, split));
+}
+
+async function writeEvalSplitLocked(
+	dir: string,
+	ids: ReadonlySet<string>,
+	split: EvalSplit,
+): Promise<number> {
 	const folder = evalsDir(dir);
 	let names: string[];
 	try {
@@ -331,13 +342,28 @@ function withEvalWriteLock<T>(dir: string, work: () => Promise<T>): Promise<T> {
 	return withStoreLock(evalsDir(dir), work, { waitMs: 10_000, staleMs: 30_000, pollMs: 25 });
 }
 
+/**
+ * Run a read-modify-write of the eval store under both write layers.
+ *
+ * Every rewrite publishes a whole `*.jsonl`, so any path that reads the store,
+ * decides, and writes it back is the same critical section as an append — even
+ * when it is not the append path. It is exported because two other modules own
+ * such a rewrite: the split promotion that grows the holdout (`rsi-holdout`) and
+ * the fixture backfill that rewrites `cwd` (`rsi-eval-fixtures`). Both used to
+ * write outside the lock, so a concurrent solidify or delete could publish a
+ * file that dropped the other writer's change.
+ */
+export function withEvalStoreLock<T>(dir: string, work: () => Promise<T>): Promise<T> {
+	return serializedEvalWrite(() => withEvalWriteLock(dir, work));
+}
+
 /** Append one eval task as a JSON line, rejecting duplicate ids and malformed tasks. */
 export function appendEvalTask(
 	dir: string,
 	task: EvalTask,
 	file: string = SOLIDIFIED_EVALS_FILE,
 ): Promise<string> {
-	return serializedEvalWrite(() => withEvalWriteLock(dir, () => appendEvalTaskLocked(dir, task, file)));
+	return withEvalStoreLock(dir, () => appendEvalTaskLocked(dir, task, file));
 }
 
 async function appendEvalTaskLocked(

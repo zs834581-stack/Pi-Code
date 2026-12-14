@@ -34,9 +34,15 @@ import { projectKey } from "./rsi-project-key";
 export const IMPROVE_LOCK_DIR = "locks";
 
 /**
- * A claim older than this is considered abandoned. It mirrors the per-project
- * claim in the job registry: a real round aborts at the same cap, so no live
- * round can legitimately hold the lock beyond it.
+ * A claim older than this is considered abandoned.
+ *
+ * It must cover the longest legitimate round. The single-round job cap
+ * (`JOB_MAX_RUNNING_MS`, 2h5m) does not: one entry point runs up to five
+ * sequential graded rounds, so a real round can hold the claim for 2.5h+. When
+ * the cap is short, the *next* round steals the live claim and replays against a
+ * baseline the running round has not written yet — the exact corruption the
+ * file exists to prevent. A crashed holder is still recovered immediately by the
+ * pid probe; the TTL only guards a foreign host or a reused pid.
  */
 export const IMPROVE_LOCK_STALE_MS = IMPROVEMENT_CLAIM_TTL_MS;
 

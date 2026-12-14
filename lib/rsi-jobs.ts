@@ -40,6 +40,20 @@ const JOB_MAX_RUNNING_MS = 2 * 60 * 60 * 1000 + 5 * 60 * 1000;
 const jobs = new Map<string, JobRecord>();
 
 /**
+ * Worst-case wall clock of one `runImproveForProject` call.
+ *
+ * The entry point can run up to `MAX_RECURSIVE_DEPTH` (5) fully-gated rounds in
+ * sequence, and each of those aborts at `improve.totalTimeoutMs`, which the
+ * config clamps at 2h. A cap below that product expires the claim under a round
+ * that is still running — exactly the overlap the claim exists to prevent (the
+ * second round reads a baseline the first has not written yet and overwrites its
+ * backup). The bound is the configured maximum, not a measured runtime: being
+ * generous here only delays the recovery of a *crashed* holder, and that case is
+ * handled by the pid probe and the token, not by this timer.
+ */
+export const IMPROVEMENT_WORST_CASE_MS = 5 * 7_200_000;
+
+/**
  * One improvement round per project, across every entry point: the UI job, the
  * scheduled task, auto-learn and the synchronous route. The job registry alone
  * only covers the background route, so two callers could still write the same
@@ -50,15 +64,21 @@ const jobs = new Map<string, JobRecord>();
  * a killed replay, an `ENOSPC` rejection in a fire-and-forget caller, or a
  * machine restart. The project then reports "an improvement is already running"
  * forever, and every later round, scheduled or manual, is refused. Expiring a
- * claim after the same hard cap the job registry uses (`JOB_MAX_RUNNING_MS`)
- * bounds that leak without letting two live rounds overlap: a real round cannot
- * outlive the cap, because the job and the replay both abort at it.
+ * claim after a hard cap bounds that leak without letting two live rounds
+ * overlap: the cap is the worst case of a whole recursive call
+ * (`IMPROVEMENT_WORST_CASE_MS`), which no real round can outlive.
  */
 const runningCwds = new Map<string, { at: number; token: number }>();
 let claimSeq = 0;
 
-/** How long a claim survives without being released. Mirrors the job cap. */
-export const IMPROVEMENT_CLAIM_TTL_MS = JOB_MAX_RUNNING_MS;
+/**
+ * How long a claim survives without being released.
+ *
+ * It must cover the longest legitimate round, not the longest single round: a
+ * recursive run holds one claim across all its steps. `JOB_MAX_RUNNING_MS` — the
+ * single-round job cap — was used here and expired a live recursive round.
+ */
+export const IMPROVEMENT_CLAIM_TTL_MS = Math.max(JOB_MAX_RUNNING_MS, IMPROVEMENT_WORST_CASE_MS);
 
 function cwdKey(cwd: string): string {
 	const resolved = resolve(cwd.length === 0 ? "." : cwd);

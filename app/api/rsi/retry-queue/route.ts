@@ -56,16 +56,20 @@ export async function POST(req: Request) {
   if (action !== "retry_now" && action !== "clear") {
     return NextResponse.json({ error: "unknown action" }, { status: 400 });
   }
-  const key = typeof raw?.key === "string" && raw.key.length > 0 ? raw.key.slice(0, 64) : undefined;
+  // Truncating a scoped key (`rule@hash`) at 64 characters made it unmatchable,
+  // so the operator's "clear" silently did nothing.
+  const key = typeof raw?.key === "string" && raw.key.length > 0 ? raw.key.slice(0, 96) : undefined;
   try {
     const now = new Date();
     let count = 0;
     const queue = mutateRetryQueue(rsiDir(), (current) => {
       if (action === "clear") {
-        count = key === undefined
-          ? current.jobs.length
-          : current.jobs.filter((job) => job.key === key).length;
-        return key === undefined ? clearRetryQueue() : clearRetryJob(current, key);
+        // Count what actually left the queue: `clearRetryJob` also matches a
+        // bare rule id (the operator escape hatch), so a `job.key === key`
+        // filter reported 0 while the entry was in fact removed.
+        const next = key === undefined ? clearRetryQueue() : clearRetryJob(current, key);
+        count = current.jobs.length - next.jobs.length;
+        return next;
       }
       const rescheduled = rescheduleDeadRetryJobs(current, now, key);
       count = rescheduled.count;
