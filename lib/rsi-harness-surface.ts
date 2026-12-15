@@ -123,9 +123,10 @@ function bool(raw: unknown, fallback: boolean): boolean {
 /** Merge a partially sanitized file config with defaults. Pure. */
 export function resolveHarnessSettings(raw: RsiHarnessConfig | undefined): HarnessSettings {
 	const d = DEFAULT_HARNESS_SETTINGS;
-	const components = Array.isArray(raw?.components) && raw.components.length > 0
-		? raw.components
-		: d.components;
+	// An explicit array is authoritative, including `[]` ("disable all components").
+	// Only a missing/non-array value falls back to the defaults; silently replacing
+	// an empty array made a deliberate opt-out restart the default arms.
+	const components = Array.isArray(raw?.components) ? raw.components : d.components;
 	const mode = raw?.authority?.mode;
 	return {
 		enabled: bool(raw?.enabled, d.enabled),
@@ -170,6 +171,13 @@ export function resolveHarnessSettings(raw: RsiHarnessConfig | undefined): Harne
 
 /** Verifier inputs, gate policy and audit files are never writable. */
 const FORBIDDEN = /(?:^|[\\/])(evals|improvements|lineage\.json|rsi-config\.json|verification\.jsonl|sealed|authority\.jsonl|best\.json|ledger\.jsonl|gate|judge)(?:[\\/]|$)/i;
+/**
+ * RSI-side components need a stricter boundary than project files. An rsiKind
+ * component may name any relative path under `rsiDir`, so without this list a
+ * config could point at `approvals/x.approved` (self-granting review) or at the
+ * evidence files a later round reads. Neither is a mutable surface.
+ */
+const FORBIDDEN_RSI = /(?:^|[\\/])(approvals|contracts|backups?|experience\.jsonl|scope\.jsonl|reverts\.jsonl|provenance\.jsonl|feedback\.jsonl|recall\.jsonl|reuse\.jsonl|graduation\.jsonl|attribution\.jsonl|session-observations\.jsonl|trace\.jsonl|gate-calibration\.jsonl|auto-learn-retry-queue(?:\.lock)?\.json|auto-learn-retry-revivals\.json|auto-learn-state\.json|auto-learn-events\.jsonl|\.sealed\.lock\.json)(?:[\\/]|$)/i;
 const SAFE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 async function exists(path: string): Promise<boolean> {
@@ -279,7 +287,12 @@ export async function resolveHarnessSurface(options: {
 		} catch {
 			path = undefined;
 		}
-		if (path === undefined || !isInside(root, path) || FORBIDDEN.test(path)) {
+		if (
+			path === undefined
+			|| !isInside(root, path)
+			|| FORBIDDEN.test(path)
+			|| (rsiKind && (FORBIDDEN_RSI.test(path) || /\.approved$/i.test(path)))
+		) {
 			skipped.push(id);
 			continue;
 		}

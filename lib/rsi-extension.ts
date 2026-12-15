@@ -50,6 +50,7 @@ import {
 } from "./rsi-session-watch.ts";
 import { maybeSettlePromptRegression } from "./rsi-prompt-regression.ts";
 import { maybeSettleSkillRegression } from "./rsi-regression.ts";
+import { maybeSettleComponentRegression } from "./rsi-component-regression.ts";
 import { detectRememberedIds, readExperienceSources, recordExperienceSources } from "./rsi-experience-source.ts";
 import { withStoreLock } from "./pi-rsi/lock.ts";
 import {
@@ -140,6 +141,18 @@ function registerPendingReplay(
       } catch {
         // No prompt file yet: never break the session.
       }
+      // RRSI — `tool-policy` is a declared Harness component. Without a real
+      // consumer here its promotion only changed replay input, so a round could
+      // spend its budget on a policy no live session ever followed. Render the
+      // JSON as a bounded prompt section: the same bytes the model sees next turn.
+      try {
+        const raw = await readFile(join(dataDir, "tool-policy.json"), "utf8");
+        const policy = toolPolicyPrompt(raw);
+        if (policy === undefined) delete sections[TOOL_POLICY_PROMPT_SECTION];
+        else sections[TOOL_POLICY_PROMPT_SECTION] = policy;
+      } catch {
+        delete sections[TOOL_POLICY_PROMPT_SECTION];
+      }
     }
     // Durable retry queue: recover rounds that failed, or were interrupted by
     // a restart, before the first prompt. Fire-and-forget like the replay above;
@@ -192,6 +205,29 @@ function registerPendingReplay(
 
 /** RRSI — the editable `recall-prompt` component is a separate prompt section. */
 const HARNESS_PROMPT_SECTION = "rsi-harness";
+
+/** The `tool-policy` Harness component has to reach a live session to be measurable. */
+export const TOOL_POLICY_PROMPT_SECTION = "rsi-tool-policy";
+
+/**
+ * Render a promoted tool policy as prompt text. Only object keys are accepted:
+ * a stray scalar or array is not a policy and must not inject an empty section.
+ */
+export function toolPolicyPrompt(raw: string): string | undefined {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return undefined;
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+	const entries = Object.entries(parsed as Record<string, unknown>)
+		.filter(([key]) => /^[a-zA-Z0-9_.-]+$/.test(key))
+		.map(([key, value]) => `- ${key}: ${JSON.stringify(value)}`);
+	if (entries.length === 0) return undefined;
+	const text = entries.join("\n");
+	return text.length > 4000 ? `${text.slice(0, 4000)}\n…` : text;
+}
 
 /**
  * Always-on capability guidance. The evidence regime lives in the backend, so an
@@ -452,6 +488,11 @@ function registerSessionWatch(pi: ExtensionAPI, dataDir: string): void {
       // Same verdict for the skill version. It used to wait for the next writing
       // improve round, which without a schedule never came.
       void maybeSettleSkillRegression({ dir: dataDir, cwd: ctx.cwd }).catch(() => {});
+      // The remaining declared components (project-rules, context, subagent,
+      // tool-policy) have no dedicated attribution, so they use the applied-run
+      // cohort detector. Rollbacks are idempotent: a run already rolled back by
+      // one of the detectors above is skipped here.
+      void maybeSettleComponentRegression({ dir: dataDir, cwd: ctx.cwd }).catch(() => {});
     } catch {
       // Observation is bookkeeping: it must never break a session.
     }

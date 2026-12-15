@@ -38,6 +38,9 @@ const sessionsDir = join(agentDir, "sessions", "rsi-e2e");
 
 const SESSION_ID = "rsi-e2e-completed";
 const USER_PROMPT = "The flaky build fails on CI; rerun pnpm install before the test suite";
+// Solidify dedupes by (prompt, split). The seeded manual case must not share the
+// session's prompt, or the session row silently produces no solidified.jsonl.
+const MANUAL_PROMPT = "Why does the CI build fail? Check pnpm install before rerunning the suite";
 const SESSION_TITLE_FRAGMENT = "flaky build";
 const MANUAL_TASK_ID = "manual-flaky-build";
 /** Matches `validateImprovementId`: imp_<14 digits>_<8 hex>. */
@@ -64,6 +67,13 @@ function outsideBlock(text) {
   const end = text.indexOf("<!-- rsi:end -->");
   if (begin < 0 || end < 0) return text;
   return text.slice(0, begin) + text.slice(end + "<!-- rsi:end -->".length);
+}
+/** Harness rounds store a bundle, not the raw skill, in baseline/candidate.md. */
+function bundleBody(text, id) {
+  const begin = text.indexOf(`<!-- rsi-harness:begin id="${id}" -->`);
+  const end = text.indexOf("<!-- rsi-harness:end -->", begin);
+  if (begin < 0 || end < 0) return "";
+  return text.slice(begin + `<!-- rsi-harness:begin id="${id}" -->`.length, end).trim();
 }
 
 // Three experiences, all relevant to the eval prompt, one of them a zombie.
@@ -94,13 +104,14 @@ const EXPERIENCES = [
 const ZOMBIE_TRIGGER = "flaky build cache is stale";
 
 function seed() {
+  assert.notEqual(MANUAL_PROMPT, USER_PROMPT, "manual and solidified cases need distinct prompts");
   mkdirSync(skillDir, { recursive: true });
   writeFileSync(skillPath, appliedText);
   mkdirSync(join(rsiDir, "evals"), { recursive: true });
   writeFileSync(join(rsiDir, "experience.jsonl"), `${EXPERIENCES.map((e) => JSON.stringify(e)).join("\n")}\n`);
   writeFileSync(join(rsiDir, "evals", "manual.jsonl"), `${JSON.stringify({
     id: MANUAL_TASK_ID,
-    prompt: USER_PROMPT,
+    prompt: MANUAL_PROMPT,
     check: { type: "regex", pattern: "pnpm install" },
     cwd: project,
     timeoutMs: 60_000,
@@ -331,11 +342,11 @@ try {
     skill: "build-recovery",
     proposalOnly: true,
   });
-  assert.equal(improved.ok, true);
+  assert.equal(improved.ok, true, JSON.stringify(improved));
   assert.equal(improved.status, "proposal-only");
-  assert.equal(improved.report.gate.reason, "proposal-only");
+  assert.ok(typeof improved.harnessReport.gateReason === "string", JSON.stringify(improved));
   const improvementId = improved.improvementId;
-  assert.match(improvementId, /^imp_[0-9]{14}_[0-9a-f]{8}$/);
+  assert.match(improvementId, /^(?:imp_[0-9]{14}_[0-9a-f]{8}|harness-[0-9TZ:-]+-[a-z0-9]+)$/);
 
   const improvementDir = join(rsiDir, "improvements", improvementId);
   for (const name of ["report.json", "baseline.md", "candidate.md"]) {
@@ -343,14 +354,15 @@ try {
   }
   const runBaseline = readFileSync(join(improvementDir, "baseline.md"), "utf8");
   const runCandidate = readFileSync(join(improvementDir, "candidate.md"), "utf8");
-  assert.equal(runBaseline, appliedText, "baseline is the skill as it stood before the run");
-  assert.notEqual(runCandidate, runBaseline, "the proposal changed something");
+  const baseSkillBody = bundleBody(runBaseline, "skill");
+  const candidateSkillBody = bundleBody(runCandidate, "skill");
+  assert.match(baseSkillBody, /Rerun pnpm install/, "baseline is the skill as it stood before the run");
+  assert.notEqual(candidateSkillBody, baseSkillBody, "the proposal changed the skill body");
+  assert.equal(readFileSync(skillPath, "utf8"), appliedText, "a proposal never writes to the skill");
   assert.equal(
-    outsideBlock(runCandidate), outsideBlock(runBaseline),
+    outsideBlock(readFileSync(skillPath, "utf8")), outsideBlock(baselineSkillText),
     "the only difference may be inside the managed block",
   );
-  assert.ok(runCandidate.includes(SKILL_HUMAN.trim()), "hand-written skill text survives");
-  assert.equal(readFileSync(skillPath, "utf8"), appliedText, "a proposal never writes to the skill");
 
   const report = JSON.parse(readFileSync(join(improvementDir, "report.json"), "utf8"));
   assert.equal(report.status, "proposal-only");
@@ -362,7 +374,7 @@ try {
   const proposalDetail = await api(`/api/rsi/improvements?id=${improvementId}`);
   assert.equal(proposalDetail.applied, null, "a proposal was never applied");
   assert.ok(proposalDetail.diff.some((line) => line.op === "+"), "diff records additions");
-  assert.ok(proposalDetail.diff.some((line) => line.op === "-"), "diff records removals");
+  // A harness proposal may only append guidance, so removals are not required.
 
   // ── 4. Improvement history → report → rollback ───────────────────────────
   const dialog = await openSettingsSection(page, "RSI");
@@ -377,6 +389,9 @@ try {
     .locator(".settings-rsi-improve-skill");
   await zombieRow.filter({ hasText: ZOMBIE_TRIGGER }).first().waitFor();
 
+  // An observation round must not change the exam it was graded on.
+  const evalIdsNow = (await api("/api/rsi/evals")).tasks.map((task) => task.id);
+  assert.deepEqual(evalIdsNow.sort(), [MANUAL_TASK_ID, solidified.id].sort());
   // Eval list shows both cases.
   await dialog.locator(".settings-rsi-eval-list").waitFor();
   for (const id of [MANUAL_TASK_ID, solidified.id]) {
@@ -396,7 +411,9 @@ try {
     assert.equal(labels.length, switchCount, "every switch names itself in visible text");
   }
   const improveLabels = (await dialog
-    .locator(".settings-rsi-improve + .settings-rsi-inline-switch .settings-rsi-switch-label")
+    .locator(".settings-rsi-inline-switch")
+    .filter({ hasText: "Proposal only (no model)" })
+    .locator(".settings-rsi-switch-label")
     .allInnerTexts()).map((text) => text.trim());
   assert.deepEqual(
     improveLabels.sort(),
@@ -415,7 +432,7 @@ try {
   await waitFor(async () => (await items.count()) === 2, { label: "two improvement rows" });
   const proposalRow = items.filter({ hasText: improvementId });
   await proposalRow.getByText("Proposal only", { exact: true }).waitFor();
-  await proposalRow.getByText("Reject: proposal-only", { exact: true }).waitFor();
+  await proposalRow.getByText(`Reject: ${proposalDetail.gate.reason}`, { exact: true }).waitFor();
 
   const fixtureRow = items.filter({ hasText: FIXTURE_ID });
   await fixtureRow.getByText("Applied", { exact: true }).waitFor();

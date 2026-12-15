@@ -339,6 +339,7 @@ export async function POST(req: Request) {
             message: outcome.message,
             ...(outcome.improvementId === undefined ? {} : { improvementId: outcome.improvementId }),
             ...(outcome.report === undefined ? {} : { report: improveSummary(outcome.report) }),
+            ...(outcome.harnessReport === undefined ? {} : { harnessReport: outcome.harnessReport }),
           };
         };
         if (body.background === true) {

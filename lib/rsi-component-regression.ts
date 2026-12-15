@@ -1,0 +1,363 @@
+/**
+ * Real-session regression → rollback of a promoted Harness component that has
+ * no dedicated detector yet.
+ *
+ * `rsi-regression` handles `skill` (attributed through reuse + graduation) and
+ * `rsi-prompt-regression` handles `recall-prompt` (attributed through the hash
+ * of the injected bytes). That left `project-rules`, `context`, `subagent` and
+ * `tool-policy` with no way back: a promotion could make real sessions worse
+ * and stay live until somebody rolled it back by hand.
+ *
+ * This closes that hop with an interrupted time series over the same
+ * observations the two dedicated detectors use. Attribution is the promotion
+ * time, not a per-component hash: these components have no single injected
+ * section to fingerprint. The statistical rule stays conservative — four
+ * conditions plus a session majority must agree before any bytes are restored,
+ * and a human edit of any promoted component blocks the rollback.
+ */
+import { readFile, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { hashText } from "./pi-rsi/improve/skill-block.ts";
+import { appendLedgerEntry, nextRound, readLedger } from "./rsi-ledger.ts";
+import { rollbackHarnessRun } from "./rsi-harness-improve.ts";
+import type { RsiHarnessConfig } from "./rsi-harness-surface.ts";
+import {
+	ALPHA,
+	cohortStats,
+	fisherGreater,
+	MIN_LIFT,
+	MIN_RATIO,
+	REQUIRED_BASELINE_SESSIONS,
+	REQUIRED_CALLS,
+	REQUIRED_ERROR_SESSIONS,
+	REQUIRED_POST_SESSIONS,
+	type CohortStats,
+} from "./rsi-prompt-regression.ts";
+import { latestObservations, readObservations } from "./rsi-session-watch.ts";
+
+/** Same chatter filter as the prompt watcher; duplicated so this file stays standalone. */
+const MIN_SESSION_CALLS = 4;
+/** Components with a dedicated attribution path — this detector handles the rest. */
+const DEDICATED = new Set(["skill", "recall-prompt"]);
+
+export interface AppliedComponentRun {
+	improvementId: string;
+	appliedAt: string;
+	cwd?: string;
+	model?: string;
+	components: Array<{ id: string; path: string; hash: string }>;
+}
+
+interface ComponentEntryLike {
+	id?: unknown;
+	path?: unknown;
+	hash?: unknown;
+}
+
+interface AppliedRecordLike {
+	id?: unknown;
+	at?: unknown;
+	cwd?: unknown;
+	model?: unknown;
+	components?: unknown;
+}
+
+function otherComponents(record: AppliedRecordLike): AppliedComponentRun["components"] | undefined {
+	if (!Array.isArray(record.components)) return undefined;
+	const components: AppliedComponentRun["components"] = [];
+	for (const entry of record.components) {
+		if (typeof entry !== "object" || entry === null) continue;
+		const raw = entry as ComponentEntryLike;
+		if (typeof raw.id !== "string" || DEDICATED.has(raw.id)) continue;
+		if (typeof raw.path !== "string" || typeof raw.hash !== "string") continue;
+		components.push({ id: raw.id, path: raw.path, hash: raw.hash });
+	}
+	return components.length > 0 ? components : undefined;
+}
+
+/**
+ * Newest live promotion that wrote at least one component without a dedicated
+ * regression detector. A rolled-back run cannot undo a newer, working one.
+ */
+export async function latestAppliedComponentRun(dir: string): Promise<AppliedComponentRun | undefined> {
+	const root = join(dir, "improvements");
+	let names: string[];
+	try {
+		names = await readdir(root);
+	} catch {
+		return undefined;
+	}
+	const runs: AppliedComponentRun[] = [];
+	for (const name of names) {
+		let parsed: AppliedRecordLike;
+		try {
+			const raw: unknown = JSON.parse(await readFile(join(root, name, "applied.json"), "utf8"));
+			if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+			parsed = raw as AppliedRecordLike;
+		} catch {
+			continue;
+		}
+		if (typeof parsed.id !== "string") continue;
+		if ("rolledBack" in parsed || "rolledBackAt" in parsed) continue;
+		if (typeof parsed.at !== "string") continue;
+		const components = otherComponents(parsed);
+		if (components === undefined) continue;
+		runs.push({
+			improvementId: parsed.id,
+			appliedAt: parsed.at,
+			components,
+			...(typeof parsed.cwd === "string" ? { cwd: parsed.cwd } : {}),
+			...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
+		});
+	}
+	if (runs.length === 0) return undefined;
+	runs.sort((left, right) => right.appliedAt.localeCompare(left.appliedAt));
+	return runs[0];
+}
+
+export interface ComponentRegressionVerdict {
+	/** `insufficient` means the loop cannot tell, not that the change was verified. */
+	action: "none" | "rollback" | "insufficient";
+	reason: string;
+	baseline: CohortStats;
+	post: CohortStats;
+	improvementId?: string;
+	pValue?: number;
+	/** Every promoted component still hashes to the bytes this cohort measured. */
+	liveBytesMatch?: boolean;
+}
+
+const EMPTY: CohortStats = {
+	sessions: 0,
+	toolCalls: 0,
+	toolErrors: 0,
+	errorSessions: 0,
+	compliant: 0,
+	toolErrorRate: 0,
+	errorRate: 0,
+	complianceRate: 0,
+};
+
+function modal(values: readonly string[]): string | undefined {
+	const counts = new Map<string, number>();
+	for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+	let best: string | undefined;
+	let bestCount = 0;
+	for (const [value, count] of counts) {
+		if (count > bestCount) {
+			best = value;
+			bestCount = count;
+		}
+	}
+	return best;
+}
+
+/** Never throws: this runs from the settle hook, where bookkeeping must be silent. */
+export async function detectComponentRegression(dir: string): Promise<ComponentRegressionVerdict> {
+	try {
+		const run = await latestAppliedComponentRun(dir);
+		if (run === undefined) {
+			return { action: "insufficient", reason: "no component promotion is live", baseline: EMPTY, post: EMPTY };
+		}
+		const context = { improvementId: run.improvementId };
+		for (const component of run.components) {
+			const current = await readFile(component.path, "utf8").catch(() => undefined);
+			if (current === undefined || hashText(current) !== component.hash) {
+				return {
+					...context,
+					action: "insufficient",
+					reason: `component ${component.id} changed since this promotion; refusing to overwrite newer bytes`,
+					baseline: EMPTY,
+					post: EMPTY,
+					liveBytesMatch: false,
+				};
+			}
+		}
+
+		const rows = latestObservations(await readObservations(dir)).filter(
+			(row) => row.toolCalls >= MIN_SESSION_CALLS,
+		);
+		const postAll = rows.filter((row) => row.at >= run.appliedAt);
+		const model = run.model ?? modal(postAll.map((row) => row.model).filter((value): value is string => value !== undefined));
+		const baseline = rows.filter(
+			(row) => row.at < run.appliedAt && (model === undefined || row.model === model),
+		);
+		const post = model === undefined ? postAll : postAll.filter((row) => row.model === model);
+		const baseStats = cohortStats(baseline);
+		const postStats = cohortStats(post);
+		const live = { ...context, liveBytesMatch: true };
+
+		if (postStats.sessions < REQUIRED_POST_SESSIONS) {
+			return {
+				...live,
+				action: "insufficient",
+				reason: `only ${postStats.sessions}/${REQUIRED_POST_SESSIONS} session(s) with the promoted components${model === undefined ? "" : ` on ${model}`}`,
+				baseline: baseStats,
+				post: postStats,
+			};
+		}
+		if (baseStats.sessions < REQUIRED_BASELINE_SESSIONS || baseStats.toolCalls < REQUIRED_CALLS) {
+			return {
+				...live,
+				action: "insufficient",
+				reason: `baseline too small: ${baseStats.sessions} session(s), ${baseStats.toolCalls} call(s)`,
+				baseline: baseStats,
+				post: postStats,
+			};
+		}
+		if (postStats.toolCalls < REQUIRED_CALLS) {
+			return {
+				...live,
+				action: "insufficient",
+				reason: `only ${postStats.toolCalls} call(s) under the promoted components`,
+				baseline: baseStats,
+				post: postStats,
+			};
+		}
+
+		const pValue = fisherGreater(
+			postStats.toolErrors,
+			postStats.toolCalls - postStats.toolErrors,
+			baseStats.toolErrors,
+			baseStats.toolCalls - baseStats.toolErrors,
+		);
+		const lift = postStats.toolErrorRate - baseStats.toolErrorRate;
+		const ratio = baseStats.toolErrorRate === 0
+			? (postStats.toolErrorRate > 0 ? Number.POSITIVE_INFINITY : 0)
+			: postStats.toolErrorRate / baseStats.toolErrorRate;
+		const majority = post.filter(
+			(row) => row.toolErrors / Math.max(1, row.toolCalls) > baseStats.toolErrorRate,
+		).length;
+		const failures: string[] = [];
+		if (lift < MIN_LIFT) failures.push(`lift ${(lift * 100).toFixed(1)}pp < ${(MIN_LIFT * 100).toFixed(0)}pp`);
+		if (ratio < MIN_RATIO) failures.push(`ratio ${ratio.toFixed(2)} < ${MIN_RATIO}x`);
+		if (pValue >= ALPHA) failures.push(`p ${pValue.toFixed(4)} >= ${ALPHA}`);
+		if (majority < Math.ceil(postStats.sessions / 2)) failures.push(`only ${majority}/${postStats.sessions} sessions above baseline`);
+		if (postStats.errorSessions < REQUIRED_ERROR_SESSIONS) failures.push(`${postStats.errorSessions} error session(s) < ${REQUIRED_ERROR_SESSIONS}`);
+		if (postStats.errorRate < baseStats.errorRate) failures.push("outcome error rate improved, so the metrics disagree");
+
+		if (failures.length === 0) {
+			return {
+				...live,
+				action: "rollback",
+				reason: `tool-error rate ${(baseStats.toolErrorRate * 100).toFixed(1)}% → ${(postStats.toolErrorRate * 100).toFixed(1)}% on ${baseStats.toolCalls}/${postStats.toolCalls} calls (p=${pValue.toFixed(4)}, ${majority}/${postStats.sessions} sessions worse)`,
+				baseline: baseStats,
+				post: postStats,
+				pValue,
+			};
+		}
+		return {
+			...live,
+			action: "none",
+			reason: `no degradation (${(baseStats.toolErrorRate * 100).toFixed(1)}% → ${(postStats.toolErrorRate * 100).toFixed(1)}% calls, ${(baseStats.errorRate * 100).toFixed(1)}% → ${(postStats.errorRate * 100).toFixed(1)}% sessions; ${failures.join(", ")})`,
+			baseline: baseStats,
+			post: postStats,
+			pValue,
+		};
+	} catch (error) {
+		return {
+			action: "insufficient",
+			reason: error instanceof Error ? error.message : String(error),
+			baseline: EMPTY,
+			post: EMPTY,
+		};
+	}
+}
+
+export interface ComponentRegressionOutcome {
+	rolledBack: boolean;
+	reason: string;
+	verdict: ComponentRegressionVerdict;
+}
+
+/** Detect and undo, through the same audited rollback path as a manual one. */
+export async function settleComponentRegression(options: {
+	dir: string;
+	cwd?: string;
+	harness?: RsiHarnessConfig;
+	now?: Date;
+}): Promise<ComponentRegressionOutcome> {
+	const verdict = await detectComponentRegression(options.dir);
+	if (verdict.action !== "rollback" || verdict.improvementId === undefined) {
+		return { rolledBack: false, reason: verdict.reason, verdict };
+	}
+	const run = await latestAppliedComponentRun(options.dir);
+	const cwd = run?.cwd ?? options.cwd ?? process.cwd();
+	const rolled = await rollbackHarnessRun({
+		rsiDir: options.dir,
+		improvementId: verdict.improvementId,
+		cwd,
+		...(options.harness === undefined ? {} : { harness: options.harness }),
+	});
+	if (!rolled.ok) {
+		return { rolledBack: false, reason: `rollback failed: ${rolled.reason}`, verdict };
+	}
+	const at = options.now ?? new Date();
+	try {
+		const ledger = await readLedger(options.dir);
+		await appendLedgerEntry(options.dir, {
+			id: `revert-components-${verdict.improvementId}`.slice(0, 120),
+			createdAt: at.toISOString(),
+			round: nextRound(ledger),
+			components: run?.components.map((component) => component.id) ?? [],
+			hypothesis: "",
+			score: 0,
+			deltaS: 0,
+			deltaC: 0,
+			accepted: false,
+			reason: `real-session regression: ${verdict.reason}`,
+		});
+	} catch {
+		// The bytes are restored; the ledger note is best-effort.
+	}
+	return { rolledBack: true, reason: verdict.reason, verdict };
+}
+
+/** Cursor for the settle-time check; mirrors `prompt-watch-state.json`. */
+export const COMPONENT_WATCH_STATE = "component-watch-state.json";
+const INTERVAL_MS = 15 * 60 * 1000;
+
+interface WatchState {
+	lastCheckedAt?: string;
+	observations?: number;
+}
+
+/** Throttled entry point: the settle hook fires on every turn. */
+export async function maybeSettleComponentRegression(options: {
+	dir: string;
+	cwd?: string;
+	harness?: RsiHarnessConfig;
+	now?: Date;
+	intervalMs?: number;
+	force?: boolean;
+}): Promise<ComponentRegressionOutcome | undefined> {
+	const now = options.now ?? new Date();
+	if (options.force !== true && (await latestAppliedComponentRun(options.dir)) === undefined) return undefined;
+	const statePath = join(options.dir, COMPONENT_WATCH_STATE);
+	let state: WatchState = {};
+	try {
+		state = JSON.parse(await readFile(statePath, "utf8")) as WatchState;
+	} catch {
+		state = {};
+	}
+	const observations = (await readObservations(options.dir)).length;
+	if (options.force !== true && state.observations === observations) {
+		const last = state.lastCheckedAt === undefined ? NaN : Date.parse(state.lastCheckedAt);
+		if (Number.isFinite(last) && now.getTime() - last < (options.intervalMs ?? INTERVAL_MS)) return undefined;
+	}
+	try {
+		await writeFile(
+			statePath,
+			`${JSON.stringify({ lastCheckedAt: now.toISOString(), observations })}\n`,
+			"utf8",
+		);
+	} catch {
+		// A read-only data dir must not stop the check itself.
+	}
+	return settleComponentRegression({
+		dir: options.dir,
+		...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+		...(options.harness === undefined ? {} : { harness: options.harness }),
+		now,
+	});
+}

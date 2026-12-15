@@ -1,6 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { improvementPaths, validateImprovementId } from "./pi-rsi/improve/promote.ts";
 import { tokenizeProposal } from "./pi-rsi/improve/proposal.ts";
 import { findManagedBlock } from "./pi-rsi/improve/skill-block.ts";
 import type {
@@ -186,15 +185,13 @@ export async function recentCandidates(
 	} catch {
 		return [];
 	}
+	// Harness rounds live beside legacy ones under the same directory but use
+	// `harness-<stamp>-<suffix>`. The vendored validator only knows `imp_*`, so
+	// filtering through it made novelty blind to every harness candidate — the
+	// default RRSI path. Accept both exact shapes here, never a loose path.
+	const validId = /^(?:imp_[0-9]{14}_[0-9a-f]{8}|harness-[0-9]{12}-[a-z0-9]{6})$/;
 	const valid = names
-		.filter((name) => {
-			try {
-				validateImprovementId(name);
-				return name !== excludeId;
-			} catch {
-				return false;
-			}
-		})
+		.filter((name) => validId.test(name) && name !== excludeId)
 		.sort()
 		.reverse();
 	const results: Array<{ id: string; text: string }> = [];
@@ -203,7 +200,7 @@ export async function recentCandidates(
 		// not consume a slot (it was e.g. an early rejection before preparation).
 		if (results.length >= window) break;
 		try {
-			const text = await readFile(improvementPaths(rsiDir, id).candidatePath, "utf8");
+			const text = await readFile(join(rsiDir, "improvements", id, "candidate.md"), "utf8");
 			results.push({ id, text });
 		} catch {
 			// A run without a candidate.md is simply not comparable.

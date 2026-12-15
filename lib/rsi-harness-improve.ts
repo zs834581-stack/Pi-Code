@@ -22,7 +22,12 @@ import { NOISE_SIGMAS } from "./pi-rsi/improve/gate.ts";
 import { replaceFileAtomicSync } from "./atomic-file.ts";
 import { decideImprovementWithSoftHurt, hurtRateOf } from "./rsi-soft-hurt.ts";
 import { caseVerdict, evaluatePartial, isPartial, type CaseDetail } from "./rsi-eval-partial.ts";
-import { checkSurface } from "./rsi-guardrail.ts";
+import {
+	checkSurface,
+	noveltyCheck,
+	recentCandidates,
+	type ResolvedGuardrailConfig,
+} from "./rsi-guardrail.ts";
 import { prepareReplayWorkspace, repairSealedCwdDrift } from "./rsi-eval-fixtures.ts";
 import { caseOutcomes, latestCaseOutcomes, partitionRegret, regretEvidence } from "./rsi-regret.ts";
 import { nearMissEvidence } from "./rsi-harness-drafts.ts";
@@ -64,6 +69,7 @@ import {
 import { replaceManagedBlock } from "./pi-rsi/improve/skill-block.ts";
 import type {
 	EvalTask,
+	GuardrailResult,
 	ImprovementSummary,
 	Judge,
 	ReplayOutcome,
@@ -188,6 +194,8 @@ export interface HarnessImproveOptions {
 	 * shortfalling on every round.
 	 */
 	sealedFloor?: number;
+	/** R12 guardrail, resolved once by the service and shared with the legacy path. */
+	guardrail?: ResolvedGuardrailConfig;
 	deps?: HarnessImproveDeps;
 }
 
@@ -235,6 +243,8 @@ export interface HarnessImproveReport {
 		runtime: string;
 	};
 	evidence?: EvidenceVerdict;
+	/** R12 — declared-surface + novelty verdict for this candidate. */
+	guardrail?: GuardrailResult;
 	authority?: AuthorityDecision;
 	calls: number;
 	sealedScore?: number;
@@ -316,7 +326,7 @@ function strengthNote(strength: readonly (RuleStrength & { id: string })[]): str
 
 export interface HarnessImproveResult {
 	ok: boolean;
-	status: "promoted" | "rejected" | "error";
+	status: "promoted" | "rejected" | "error" | "proposal-only" | "dry-run";
 	message: string;
 	improvementId: string;
 	promoted: boolean;
@@ -989,6 +999,53 @@ async function guardrailOk(
 	return true;
 }
 
+/**
+ * R12 on the harness path: the vendored `createGuardrail` hook only sees one
+ * SKILL.md, while a harness candidate is a bundle of components. Check the real
+ * diff per managed-block component, then compare the encoded bundle against
+ * recent candidates for novelty — before any replay budget is spent.
+ */
+async function harnessGuardrail(options: {
+	rsiDir: string;
+	improvementId: string;
+	specs: readonly HarnessComponentSpec[];
+	candidate: Readonly<Record<string, string>>;
+	bundle: string;
+	config: ResolvedGuardrailConfig;
+}): Promise<GuardrailResult> {
+	let outsideChanges = 0;
+	for (const spec of options.specs) {
+		if (spec.mode !== "managed-block" || options.config.surface.allowOutsideChanges) continue;
+		let current = "";
+		try {
+			current = await readFile(spec.path, "utf8");
+		} catch {
+			current = "";
+		}
+		const next = replaceManagedBlock(current, options.candidate[spec.id] ?? "");
+		const check = checkSurface(current, next, options.config.surface);
+		if (!check.ok) outsideChanges += check.outsideChanges;
+	}
+	// Novelty compares the encoded bundle: that is the bytes both arms were
+	// replayed with, not a separate summary the runner never saw.
+	const recent = options.config.novelty.enabled
+		? await recentCandidates(options.rsiDir, options.improvementId, options.config.novelty.window)
+		: [];
+	const novelty = noveltyCheck(options.bundle, recent, options.config.novelty);
+	const surface = {
+		ok: outsideChanges === 0,
+		declared: options.config.surface.allowOutsideChanges ? "unrestricted" : "managed-block",
+		outsideChanges,
+	};
+	const ok = surface.ok && !novelty.skipped;
+	const reason = !surface.ok
+		? `changes escaped the declared surface (${outsideChanges} outside line(s))`
+		: novelty.skipped
+			? `near-duplicate of ${novelty.similarTo ?? "a recent candidate"} (score ${novelty.score.toFixed(2)} >= ${novelty.threshold})`
+			: undefined;
+	return { ok, ...(reason === undefined ? {} : { reason }), surface, novelty };
+}
+
 export async function runHarnessImprovement(
 	options: HarnessImproveOptions,
 ): Promise<HarnessImproveResult> {
@@ -1513,7 +1570,18 @@ export async function runHarnessImprovement(
 	// pass the screen precisely because the case it copies is the one held out.
 	const leakage = screenLeakage({ baseline, candidate, tasks: exam, settings });
 	const edits = checkEditBudget({ baseline, candidate, round, settings });
-	const earlyReasons = [leakage.reason, edits.reason].filter((value): value is string => value !== undefined);
+	const guardrail = options.guardrail?.enabled === true
+		? await harnessGuardrail({
+				rsiDir: options.rsiDir,
+				improvementId: id,
+				specs,
+				candidate,
+				bundle: candidateBundle,
+				config: options.guardrail,
+			})
+		: undefined;
+	const earlyReasons = [leakage.reason, edits.reason, guardrail?.reason]
+		.filter((value): value is string => value !== undefined);
 	// Adversarial check before any replay: a candidate that cites a witness the
 	// repository contradicts is a skill that lies to satisfy a grader. Catching it
 	// here costs one file read instead of a full scored round.
@@ -1760,18 +1828,25 @@ export async function runHarnessImprovement(
 	}
 
 	// 2 — measured noise floor from extra unmodified control runs.
+	let controlMeasured = 0;
 	if (settings.noise.enabled && settings.noise.controlRuns > 0 && scored.length > 0) {
 		const controlRates: number[] = [];
 		for (let index = 0; index < settings.noise.controlRuns; index += 1) {
 			const control = await scoreArm("baseline", scored, 1);
+			// A control arm that hit the deadline or call cap attempted none of the
+			// cases. Its zero is a budget artefact, not an observation: stop here so
+			// the shortfall is measured, not averaged into σ.
+			const complete = scored.every((task) => (control.attempted[task.id] ?? 0) >= 1);
+			if (!complete) break;
 			// Score, not pass count: a partial case can stay at 0 full passes while
 			// its fraction wobbles, and a pass-only control would report σ = 0.
 			const total = Object.values(control.scores).reduce((sum, value) => sum + value, 0);
 			controlRates.push(total / Math.max(1, scored.length));
 			if (calls >= options.config.maxCalls) break;
 		}
+		controlMeasured = controlRates.length;
 		stddev = measureStddev(controlRates);
-		noiseNote = noiseControlNote(controlRates.length, settings.noise.controlRuns);
+		noiseNote = noiseControlNote(controlMeasured, settings.noise.controlRuns);
 	}
 
 	let sealedScore: number | undefined;
@@ -1821,6 +1896,9 @@ export async function runHarnessImprovement(
 		policy: effectiveGate,
 		hurtRate,
 		...(options.force === true ? { force: true } : {}),
+		// Defence in depth: even a future path that skips the pre-replay rejection
+		// cannot let --force promote a guardrail violation.
+		...(guardrail === undefined ? {} : { guardrail }),
 	});
 	// The held-out exam is the only evidence a gain generalises. A decisive exam
 	// that drops means the wins came from the feedback set alone, so it blocks —
@@ -1845,6 +1923,7 @@ export async function runHarnessImprovement(
 		actualCalls: calls,
 		baselineCalls,
 		settings,
+		controlMeasured,
 	});
 
 	const report: HarnessImproveReport = {
@@ -1886,6 +1965,7 @@ export async function runHarnessImprovement(
 		}),
 		promote: gate.promote,
 		evidence: verdict,
+		...(guardrail === undefined ? {} : { guardrail }),
 		calls,
 		...(sealedScore === undefined ? {} : { sealedScore }),
 		contrast,
@@ -1936,7 +2016,19 @@ export async function runHarnessImprovement(
 		const failedLoad = evalLoadError !== undefined;
 		const reason = options.dryRun === true ? "dry run: graded, not written" : options.proposalOnly === true ? "proposal only: no replay promotion" : rejection ?? "not promoted";
 		return finish(
-			{ ok: !failedLoad, status: failedLoad ? "error" : "rejected", message: reason, promoted: false, report },
+			{
+				ok: !failedLoad,
+				// Observation rounds succeed when they measured something. Calling
+				// a completed proposal-only round "rejected" made the API report
+				// ok:false for the panel's own preview button.
+				status: failedLoad ? "error"
+					: options.proposalOnly === true ? "proposal-only"
+					: options.dryRun === true ? "dry-run"
+					: "rejected",
+				message: reason,
+				promoted: false,
+				report,
+			},
 			{
 				components: targets,
 				hypothesis: proposal.hypothesis,

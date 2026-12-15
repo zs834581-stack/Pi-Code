@@ -187,9 +187,27 @@ export function checkNoiseFloor(options: {
 	stddev: number;
 	sigmas: number;
 	settings: HarnessSettings;
+	/** Control runs that actually completed. Absent means the caller did not measure them. */
+	controlMeasured?: number;
+	/** Control runs that were configured. Defaults to `settings.noise.controlRuns`. */
+	controlConfigured?: number;
 }): NoiseVerdict {
 	const { settings } = options;
 	if (!settings.noise.enabled) return { ok: true, floor: -Infinity, delta: 0, basis: "none" };
+	const configured = options.controlConfigured ?? settings.noise.controlRuns;
+	const measured = options.controlMeasured ?? configured;
+	// A truncated loop yields 0/1 samples (σ = 0) or a partial σ that is too small.
+	// Both make the floor weaker than a fully measured one, so neither may be
+	// used to promote — report the round as unmeasured instead of scored.
+	if (configured > 0 && measured < configured) {
+		return {
+			ok: false,
+			floor: -Infinity,
+			delta: Math.max(settings.noise.delta, options.sigmas * options.stddev),
+			basis: "none",
+			reason: `noise floor not measured: ${measured}/${configured} control run(s) completed (replay budget truncated)`,
+		};
+	}
 	const delta = Math.max(settings.noise.delta, options.sigmas * options.stddev);
 	const best = options.bestScore ?? options.baselineScore;
 	if (best === undefined) {
@@ -328,6 +346,8 @@ export function evaluateEvidence(options: {
 	actualCalls: number;
 	baselineCalls: number;
 	settings: HarnessSettings;
+	controlMeasured?: number;
+	controlConfigured?: number;
 }): EvidenceVerdict {
 	const deltaS = options.score - options.baselineScore;
 	const leakage = screenLeakage({
@@ -349,6 +369,8 @@ export function evaluateEvidence(options: {
 		stddev: options.stddev,
 		sigmas: options.sigmas,
 		settings: options.settings,
+		...(options.controlMeasured === undefined ? {} : { controlMeasured: options.controlMeasured }),
+		...(options.controlConfigured === undefined ? {} : { controlConfigured: options.controlConfigured }),
 	});
 	const cost = checkCostAcceptance({
 		deltaS,

@@ -398,51 +398,61 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	// `skillScope: global` moves the entire loop to the user-level skills dir so
 	// any project's session can load the result. An explicit override wins.
 	const skillsRoot = options.skillsRoot ?? skillsRootFor(options.cwd, settings.file);
+	// R12 — resolved once for both engines: the legacy path injects it as a
+	// vendored hook, the harness path runs it over every declared component.
+	const guardrailConfig = resolveGuardrailConfig(settings.guardrail);
 
-	// Cold start: a feedback set made entirely of long model_rubric cases is
-	// effectively unscorable — baseline and candidate both ~0, so no gain and no
-	// regression can ever be measured. Seed neutral decidable format regressions
-	// once, then let the evidence regime judge real proposals as usual.
-	try {
-		await seedDecidableEvals(options.dir);
-	} catch {
-		// Best-effort: a locked or read-only eval set must not block improve.
-	}
-	// A replay-consistency corpus cannot be moved by a skill rewrite: its
-	// assertions name strings from one session, so every round measures 0.0% and
-	// the gate correctly rejects. Seed two kinds of case instead:
-	//   * contract probes (`split: gate`) — facts only this workspace can supply,
-	//     ranked ahead of the replay cases, so a skill edit is measurable;
-	//   * practice probes (`split: sealed`) — general engineering practice, kept
-	//     as a held-out regression guard. An ablation showed 10/12 of them pass
-	//     with the skill removed, so they cannot gate anything.
-	try {
-		await ensureContractEvals(options.dir, {
-			cwd: options.cwd,
-			epoch: await contractEpoch(options.dir),
-			skillsRoot,
-		});
-	} catch {
-		// Probing is an improvement of the measurement, never a gate.
-	}
-	try {
-		await ensureProbeEvals(options.dir);
-	} catch {
-		// Probing is an improvement of the measurement, never a gate.
-	}
-	// The experience→case edge: without a producer, `recordExperienceProvenance`
-	// could never fire, because no case ever carried an experience binding.
-	// Capped per round and silent on failure — a workspace with no matching
-	// sessions should simply keep the cases it has.
-	try {
-		await deriveExperienceCases({
-			dir: options.dir,
-			cwd: options.cwd,
-			experiences: await loadExperiences(experienceFilePath(options.dir)),
-			limit: 4,
-		});
-	} catch {
-		// A derived case is measurement, never a gate.
+	// A proposal-only or dry round promises to leave the store exactly as it
+	// found it. Seeding probes/cases changes the exam *while it is being graded*,
+	// so an observation run could not be replayed against the same eval set. All
+	// four producers below are writing-round only; the harness already gates its
+	// own holdout growth and trace cases the same way.
+	if (options.proposalOnly !== true && options.dryRun !== true) {
+		// Cold start: a feedback set made entirely of long model_rubric cases is
+		// effectively unscorable — baseline and candidate both ~0, so no gain and no
+		// regression can ever be measured. Seed neutral decidable format regressions
+		// once, then let the evidence regime judge real proposals as usual.
+		try {
+			await seedDecidableEvals(options.dir);
+		} catch {
+			// Best-effort: a locked or read-only eval set must not block improve.
+		}
+		// A replay-consistency corpus cannot be moved by a skill rewrite: its
+		// assertions name strings from one session, so every round measures 0.0% and
+		// the gate correctly rejects. Seed two kinds of case instead:
+		//   * contract probes (`split: gate`) — facts only this workspace can supply,
+		//     ranked ahead of the replay cases, so a skill edit is measurable;
+		//   * practice probes (`split: sealed`) — general engineering practice, kept
+		//     as a held-out regression guard. An ablation showed 10/12 of them pass
+		//     with the skill removed, so they cannot gate anything.
+		try {
+			await ensureContractEvals(options.dir, {
+				cwd: options.cwd,
+				epoch: await contractEpoch(options.dir),
+				skillsRoot,
+			});
+		} catch {
+			// Probing is an improvement of the measurement, never a gate.
+		}
+		try {
+			await ensureProbeEvals(options.dir);
+		} catch {
+			// Probing is an improvement of the measurement, never a gate.
+		}
+		// The experience→case edge: without a producer, `recordExperienceProvenance`
+		// could never fire, because no case ever carried an experience binding.
+		// Capped per round and silent on failure — a workspace with no matching
+		// sessions should simply keep the cases it has.
+		try {
+			await deriveExperienceCases({
+				dir: options.dir,
+				cwd: options.cwd,
+				experiences: await loadExperiences(experienceFilePath(options.dir)),
+				limit: 4,
+			});
+		} catch {
+			// A derived case is measurement, never a gate.
+		}
 	}
 	// A case that asserts on a project file is only measurable in a workspace
 	// that contains it. Snapshot those files once, then every later round replays
@@ -585,6 +595,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 				envSkill: options.skill,
 				...(settings.sealedFloor === undefined ? {} : { sealedFloor: settings.sealedFloor }),
 				skillsRoot,
+				guardrail: guardrailConfig,
 				proposalOnly: options.proposalOnly,
 				dryRun: options.dryRun,
 				force: options.force,
@@ -629,7 +640,10 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		// proved or dropped changes how likely it is to be recalled next time.
 		await settleFeedback(options.dir).catch(() => ({ applied: [], skipped: 0 }));
 		return {
-			ok: last?.promoted === true,
+			// The harness result already distinguishes a completed observation
+			// round from a gate rejection; `promoted` alone turned proposal-only
+			// previews into ok:false even when they measured both cases.
+			ok: last?.ok === true,
 			status: last?.status ?? "rejected",
 			message: `recursive harness run: ${reports.filter((report) => report.promoted).length}/${reports.length} step(s) promoted (anonymous best: ${anonymousIndex + 1})${gateNote}${scopeNote}${epochNote}${metaNote}${regressionNote}`,
 			improvementId: last?.improvementId,
@@ -654,10 +668,6 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 				},
 			}
 		: judgeFor(completion, settings.improve.model, settings.improve.timeoutMs);
-
-	// R12 — inject the declared-surface + novelty guardrail. When disabled in
-	// config, the hook is absent so the vendored engine behaves exactly as before.
-	const guardrailConfig = resolveGuardrailConfig(settings.guardrail);
 
 	// R11 — resolve the selected parent version's full skill text. The engine
 	// uses it as the proposal's baseline skeleton while `baseHash` still guards
