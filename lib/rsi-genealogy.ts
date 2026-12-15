@@ -1,12 +1,58 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-	findLastApplied,
 	improvementPaths,
 	validateImprovementId,
 	writeJsonAtomic,
 } from "./pi-rsi/improve/promote.ts";
 import { readLedger } from "./rsi-ledger.ts";
+
+/** Legacy single-skill rounds (`imp_*`) and the default harness rounds (`harness-*`). */
+const IMPROVEMENT_ID_RE = /^(imp_[0-9]{14}_[0-9a-f]{8}|harness-[0-9]{12}-[0-9a-z]{4,8})$/;
+
+/**
+ * Newest live applied record across both record shapes.
+ *
+ * The vendored `findLastApplied` only accepts `imp_*` folders and its own
+ * `{ appliedAt, skillPath }` shape, so on the default harness path (which writes
+ * `harness-*` with `{ at, components }`) the lineage panel had no champion at
+ * all — every promoted round stayed a non-champion node. Read both shapes here
+ * without touching the vendored module.
+ */
+async function findLastAppliedRecord(dir: string): Promise<{ id: string } | undefined> {
+	const root = join(dir, "improvements");
+	let names: string[];
+	try {
+		names = await readdir(root);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	const records: Array<{ id: string; at: number }> = [];
+	for (const name of names) {
+		if (!IMPROVEMENT_ID_RE.test(name)) continue;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(await readFile(join(root, name, "applied.json"), "utf8"));
+		} catch {
+			continue;
+		}
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+		const raw = parsed as Record<string, unknown>;
+		// Both shapes mark a rollback with `rolledBack`/`rolledBackAt`; either
+		// means the bytes are back to the pre-promotion state.
+		if (raw.rolledBack === true || typeof raw.rolledBackAt === "string") continue;
+		const legacyShape = typeof raw.skillPath === "string" && raw.skillPath.length > 0;
+		const harnessShape = Array.isArray(raw.components) && raw.components.length > 0;
+		if (!legacyShape && !harnessShape) continue;
+		const stamp = typeof raw.appliedAt === "string" ? raw.appliedAt : typeof raw.at === "string" ? raw.at : undefined;
+		if (stamp === undefined) continue;
+		const at = Date.parse(stamp);
+		records.push({ id: name, at: Number.isFinite(at) ? at : 0 });
+	}
+	records.sort((a, b) => b.at - a.at || b.id.localeCompare(a.id));
+	return records[0];
+}
 
 /**
  * R11 — candidate genealogy / versioned parent selection.
@@ -196,7 +242,7 @@ async function ledgerNodes(dir: string): Promise<LineageNode[]> {
 export async function listLineage(dir: string): Promise<LineageView> {
 	const file = await readLineage(dir);
 	const nodes = file.nodes.length > 0 ? file.nodes : await ledgerNodes(dir);
-	const champion = await findLastApplied(dir);
+	const champion = await findLastAppliedRecord(dir);
 	return {
 		nodes,
 		tree: lineageTree(nodes, champion?.id),

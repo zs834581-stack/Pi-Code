@@ -401,152 +401,207 @@ export interface BackfillOptions {
  * ordering, comments and hand-written cases survive; a timestamped backup is
  * written first.
  *
- * Two rules protect the evaluator:
+ * Three rules protect the evaluator:
  *
  *   - a frozen `sealed` case is never rewritten. `sealedTaskHash` covers `cwd`,
  *     so moving a sealed case to its snapshot reads as `modified` to the
  *     holdout lock: the improve preflight, the round itself and `freezeSealed`
  *     all refuse afterwards, and nothing in the product could undo it. The
  *     snapshot is a replay convenience, never worth an exam;
- *   - the whole rewrite happens under the eval store lock, because it is a
- *     read-modify-replace of every `*.jsonl` and a concurrent solidify would
- *     otherwise lose its line.
+ *   - the snapshot copies happen *outside* the eval store lock. Copying up to
+ *     twenty thousand source files takes far longer than the lock's short stall
+ *     window, so doing it under the lock made a concurrent append time out or
+ *     steal the lock and overwrite each other; the lock only covers the short
+ *     read-modify-replace of the rewritten line(s);
+ *   - the rewrite happens under the eval store lock against a fresh read, and
+ *     only touches lines whose exact content was planned (same id, cwd and
+ *     bytes): a line appended or edited in the meantime is left alone.
  */
 export async function backfillEvalFixtures(
 	dir: string,
 	options: BackfillOptions = {},
 ): Promise<FixtureBackfillReport> {
 	const evalsDir = join(dir, "evals");
-	const empty: FixtureBackfillReport = { dir, dryRun: options.dryRun === true, tasks: [], notFileShaped: [], written: 0 };
+	const dryRun = options.dryRun === true;
+	const empty: FixtureBackfillReport = { dir, dryRun, tasks: [], notFileShaped: [], written: 0 };
 	// Nothing to do (and no directory to create) before a store exists.
 	if (!existsSync(evalsDir)) return empty;
-	return withEvalStoreLock(dir, () => backfillEvalFixturesLocked(dir, options));
+	const scan = await scanBackfill(dir, dryRun);
+	const report = scan.report;
+	for (const pending of scan.pending) {
+		const { entry, task, rawCwd } = pending;
+		if (options.maxSourceFiles !== undefined) {
+			const count = await countFiles(rawCwd);
+			if (count > options.maxSourceFiles) {
+				entry.result = {
+					taskId: task.id,
+					sourceCwd: rawCwd,
+					copied: [],
+					missing: fixtureTargets(task),
+					fixtureCwd: fixtureDirFor(dir, task.id) ?? "",
+					skippedReason: `source workspace has ${count} files (limit ${options.maxSourceFiles})`,
+				};
+				continue;
+			}
+		}
+		const result = await buildEvalFixture({
+			dir,
+			task: { ...task, cwd: rawCwd },
+			sourceCwd: rawCwd,
+			dryRun,
+		});
+		entry.result = result;
+		if (result.copied.length === 0) continue;
+		report.written += 1;
+		pending.fixtureCwd = result.fixtureCwd;
+	}
+	report.tasks = scan.entries.map((entry) => entry.result as FixtureResult);
+	if (scan.frozen.length > 0) report.frozen = scan.frozen;
+	if (dryRun || report.written === 0) return report;
+	return withEvalStoreLock(dir, () => applyBackfill(scan.pending, report));
 }
 
-async function backfillEvalFixturesLocked(
-	dir: string,
-	options: BackfillOptions = {},
-): Promise<FixtureBackfillReport> {
+interface BackfillEntry {
+	result?: FixtureResult;
+}
+
+interface BackfillPending {
+	entry: BackfillEntry;
+	file: string;
+	rawCwd: string;
+	rawLine: string;
+	task: EvalTask;
+	/** Set only when a snapshot was actually copied and must be written back. */
+	fixtureCwd?: string;
+}
+
+interface BackfillScan {
+	report: FixtureBackfillReport;
+	entries: BackfillEntry[];
+	pending: BackfillPending[];
+	frozen: string[];
+}
+
+async function scanBackfill(dir: string, dryRun: boolean): Promise<BackfillScan> {
 	const evalsDir = join(dir, "evals");
+	const report: FixtureBackfillReport = { dir, dryRun, tasks: [], notFileShaped: [], written: 0 };
+	const entries: BackfillEntry[] = [];
+	const pending: BackfillPending[] = [];
+	const frozen: string[] = [];
 	let names: string[] = [];
 	try {
 		names = (await readdir(evalsDir)).filter((name) => name.endsWith(".jsonl")).sort();
 	} catch {
-		return { dir, dryRun: options.dryRun === true, tasks: [], notFileShaped: [], written: 0 };
+		return { report, entries, pending, frozen };
 	}
-	const report: FixtureBackfillReport = {
-		dir,
-		dryRun: options.dryRun === true,
-		tasks: [],
-		notFileShaped: [],
-		written: 0,
-	};
-	const frozen: string[] = [];
 	for (const name of names) {
 		const path = join(evalsDir, name);
-		const text = await readFile(path, "utf8");
-		const lines = text.split(/\r?\n/);
-		let changed = false;
-		const next: string[] = [];
-		for (const line of lines) {
+		let text: string;
+		try {
+			text = await readFile(path, "utf8");
+		} catch {
+			continue;
+		}
+		for (const line of text.split(/\r?\n/)) {
 			const trimmed = line.trim();
-			if (trimmed.length === 0) {
-				next.push(line);
-				continue;
-			}
+			if (trimmed.length === 0) continue;
 			let raw: Record<string, unknown>;
 			try {
 				raw = JSON.parse(trimmed) as Record<string, unknown>;
 			} catch {
-				next.push(line);
 				continue;
 			}
 			const task = raw as unknown as EvalTask;
-			if (typeof task.id !== "string" || typeof task.prompt !== "string") {
-				next.push(line);
-				continue;
-			}
+			if (typeof task.id !== "string" || typeof task.prompt !== "string") continue;
 			// The frozen holdout is read-only by contract, not by convention: a
 			// `cwd` edit changes `sealedTaskHash` and permanently disables the gate.
 			if (task.split === "sealed") {
 				frozen.push(task.id);
-				next.push(line);
 				continue;
 			}
 			const targets = fixtureTargets(task);
 			if (targets.length === 0) {
 				report.notFileShaped.push(task.id);
-				next.push(line);
 				continue;
 			}
 			if (typeof raw.cwd !== "string" || raw.cwd.length === 0) {
-				report.tasks.push({
-					taskId: task.id,
-					sourceCwd: "",
-					copied: [],
-					missing: targets,
-					fixtureCwd: fixtureDirFor(dir, task.id) ?? "",
-					skippedReason: "case records no cwd",
+				entries.push({
+					result: {
+						taskId: task.id,
+						sourceCwd: "",
+						copied: [],
+						missing: targets,
+						fixtureCwd: fixtureDirFor(dir, task.id) ?? "",
+						skippedReason: "case records no cwd",
+					},
 				});
-				next.push(line);
 				continue;
 			}
 			const existing = fixtureDirFor(dir, task.id);
 			if (existing !== undefined && resolve(raw.cwd) === resolve(existing)) {
 				// Already snapshotted: rebuilding from the snapshot would copy a
 				// directory onto itself on the next run.
-				next.push(line);
 				continue;
 			}
-			if (options.maxSourceFiles !== undefined) {
-				const count = await countFiles(raw.cwd);
-				if (count > options.maxSourceFiles) {
-					report.tasks.push({
-						taskId: task.id,
-						sourceCwd: raw.cwd,
-						copied: [],
-						missing: targets,
-						fixtureCwd: fixtureDirFor(dir, task.id) ?? "",
-						skippedReason: `source workspace has ${count} files (limit ${options.maxSourceFiles})`,
-					});
-					next.push(line);
-					continue;
-				}
-			}
-			const result = await buildEvalFixture({
-				dir,
-				task: { ...task, cwd: raw.cwd },
-				sourceCwd: raw.cwd,
-				dryRun: report.dryRun,
-			});
-			report.tasks.push(result);
-			if (result.copied.length === 0) {
-				next.push(line);
-				continue;
-			}
-			report.written += 1;
-			if (!report.dryRun) {
-				const rewritten = JSON.stringify({ ...raw, cwd: result.fixtureCwd });
-				next.push(rewritten);
-				changed = true;
-			} else {
-				next.push(line);
-			}
-		}
-		if (changed && !report.dryRun) {
-			const backup = `${path}.bak-${Date.now()}`;
-			// Keep the original in place until the rewrite is on disk, so a failed
-			// write cannot leave the store missing.
-			await copyFile(path, backup);
-			// Atomic replace: a concurrent reader sees the old complete file or the
-			// new one, never a half-written line. A bare `writeFile` here could also
-			// publish a truncated store if the process died mid-write.
-			replaceFileAtomicSync(path, next.join("\n"));
-			report.backup ??= backup;
-			report.file ??= path;
+			const entry: BackfillEntry = {};
+			entries.push(entry);
+			pending.push({ entry, file: path, rawCwd: raw.cwd, rawLine: trimmed, task });
 		}
 	}
-	if (frozen.length > 0) report.frozen = frozen;
+	return { report, entries, pending, frozen };
+}
+
+async function applyBackfill(
+	pending: readonly BackfillPending[],
+	report: FixtureBackfillReport,
+): Promise<FixtureBackfillReport> {
+	const byFile = new Map<string, Map<string, { rawLine: string; fixtureCwd: string }>>();
+	for (const item of pending) {
+		if (item.fixtureCwd === undefined) continue;
+		const map = byFile.get(item.file) ?? new Map<string, { rawLine: string; fixtureCwd: string }>();
+		map.set(`${item.task.id}\u0000${item.rawCwd}`, { rawLine: item.rawLine, fixtureCwd: item.fixtureCwd });
+		byFile.set(item.file, map);
+	}
+	for (const [path, replacements] of byFile) {
+		let text: string;
+		try {
+			text = await readFile(path, "utf8");
+		} catch {
+			continue;
+		}
+		let changed = false;
+		const next = text.split(/\r?\n/).map((line) => {
+			const trimmed = line.trim();
+			if (trimmed.length === 0) return line;
+			let raw: Record<string, unknown>;
+			try {
+				raw = JSON.parse(trimmed) as Record<string, unknown>;
+			} catch {
+				return line;
+			}
+			const pattern =
+				typeof raw.id === "string" && typeof raw.cwd === "string"
+					? replacements.get(`${raw.id}\u0000${raw.cwd}`)
+					: undefined;
+			if (pattern === undefined) return line;
+			// Only the exact line that was planned is rewritten: a concurrent
+			// append, delete or hand edit must survive this rewrite untouched.
+			if (raw.split === "sealed" || trimmed !== pattern.rawLine) return line;
+			changed = true;
+			return JSON.stringify({ ...raw, cwd: pattern.fixtureCwd });
+		});
+		if (!changed) continue;
+		const backup = `${path}.bak-${Date.now()}`;
+		// Keep the original in place until the rewrite is on disk, so a failed
+		// write cannot leave the store missing.
+		await copyFile(path, backup);
+		// Atomic replace: a concurrent reader sees the old complete file or the
+		// new one, never a half-written line. A bare `writeFile` here could also
+		// publish a truncated store if the process died mid-write.
+		replaceFileAtomicSync(path, next.join("\n"));
+		report.backup ??= backup;
+		report.file ??= path;
+	}
 	return report;
 }
 

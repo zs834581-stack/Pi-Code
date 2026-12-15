@@ -552,7 +552,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	const scopeNote = promotion.promoted.length === 0
 		? ""
 		: `; ${promotion.promoted.length} lesson(s) promoted to global (${promotion.promoted.slice(0, 3).join(", ")})`;
-	if (harness.enabled) {
+	if (harness.enabled && options.dryRun !== true && options.proposalOnly !== true) {
 		// Best-effort: a read-only project must not turn into an improve failure.
 		try {
 			await ensureSeedSkill(options.cwd, options.dir, harness, skillsRoot);

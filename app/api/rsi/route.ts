@@ -18,6 +18,8 @@ import { rollbackHarnessRun } from "@/lib/rsi-harness-improve";
 export const dynamic = "force-dynamic";
 
 const KINDS: readonly ExperienceKind[] = ["procedure", "failure", "fact"];
+/** Default harness rounds use `harness-*`; legacy single-skill rounds use `imp_*`. */
+const HARNESS_ID = /^harness-[0-9]{12}-[0-9a-z]{4,8}$/;
 
 function rsiDir(): string {
   return resolvePiRsiDataDir({ env: process.env });
@@ -46,6 +48,8 @@ interface AppliedShape {
   kind: "harness" | "legacy";
   /** Paths recorded at promotion time; empty for older string-only records. */
   paths: string[];
+  /** Project the round ran in, recorded by the harness path. */
+  cwd?: string;
 }
 
 /** The shape of applied.json tells which restore routine can undo it. */
@@ -101,15 +105,44 @@ async function appliedShape(dir: string, id: string): Promise<AppliedShape | und
     const kind = appliedKindOf(parsed);
     if (kind === undefined) return undefined;
     const paths = appliedPaths(parsed);
+    const cwd = typeof parsed.cwd === "string" && parsed.cwd.length > 0 ? parsed.cwd : undefined;
     // A legacy record names one skill and no `components`; its path is the file
     // the rollback would overwrite, so it has to count for the overlap test.
     if (paths.length === 0 && typeof parsed.skillPath === "string" && parsed.skillPath.length > 0) {
-      return { kind, paths: [parsed.skillPath] };
+      return { kind, paths: [parsed.skillPath], ...(cwd === undefined ? {} : { cwd }) };
     }
-    return { kind, paths };
+    return { kind, paths, ...(cwd === undefined ? {} : { cwd }) };
   } catch {
     return undefined;
   }
+}
+
+/** Files the harness writes under the RSI data dir, shared by every project. */
+function isRsiHarnessFile(path: string, rsiDir: string): boolean {
+  return samePath(path, join(rsiDir, "recall-prompt.md")) || samePath(path, join(rsiDir, "tool-policy.json"));
+}
+
+/**
+ * Whether a harness applied record belongs to this project.
+ *
+ * Real rounds record the project they ran in (`cwd`), which is exact even when
+ * components live outside it: `recall-prompt` / `tool-policy` live in the RSI
+ * data dir and a global-scope skill lives in the user skills root. Requiring
+ * every path inside `cwd` alone excluded those shared components, so the
+ * default rollback could not see a real harness promotion at all. Older
+ * records without `cwd` fall back to path membership across the project, the
+ * skills root and the shared RSI files.
+ */
+function harnessBelongsTo(
+  recordCwd: string | undefined,
+  paths: readonly string[],
+  cwd: string,
+  rsiDir: string,
+  skillRoot: string,
+): boolean {
+  if (recordCwd !== undefined && recordCwd.length > 0) return samePath(recordCwd, cwd);
+  if (paths.length === 0) return false;
+  return paths.every((path) => pathInside(cwd, path) || pathInside(skillRoot, path) || isRsiHarnessFile(path, rsiDir));
 }
 
 /**
@@ -136,7 +169,9 @@ async function appliedRecordsFor(dir: string, cwd: string, skillRoot: string): P
       let paths: string[];
       if (kind === "harness") {
         paths = appliedPaths(parsed);
-        if (paths.length === 0 || !paths.every((path) => pathInside(cwd, path))) continue;
+        if (paths.length === 0) continue;
+        const recordCwd = typeof parsed.cwd === "string" && parsed.cwd.length > 0 ? parsed.cwd : undefined;
+        if (!harnessBelongsTo(recordCwd, paths, cwd, dir, skillRoot)) continue;
       } else {
         if (typeof parsed.skillPath !== "string" || !pathInside(skillRoot, parsed.skillPath)) continue;
         paths = [parsed.skillPath];
@@ -317,15 +352,20 @@ export async function POST(req: Request) {
         if (!(await isCwdAllowed(cwd))) return errorResponse("cwd is not an allowed project folder", 403);
         let explicitId: string | undefined;
         if (typeof body.id === "string" && body.id.length > 0) {
-          try {
-            explicitId = validateImprovementId(body.id);
-          } catch {
-            return errorResponse("invalid improvement id");
+          if (HARNESS_ID.test(body.id)) {
+            explicitId = body.id;
+          } else {
+            try {
+              explicitId = validateImprovementId(body.id);
+            } catch {
+              return errorResponse("invalid improvement id");
+            }
           }
         }
         let candidateId: string | undefined;
         let candidateKind: AppliedShape["kind"] | undefined;
         let candidatePaths: string[] = [];
+        let explicitShape: AppliedShape | undefined;
         const skillRoot = skillsRootFor(body.cwd, readRsiFileConfig(dir));
         const applied = await appliedRecordsFor(dir, cwd, skillRoot);
         if (explicitId === undefined) {
@@ -341,6 +381,7 @@ export async function POST(req: Request) {
           // independent, though — the harness surface has several — so the
           // conflict is a path overlap, not "some newer round exists".
           const shape = await appliedShape(dir, explicitId);
+          explicitShape = shape;
           candidateId = explicitId;
           candidateKind = shape?.kind;
           candidatePaths = shape?.paths ?? [];
@@ -356,7 +397,10 @@ export async function POST(req: Request) {
           return errorResponse(`no applied record or already rolled back: ${candidateId}`, 400);
         }
         if (candidateKind === "harness") {
-          if (candidatePaths.length > 0 && !candidatePaths.every((path) => pathInside(cwd, path))) {
+          if (
+            explicitId !== undefined &&
+            !harnessBelongsTo(explicitShape?.cwd, candidatePaths, cwd, dir, skillRoot)
+          ) {
             return errorResponse("this promotion belongs to another project folder", 409);
           }
           const result = await rollbackHarnessRun({

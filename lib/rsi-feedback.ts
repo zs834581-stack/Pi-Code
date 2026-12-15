@@ -203,14 +203,18 @@ export async function settleFeedback(dir: string, options: { now?: Date } = {}):
 	const file = join(dir, "experience.jsonl");
 	const existing = await loadExperiences(file).catch(() => [] as Experience[]);
 	if (existing.length === 0) return { applied: [], skipped: 0 };
-	const known = await readAppliedKeys(dir);
-	const planned = await planFeedback(dir).catch(() => [] as FeedbackMove[]);
-	const moves = planned.filter((move) => !known.has(move.key));
-	if (moves.length === 0) return { applied: [], skipped: planned.length };
+	// Plan, apply and append the ledger in one critical section. Computing the
+	// moves before taking the lock let two concurrent settles read the same
+	// ledger, both apply the same move, and credit a lesson twice.
+	return withStoreLock(dir, async () => {
+		const list = await loadExperiences(file).catch(() => [] as Experience[]);
+		if (list.length === 0) return { applied: [], skipped: 0 };
+		const known = await readAppliedKeys(dir);
+		const planned = await planFeedback(dir).catch(() => [] as FeedbackMove[]);
+		const moves = planned.filter((move) => !known.has(move.key));
+		if (moves.length === 0) return { applied: [], skipped: planned.length };
 
-	const at = (options.now ?? new Date()).toISOString();
-	await withStoreLock(dir, async () => {
-		const list = await loadExperiences(file);
+		const at = (options.now ?? new Date()).toISOString();
 		const next = list.map((experience) => {
 			const gathered = moves.filter((move) => move.experienceId === experience.id);
 			if (gathered.length === 0) return experience;
@@ -220,14 +224,14 @@ export async function settleFeedback(dir: string, options: { now?: Date } = {}):
 			return { ...experience, weight, updatedAt: at };
 		});
 		await rewriteExperiences(file, next);
+		await mkdir(dir, { recursive: true });
+		await appendFile(
+			join(dir, FEEDBACK_FILE),
+			`${moves.map((move) => JSON.stringify({ ...move, at })).join("\n")}\n`,
+			"utf8",
+		);
+		return { applied: moves, skipped: planned.length - moves.length };
 	});
-	await mkdir(dir, { recursive: true });
-	await appendFile(
-		join(dir, FEEDBACK_FILE),
-		`${moves.map((move) => JSON.stringify({ ...move, at })).join("\n")}\n`,
-		"utf8",
-	);
-	return { applied: moves, skipped: planned.length - moves.length };
 }
 
 export async function readFeedback(dir: string): Promise<FeedbackMove[]> {

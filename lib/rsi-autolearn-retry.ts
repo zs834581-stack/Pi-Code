@@ -10,6 +10,7 @@
  * recovery live in the queue (attempts, backoff, lease, batch size).
  */
 import { dedupeEvalTasks, hasEvalTasks, listEvalTasksSafe } from "./rsi-eval-ingest";
+import { effectiveRsiSettings, skillsRootFor } from "./rsi-config";
 import {
 	executeAutoLearnAction,
 	isAutoLearnFailure,
@@ -267,12 +268,28 @@ export async function drainAutoLearnRetries(
 			} catch {
 				// The action itself will report the eval problem if it matters.
 			}
+			// Re-derive the same skill context the original round had: a replay
+			// without `skillCwd`/`skillsRoot` writes `generate_skill` into the
+			// project's `.pi/skills` (a duplicate) and runs `improve` against the
+			// session cwd instead of the configured skill workspace.
+			const jobCwd = job.cwd.length > 0 ? job.cwd : cwd;
+			let skillCwd: string | undefined;
+			let skillsRoot: string | undefined;
+			try {
+				const file = effectiveRsiSettings(dir).file;
+				skillCwd = file.skillCwd?.trim() || undefined;
+				skillsRoot = skillsRootFor(jobCwd, file);
+			} catch {
+				// Unreadable config falls back to the session cwd defaults.
+			}
 			const ctx: RuleContext = {
 				dir,
-				cwd: job.cwd.length > 0 ? job.cwd : cwd,
+				cwd: jobCwd,
 				sessionId: job.sessionId ?? "",
 				hasEvals,
 				now: new Date(),
+				...(skillCwd === undefined ? {} : { skillCwd }),
+				...(skillsRoot === undefined ? {} : { skillsRoot }),
 			};
 			const detail = deps.actionDeps === undefined
 				? await executeAutoLearnAction(job.rule, ctx)

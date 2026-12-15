@@ -201,11 +201,15 @@ export async function GET(req: Request) {
 		if (id !== null && id.length > 0) {
 			if (!ID.test(id)) validateImprovementId(id);
 			const paths = isHarnessId(id) ? harnessPaths(dir, id) : improvementPaths(dir, id);
-			const [report, baseline, candidate, applied] = await Promise.all([
+			// The harness applied record has its own shape (`at`+`components`), which
+			// the vendored reader rejects with a parse error; reading it through
+			// `readApplied` made one promoted harness round fail the whole list and
+			// its own detail with 500.
+			const applied = isHarnessId(id) ? undefined : await readApplied(paths.appliedPath);
+			const [report, baseline, candidate] = await Promise.all([
 				readJsonSafe<HarnessReportFile>(paths.reportJson),
 				readTextSafe(paths.baselinePath),
 				readTextSafe(paths.candidatePath),
-				readApplied(paths.appliedPath),
 			]);
 			if (report === undefined) {
 				// Rounds recorded before report.json was written still have a ledger
@@ -310,7 +314,7 @@ export async function GET(req: Request) {
 			if (!ID.test(name)) continue;
 			const report = await readJsonSafe<ImprovementReport>(join(dir, "improvements", name, "report.json"));
 			const appliedPath = join(dir, "improvements", name, "applied.json");
-			const applied: AppliedRecord | undefined = await readApplied(appliedPath);
+			const applied: AppliedRecord | undefined = isHarnessId(name) ? undefined : await readApplied(appliedPath);
 			const appliedView =
 				applied === undefined
 					? (isHarnessId(name) ? (await readHarnessApplied(appliedPath)) ?? null : null)

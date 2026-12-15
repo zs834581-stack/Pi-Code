@@ -237,3 +237,72 @@ test("rollback allows two promotions that wrote different components", async () 
   assert.equal(await readFile(rulesPath, "utf8"), "project-rules v1\n", "the build rollback restores only its own file");
   assert.equal(await readFile(promptPath, "utf8"), "prompt v2\n", "the newer prompt promotion is untouched");
 });
+
+test("rollback finds and restores a real harness promotion (shared recall-prompt + recorded cwd)", async () => {
+  const cwd = join(dir, "project-harness-default");
+  const skillPath = join(cwd, ".pi", "skills", "demo", "SKILL.md");
+  const promptPath = join(dir, "recall-prompt.md");
+  await mkdir(dirname(skillPath), { recursive: true });
+  await writeFile(skillPath, "# Demo\n<!-- rsi:begin -->\nnew body\n<!-- rsi:end -->\n", "utf8");
+  await writeFile(promptPath, "new prompt\n", "utf8");
+
+  const id = "harness-202611270318-iqy8q7";
+  const root = join(dir, "improvements", id);
+  await mkdir(join(root, "backup"), { recursive: true });
+  await writeFile(join(root, "backup", "skill.backup"),
+    "# Demo\n<!-- rsi:begin -->\nold body\n<!-- rsi:end -->\n", "utf8");
+  await writeFile(join(root, "backup", "recall-prompt.backup"), "old prompt\n", "utf8");
+  await writeFile(join(root, "applied.json"), JSON.stringify({
+    id,
+    at: "2026-11-27T03:18:00.000Z",
+    components: [
+      { id: "skill", path: skillPath, hash: "a" },
+      { id: "recall-prompt", path: promptPath, hash: "b" },
+    ],
+    score: 0.5,
+    gate: "gain",
+    authority: "aud-1",
+    cwd,
+  }), "utf8");
+
+  const response = await POST(post(JSON.stringify({ action: "rollback", cwd })));
+  assert.equal(response.status, 200, await response.clone().text());
+  const body = await response.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.kind, "harness");
+  assert.equal(body.id, id, "the default rollback selects the harness round");
+  assert.match(await readFile(skillPath, "utf8"), /old body/, "the project skill is restored");
+  assert.equal(await readFile(promptPath, "utf8"), "old prompt\n", "the shared recall prompt is restored");
+});
+
+test("rollback accepts an explicit harness-* id and scopes it by the recorded cwd", async () => {
+  const cwd = join(dir, "project-harness-explicit");
+  const other = join(dir, "project-harness-other");
+  const skillPath = join(cwd, ".pi", "skills", "demo", "SKILL.md");
+  await mkdir(dirname(skillPath), { recursive: true });
+  await mkdir(other, { recursive: true });
+  await writeFile(skillPath, "# Demo\n<!-- rsi:begin -->\nnew body\n<!-- rsi:end -->\n", "utf8");
+
+  const id = "harness-202611270319-abcd12";
+  const root = join(dir, "improvements", id);
+  await mkdir(join(root, "backup"), { recursive: true });
+  await writeFile(join(root, "backup", "skill.backup"),
+    "# Demo\n<!-- rsi:begin -->\nold body\n<!-- rsi:end -->\n", "utf8");
+  await writeFile(join(root, "applied.json"), JSON.stringify({
+    id,
+    at: "2026-11-27T03:19:00.000Z",
+    components: [{ id: "skill", path: skillPath, hash: "a" }],
+    cwd,
+  }), "utf8");
+
+  const wrongProject = await POST(post(JSON.stringify({ action: "rollback", cwd: other, id })));
+  assert.equal(wrongProject.status, 409, "another project cannot roll back a harness round recorded elsewhere");
+  assert.match(await readFile(skillPath, "utf8"), /new body/, "the other project's rollback attempt changes nothing");
+
+  const explicit = await POST(post(JSON.stringify({ action: "rollback", cwd, id })));
+  assert.equal(explicit.status, 200, await explicit.clone().text());
+  const body = await explicit.json();
+  assert.equal(body.kind, "harness");
+  assert.equal(body.id, id);
+  assert.match(await readFile(skillPath, "utf8"), /old body/);
+});

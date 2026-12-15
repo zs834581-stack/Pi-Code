@@ -81,34 +81,38 @@ export async function POST(request: Request) {
   }
 
   try {
-    const current = await loadExperiences(experienceFilePath(dir));
-    const before = current.length;
-    const plan = planMerge(mode === "replace" ? [] : current, rows);
-    const summary = { ...summarize(plan), skippedInvalid: plan.skippedInvalid + skippedInvalid };
-
     if (body.dryRun === true) {
+      // Preview only: read the store and report the plan without writing.
+      const current = await loadExperiences(experienceFilePath(dir));
+      const plan = planMerge(mode === "replace" ? [] : current, rows);
       return NextResponse.json({
         dryRun: true,
         mode,
-        ...summary,
-        before,
+        ...summarize(plan),
+        skippedInvalid: plan.skippedInvalid + skippedInvalid,
+        before: current.length,
         after: plan.next.length,
       });
     }
-
-    const archivedTo = await withStoreLock(dir, async () => {
+    // Plan *inside* the store lock: computing it before taking the lock read a
+    // stale store, so an experience written in between was silently overwritten
+    // by `rewriteExperiences(plan.next)`.
+    const outcome = await withStoreLock(dir, async () => {
+      const current = await loadExperiences(experienceFilePath(dir));
+      const plan = planMerge(mode === "replace" ? [] : current, rows);
       const snapshot = mode === "replace" ? await snapshotStore(dir, now) : undefined;
       await rewriteExperiences(experienceFilePath(dir), plan.next);
-      return snapshot;
+      return { before: current.length, plan, snapshot };
     });
 
     return NextResponse.json({
       dryRun: false,
       mode,
-      ...summary,
-      before,
-      after: plan.next.length,
-      ...(archivedTo === undefined ? {} : { archivedTo }),
+      ...summarize(outcome.plan),
+      skippedInvalid: outcome.plan.skippedInvalid + skippedInvalid,
+      before: outcome.before,
+      after: outcome.plan.next.length,
+      ...(outcome.snapshot === undefined ? {} : { archivedTo: outcome.snapshot }),
     });
   } catch (error) {
     return errorResponse(error instanceof Error ? error.message : String(error), 500);

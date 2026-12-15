@@ -728,6 +728,35 @@ no roadmap.
 
 ## Change log
 
+- 2026-12-15 — **third-opinion audit, all severities fixed** (user-directed "按严重→高危→中危→低危
+  全部修复", same no-regression constraint). Three high, three medium and five low defects, all on
+  the default harness path or the store write paths:
+  (high 1) `GET /api/rsi/improvements` called the vendored `readApplied` on every `applied.json`,
+  whose parse error on the harness shape `{ at, components }` turned both the list and the detail
+  into **500** after any harness promotion — harness ids now read through `readHarnessApplied`.
+  (high 2) a harness round could not be rolled back through `POST /api/rsi { rollback }`: explicit
+  `harness-*` ids were rejected by `validateImprovementId`, and `appliedRecordsFor` required every
+  component path inside `cwd`, excluding the shared `recall-prompt.md`/`tool-policy.json` (RSI data
+  dir) and global-scope skills — records now scope by recorded `cwd` (path fallback for old
+  records), explicit ids accept `harness-*`, and ownership accepts project, skills root and shared
+  RSI files. (high 3) retry replay built `RuleContext` without `skillCwd`/`skillsRoot`, so
+  `generate_skill`/`improve` replays wrote to the wrong directory — both are derived from
+  `rsi-config.json` exactly like the original round. (medium 1) import planned outside the store
+  lock and overwrote concurrent experience writes — plan + snapshot + rewrite now share one lock
+  (dry-run stays read-only). (medium 2) backfill held the eval store lock (30s stale / 10s wait)
+  while copying fixture files — copies now happen outside the lock; the lock covers a fresh read
+  and rewrite of only the exact planned line. (medium 3) lineage champion came from vendored
+  `findLastApplied`, which only knows `imp_*`, so harness rounds never became champion —
+  `findLastAppliedRecord` reads both shapes and skips rolled-back records. Low: dry/proposal-only
+  rounds no longer write (`ensureProjectSkill`, `ensureSeedSkill`, `ensureTraceEvals`);
+  `writeSealedLock` is atomic via `replaceFileAtomicSync` and `PUT /api/rsi/evals { freeze }` runs
+  under `withEvalStoreLock`; a budget-truncated noise control loop is reported (`noiseControlNote`)
+  instead of silently reporting σ=0; `settleFeedback` plans/applies/append under `withStoreLock`;
+  `rotateIfLarge` overwrites a stale `.rotating` file. New regression tests across the route,
+  genealogy, feedback, sealed-lock, autolearn-retry, autolearn-events, harness and improvements
+  route suites; `lib/rsi-*.test.mjs` + `app/api/rsi/**` **653/653**, `scripts/rsi-*.test.mjs` 9/9,
+  `npx tsc --noEmit` clean, `npm run lint` exit 0, `rsi:sync:check` still *28 files, 9 patches*
+  (zero vendored changes).
 - 2026-12-14 — **second-opinion audit, all severities fixed** (user-directed "按严重/高危/中危/低危
   全部修复", with the hard constraint that no existing behavior may regress). Six real defects, none
   of them new features — every one is a case where the loop could *look* like it worked:

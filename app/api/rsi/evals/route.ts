@@ -6,6 +6,7 @@ import {
 	readEvalStore,
 	readSealedIntegrity,
 	solidifySessionIntoEvalDetailed,
+	withEvalStoreLock,
 } from "@/lib/rsi-eval-ingest";
 import { freezeSealed, SealedFrozenError } from "@/lib/rsi-sealed-lock";
 import {
@@ -240,13 +241,21 @@ export async function PUT(req: Request) {
 	if (!isRecord(body) || body.action !== "freeze") return errorResponse("Unknown action");
 	try {
 		const dir = rsiDir();
-		const store = await readEvalStore(dir);
-		// Freezing an empty set because the file is unreadable would launder a
-		// broken evaluator: refuse and report the parse error instead.
-		if (store.error !== undefined) {
-			return errorResponse(`cannot freeze a sealed set that cannot be read: ${store.error}`, 409);
+		// Read and freeze in the same critical section as every other eval store
+		// writer: a concurrent append between the read and the lock write left the
+		// new sealed case on disk but out of the lock (unfrozen), and the next
+		// append or integrity check could not tell it from tampering.
+		const unreadable = await withEvalStoreLock(dir, async () => {
+			const store = await readEvalStore(dir);
+			// Freezing an empty set because the file is unreadable would launder a
+			// broken evaluator: refuse and report the parse error instead.
+			if (store.error !== undefined) return store.error;
+			await freezeSealed(dir, store.tasks);
+			return undefined;
+		});
+		if (unreadable !== undefined) {
+			return errorResponse(`cannot freeze a sealed set that cannot be read: ${unreadable}`, 409);
 		}
-		await freezeSealed(dir, store.tasks);
 		return NextResponse.json({ sealed: await sealedView(dir) });
 	} catch (error) {
 		if (error instanceof SealedFrozenError) return errorResponse(error.message, 403);

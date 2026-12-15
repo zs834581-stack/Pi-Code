@@ -281,6 +281,20 @@ unaffected — all of it is fork glue.
   an error, not a "no gain". The held-out exam follows the same rule with the extra care its 0.02
   margin needs: unless every sealed case ran in both arms, `sealedScore` is left unmeasured (no
   `examDrop`, no meta settle) and the reason says the exam was not fully replayed.
+  **Third audit closure.** (1) API rollback accepts an explicit `harness-*` id and scopes a harness
+  record by its recorded `cwd` (shared `recall-prompt.md`/`tool-policy.json` in the RSI data dir and
+  global-scope skills no longer hide a harness promotion from the default rollback; older records
+  without `cwd` fall back to paths inside the project/skills root/shared files). (2)
+  `GET /api/rsi/improvements` reads harness `applied.json` through its own shape instead of the
+  vendored `readApplied` (which threw and made list/detail 500). (3) retry replay re-derives
+  `skillCwd`/`skillsRoot` from `rsi-config.json` like the original round. (4) dry/proposal-only
+  rounds no longer write: `ensureProjectSkill`, `ensureSeedSkill` seeding and `ensureTraceEvals` are
+  writing-round only. (5) `settleFeedback` plans, applies and appends its ledger under
+  `withStoreLock`; `writeSealedLock` uses `replaceFileAtomicSync` and `PUT /api/rsi/evals { freeze }`
+  runs under `withEvalStoreLock`. (6) `rotateIfLarge` overwrites a stale `.rotating` file rather
+  than appending to it. (7) a noise control loop truncated below `controlRuns` is reported in
+  `gateReason` (no longer silently σ=0). (8) `POST /api/rsi/import` computes its merge plan inside
+  `withStoreLock`, so a concurrent experience write is not overwritten by a stale plan.
 
 ## Round hygiene — what a round is allowed to spend its budget on (2026-12-01)
 
@@ -473,7 +487,9 @@ undermined by a later mutation or from being a disconnected overwrite. Done in o
   (recovered from the backfill's `.bak-*`) hashes exactly to the frozen entry. It restores the bytes the
   lock already vouches for instead of re-freezing, because re-freezing is the attack the lock exists to
   stop. Every eval-store rewrite — append, delete, split promotion, backfill — takes the same
-  `withEvalStoreLock`, so two of them can no longer publish over each other.
+  `withEvalStoreLock`, so two of them can no longer publish over each other. The backfill's slow
+  part (copying up to thousands of source files) runs **outside** the lock; only its short rewrite
+  holds the lock, re-reading the file and replacing just the exact line that was planned.
   Zero vendored-tree changes — `rsi:sync:check` stays *28 files, 9 patches*.
 - **R12 — declared mutation surface + guardrails.** `lib/rsi-guardrail.ts` bounds the candidate to a
   declared surface (default: the managed block `<!--rsi:begin-->` … `<!--rsi:end-->`) via `checkSurface`,
@@ -484,7 +500,8 @@ undermined by a later mutation or from being a disconnected overwrite. Done in o
   `lib/pi-rsi/improve/gate.ts`.
 - **R11 — candidate genealogy + parent selection.** `lib/rsi-genealogy.ts` keeps `<rsiDir>/lineage.json`:
   every run is a node with an optional `parentId`, applied runs receive an incrementing skill `version`,
-  the current champion is derived from `findLastApplied`, and `lineageTree` builds the evolution forest
+  the current champion is derived from `findLastAppliedRecord` (both legacy `imp_*` and harness
+  `{ at, components }` shapes, rolled-back records excluded), and `lineageTree` builds the evolution forest
   (cycle-safe). A new run can branch from a selected parent: `lib/rsi-improve-service.ts` reads the
   parent's `candidate.md` and passes it as the next candidate's baseline. `app/api/rsi/lineage` serves the
   view; `components/RsiImprovementsSection.tsx` renders the evolution tree and a per-report parent block;

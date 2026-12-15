@@ -660,6 +660,18 @@ export function planScoringBudget(input: {
 	};
 }
 
+/**
+ * Report a noise-floor control loop that did not get all its runs.
+ *
+ * `measureStddev` of 0–1 samples is silently 0, which drops the floor to the
+ * fixed `noise.delta` with no trace in the report. The shortfall is stated
+ * here so a truncated round cannot look like a fully measured one.
+ */
+export function noiseControlNote(measured: number, configured: number): string {
+	if (configured <= 0 || measured >= configured) return "";
+	return `; noise floor from ${measured}/${configured} control run(s) (replay budget truncated${measured < 2 ? "; falling back to noise.delta" : ""})`;
+}
+
 function summarize(
 	details: Readonly<Record<string, CaseDetail>>,
 	tasks: number,
@@ -985,7 +997,11 @@ export async function runHarnessImprovement(
 	// which silently leaves the round targeting only the recall prompt — how 36
 	// rounds ended up rewriting one empty file. Seed it once, if the component is
 	// enabled and the project has no managed skill yet.
-	if (settings.components.some((component) => component.kind === "skill" && component.enabled !== false)) {
+	if (
+		options.dryRun !== true &&
+		options.proposalOnly !== true &&
+		settings.components.some((component) => component.kind === "skill" && component.enabled !== false)
+	) {
 		try {
 			await ensureProjectSkill({
 			cwd: options.cwd,
@@ -1329,7 +1345,7 @@ export async function runHarnessImprovement(
 	// filter below never fired, and three wildcard cases stayed in the pool —
 	// passing for both arms, consuming the case budget, and holding `wins` at 0
 	// by construction.
-	if (deps.trace === true) {
+	if (deps.trace === true && options.dryRun !== true && options.proposalOnly !== true) {
 		try {
 			const items = await discoverContract({ cwd: options.cwd, epoch: await contractEpoch(options.rsiDir) });
 			await ensureTraceEvals(options.rsiDir, traceInputFromContract(items, options.cwd));
@@ -1487,6 +1503,7 @@ export async function runHarnessImprovement(
 	const best = await readBestScore(options.rsiDir);
 	let calls = 0;
 	let stddev = 0;
+	let noiseNote = "";
 
 	// 1 + 5 — before scoring: no replay budget is spent on a leaking or
 	// over-broad candidate.
@@ -1754,6 +1771,7 @@ export async function runHarnessImprovement(
 			if (calls >= options.config.maxCalls) break;
 		}
 		stddev = measureStddev(controlRates);
+		noiseNote = noiseControlNote(controlRates.length, settings.noise.controlRuns);
 	}
 
 	let sealedScore: number | undefined;
@@ -1845,7 +1863,7 @@ export async function runHarnessImprovement(
 			? `eval set load failed: ${evalLoadError}`
 			: timedOut
 				? `total timeout after ${options.config.totalTimeoutMs}ms`
-				: `${examDropReason ?? gate.reason}${admissionNote(admission)}${holdoutNote(holdout, options.sealedFloor)}${unmeasuredNote}${sealedNote}${strengthNote(proposal.strength)}${proposal.contractRestored ? "; contract block restored (pipeline-owned)" : ""}`,
+				: `${examDropReason ?? gate.reason}${admissionNote(admission)}${holdoutNote(holdout, options.sealedFloor)}${unmeasuredNote}${noiseNote}${sealedNote}${strengthNote(proposal.strength)}${proposal.contractRestored ? "; contract block restored (pipeline-owned)" : ""}`,
 		...(proposal.contractRestored ? { contractRestored: true } : {}),
 		...(holdout === undefined ? {} : {
 			holdout: {

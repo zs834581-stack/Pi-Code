@@ -13,7 +13,7 @@
  * file is small, append-only, and rotated by size: it answers "why not" and
  * "when last", which is the whole point.
  */
-import { appendFile, mkdir, readFile, rename, stat } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export const AUTOLEARN_EVENTS_FILE = "auto-learn-events.jsonl";
@@ -70,7 +70,9 @@ async function rotateIfLarge(path: string): Promise<void> {
 	const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
 	if (lines.length <= KEEP_LINES) return;
 	const kept = `${lines.slice(-KEEP_LINES).join("\n")}\n`;
-	await appendFile(`${path}.rotating`, kept, "utf8");
+	// Overwrite, never append: a `.rotating` file left by a crash mid-rotation
+	// would otherwise be kept in front of the new tail, duplicating old lines.
+	await writeFile(`${path}.rotating`, kept, "utf8");
 	await rename(`${path}.rotating`, path).catch(() => undefined);
 }
 

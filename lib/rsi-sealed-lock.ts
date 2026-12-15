@@ -1,5 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { replaceFileAtomicSync } from "./atomic-file.ts";
 import { hashText } from "./pi-rsi/improve/skill-block.ts";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
 import type { CheckedTask } from "./rsi-eval-partial.ts";
@@ -114,7 +115,9 @@ export async function readSealedLock(dir: string): Promise<SealedLock | undefine
 export async function writeSealedLock(dir: string, lock: SealedLock): Promise<void> {
 	const path = sealedLockPath(dir);
 	await mkdir(join(dir, "evals"), { recursive: true });
-	await writeFile(path, `${JSON.stringify(lock, null, 2)}\n`, "utf8");
+	// Atomic replace: a truncated lock reads as "no lock" (freezeSealed would
+	// then accept any tampered set as fresh, and integrity would look unfrozen).
+	replaceFileAtomicSync(path, `${JSON.stringify(lock, null, 2)}\n`);
 }
 
 export interface SealedViolation {
