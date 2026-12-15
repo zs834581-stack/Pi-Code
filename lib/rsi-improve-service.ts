@@ -327,7 +327,13 @@ async function ratchetContractEpoch(
  * (`minAbsoluteGain`, `maxRegressions`, `minRuns`) are never relaxed — see
  * `rsi-gate-auto.ts`. Best-effort: a read failure leaves the configured policy.
  */
-async function calibrateGateForStore(dir: string, improve: ImproveConfig): Promise<GateCalibration> {
+async function calibrateGateForStore(
+	dir: string,
+	improve: ImproveConfig,
+	/** Observation rounds still need the fitted gate to grade, but must not
+	 * append an audit line that changes the store they are measuring. */
+	record: boolean,
+): Promise<GateCalibration> {
 	try {
 		const tasks = dedupeEvalTasks(await listEvalTasksSafe(dir));
 		const sealed = tasks.filter((task) => task.split === "sealed").length;
@@ -338,7 +344,7 @@ async function calibrateGateForStore(dir: string, improve: ImproveConfig): Promi
 		const budget = Math.max(1, improve.maxTasks);
 		const gateTasks = Math.max(0, Math.min(feedback, Math.max(budget, sealed) - sealed));
 		const calibration = calibrateGate({ policy: improve.gate, gateTasks });
-		if (calibration.adjusted) {
+		if (calibration.adjusted && record) {
 			void appendGateCalibration(dir, { ...calibration, at: new Date().toISOString() });
 		}
 		return calibration;
@@ -393,6 +399,11 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	}
 
 	const settings = effectiveRsiSettings(options.dir);
+	// A proposal-only or dry round is an observation of the current store. It
+	// grades with the same fitted gate as a writing round, but must leave every
+	// downstream input (gate audit, contract epoch, feedback weights, lineage)
+	// byte-identical. All such writes are gated by this single flag.
+	const writing = options.proposalOnly !== true && options.dryRun !== true;
 	// One skills root for the whole round: generation, contract discovery,
 	// harness discovery and the legacy improver must all target the same place.
 	// `skillScope: global` moves the entire loop to the user-level skills dir so
@@ -484,7 +495,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	// pool that actually exists. A small project no longer needs a human to edit
 	// thresholds before anything can be promoted; a too-small pool (< 5) still
 	// keeps the configured bar and waits for the automatic solidify rule.
-	const gate = await calibrateGateForStore(options.dir, settings.improve);
+	const gate = await calibrateGateForStore(options.dir, settings.improve, writing);
 	// `minWinFraction` is a fraction of all scored cases, and most of them are
 	// replay-consistency assertions no skill edit can move. Apply the same intent
 	// to the addressable set, or the required win count is unreachable by
@@ -616,8 +627,11 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		const anonymousIndex = last === undefined ? -1 : selectBestAnonymously(
 			reports.map((report) => ({ score: report.report?.score ?? 0 })),
 		);
+		// Advancing the contract epoch feeds a *different* contract into the next
+		// round. An observation must measure the current one, not silently promote
+		// the ladder it is supposed to be grading.
 		const ratchet =
-			last?.report === undefined
+			!writing || last?.report === undefined
 				? { epoch: 0, advanced: false, headroom: 0, required: 0 }
 				: await ratchetContractEpoch(options.dir, last.report.summary, improve.gate).catch(() => ({
 						epoch: 0,
@@ -634,11 +648,13 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 			policy: effectiveGate,
 			history: meta.records,
 			last,
-			writing: options.proposalOnly !== true && options.dryRun !== true,
-		}).catch(() => "");
+		writing,
+	}).catch(() => "");
 		// The only edge from evidence back into the store: a lesson the rounds
 		// proved or dropped changes how likely it is to be recalled next time.
-		await settleFeedback(options.dir).catch(() => ({ applied: [], skipped: 0 }));
+		// An observation rewrites experience weights and the feedback ledger,
+		// which changes what the *next* round recalls — keep it writing-only.
+		if (writing) await settleFeedback(options.dir).catch(() => ({ applied: [], skipped: 0 }));
 		return {
 			// The harness result already distinguishes a completed observation
 			// round from a gate rejection; `promoted` alone turned proposal-only
@@ -745,7 +761,10 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 
 	// R11 — genealogy is bookkeeping: record every run that produced a report,
 	// assign skill versions to applied ones, and never let it fail the improve.
-	if (outcome.report !== undefined) {
+	// Observation rounds still get their report under `improvements/<id>/`; they
+	// must not add a lineage node (the regression detectors read the latest
+	// promotion from it) while claiming to change nothing.
+	if (writing && outcome.report !== undefined) {
 		try {
 			await recordLineage(options.dir, {
 				id: outcome.report.id,
@@ -760,7 +779,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		}
 	}
 
-	await settleFeedback(options.dir).catch(() => ({ applied: [], skipped: 0 }));
+	if (writing) await settleFeedback(options.dir).catch(() => ({ applied: [], skipped: 0 }));
 	return {
 		ok: outcome.ok,
 		status: outcome.status,

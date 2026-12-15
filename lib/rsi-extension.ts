@@ -481,18 +481,19 @@ function registerSessionWatch(pi: ExtensionAPI, dataDir: string): void {
         ...signals,
         source: "live",
       });
-      // Real-session verdict on the live prompt: judged from work, not replay.
-      // Fire-and-forget and throttled inside — the settle hook is on the critical
-      // path of every turn and must not wait on a statistics pass.
-      void maybeSettlePromptRegression({ dir: dataDir, cwd: ctx.cwd }).catch(() => {});
-      // Same verdict for the skill version. It used to wait for the next writing
-      // improve round, which without a schedule never came.
-      void maybeSettleSkillRegression({ dir: dataDir, cwd: ctx.cwd }).catch(() => {});
-      // The remaining declared components (project-rules, context, subagent,
-      // tool-policy) have no dedicated attribution, so they use the applied-run
-      // cohort detector. Rollbacks are idempotent: a run already rolled back by
-      // one of the detectors above is skipped here.
-      void maybeSettleComponentRegression({ dir: dataDir, cwd: ctx.cwd }).catch(() => {});
+      // Real-session verdicts on the live components: judged from work, not
+      // replay. Still fire-and-forget from the hook's point of view, but the
+      // three detectors run *in sequence*: one applied.json can promote skill +
+      // recall-prompt + project-rules together, so all three can select the same
+      // live run. Fired in parallel they each read the pre-rollback state and
+      // append duplicate revert/ledger entries. In sequence the later detector
+      // sees the `rolledBack` marker the first one wrote and skips it; each
+      // detector already filters that marker when picking its live run.
+      void (async () => {
+        await maybeSettlePromptRegression({ dir: dataDir, cwd: ctx.cwd }).catch(() => {});
+        await maybeSettleSkillRegression({ dir: dataDir, cwd: ctx.cwd }).catch(() => {});
+        await maybeSettleComponentRegression({ dir: dataDir, cwd: ctx.cwd }).catch(() => {});
+      })().catch(() => {});
     } catch {
       // Observation is bookkeeping: it must never break a session.
     }

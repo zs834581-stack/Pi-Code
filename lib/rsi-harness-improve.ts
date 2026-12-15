@@ -679,7 +679,11 @@ export function planScoringBudget(input: {
  */
 export function noiseControlNote(measured: number, configured: number): string {
 	if (configured <= 0 || measured >= configured) return "";
-	return `; noise floor from ${measured}/${configured} control run(s) (replay budget truncated${measured < 2 ? "; falling back to noise.delta" : ""})`;
+	// `checkNoiseFloor` treats a truncated control loop as unmeasured and blocks
+	// promotion outright. A note about "falling back to noise.delta" described a
+	// promotion path that no longer exists and contradicted the gate reason in
+	// the very same report.
+	return `; noise floor not measured: ${measured}/${configured} control run(s) completed (replay budget truncated; promotion blocked)`;
 }
 
 function summarize(
@@ -1135,7 +1139,12 @@ export async function runHarnessImprovement(
 				);
 				// A rejected round still created evidence: record the genealogy node so
 				// the lineage panel can show history and versions, not just promotions.
-				if (result.status !== "promoted") {
+				// Observation rounds are different: they promise to leave the store
+				// byte-identical, and their report.json under improvements/<id>/ is
+				// already the evidence. A lineage node would add a node to the panel
+				// (and to the next round's genealogy) for a run that changed nothing.
+				const observation = result.status === "proposal-only" || result.status === "dry-run";
+				if (result.status !== "promoted" && !observation) {
 					await recordLineage(options.rsiDir, {
 						id,
 						status,
@@ -1746,34 +1755,44 @@ export async function runHarnessImprovement(
 	// Hand the next round a fitness function it earned: every case that failed
 	// all `runCount` baseline runs becomes measured-failure evidence, and the
 	// audit line records what this round admitted, demoted and promoted.
-	try {
-		await recordMeasuredFailures(options.rsiDir, {
-			tasks: scored,
-			baselinePasses: Object.fromEntries(scored.map((task) => [task.id, baselinePasses[task.id] ?? 0])),
-			attempted: baselineScore.attempted,
-			runs: runCount,
-			improvementId: id,
-		});
-		await appendAdmissionLog(options.rsiDir, {
-			admitted: admission.admitted.length,
-			demoted: admission.demoted,
-			promoted: admission.promoted,
-		});
-		// An experience-derived case earns its claim only here: the lesson had to
-		// pass this round *and* a different case had to pass alongside it. Doing
-		// this before the verdict means the next round sees the record; doing it
-		// after a rejection would credit a lesson that did not survive scoring.
-		await settleExperienceCases({
-			dir: options.rsiDir,
-			tasks: scored,
-			passes: candidatePasses,
-			baseline: baselinePasses,
-			cited,
-			improvementId: id,
-			runs: runCount,
-		});
-	} catch {
-		// Recording evidence is never worth failing a measured round.
+	//
+	// Writing rounds only. Unlike `promoteMeasuredFailures` / `admitGateTasks`
+	// above (pure rewrites of the in-memory task list), all three calls below
+	// append to `contracts/provenance.jsonl` or `contracts/admission.jsonl`,
+	// which is exactly what the next round loads to decide which cases may
+	// gate. A proposal-only preview grades the store as it found it, so it must
+	// not leave this evidence behind. The in-memory `admission` summary is still
+	// reported — only the store writes are gated.
+	if (options.proposalOnly !== true && options.dryRun !== true) {
+		try {
+			await recordMeasuredFailures(options.rsiDir, {
+				tasks: scored,
+				baselinePasses: Object.fromEntries(scored.map((task) => [task.id, baselinePasses[task.id] ?? 0])),
+				attempted: baselineScore.attempted,
+				runs: runCount,
+				improvementId: id,
+			});
+			await appendAdmissionLog(options.rsiDir, {
+				admitted: admission.admitted.length,
+				demoted: admission.demoted,
+				promoted: admission.promoted,
+			});
+			// An experience-derived case earns its claim only here: the lesson had to
+			// pass this round *and* a different case had to pass alongside it. Doing
+			// this before the verdict means the next round sees the record; doing it
+			// after a rejection would credit a lesson that did not survive scoring.
+			await settleExperienceCases({
+				dir: options.rsiDir,
+				tasks: scored,
+				passes: candidatePasses,
+				baseline: baselinePasses,
+				cited,
+				improvementId: id,
+				runs: runCount,
+			});
+		} catch {
+			// Recording evidence is never worth failing a measured round.
+		}
 	}
 	// ② capture the task-free behavioral contrast for this measured round.
 	const contrast: BehavioralContrast = behavioralContrast(details);

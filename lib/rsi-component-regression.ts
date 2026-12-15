@@ -115,6 +115,38 @@ export async function latestAppliedComponentRun(dir: string): Promise<AppliedCom
 	return runs[0];
 }
 
+/**
+ * Every live promotion's timestamp, regardless of which component it carried.
+ * A component's post cohort must stop at the *next* promotion: a later
+ * recall-prompt or skill promotion changes the same live sessions, and a plain
+ * `at >= appliedAt` split would credit its failures to the component under test
+ * and roll back an innocent change. The baseline likewise starts after the
+ * previous promotion so the two cohorts differ by exactly this one intervention.
+ */
+export async function appliedPromotionTimes(dir: string): Promise<Array<{ id: string; at: string }>> {
+	const root = join(dir, "improvements");
+	let names: string[];
+	try {
+		names = await readdir(root);
+	} catch {
+		return [];
+	}
+	const out: Array<{ id: string; at: string }> = [];
+	for (const name of names) {
+		try {
+			const raw: unknown = JSON.parse(await readFile(join(root, name, "applied.json"), "utf8"));
+			if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+			const parsed = raw as AppliedRecordLike;
+			if (typeof parsed.id !== "string" || typeof parsed.at !== "string") continue;
+			if ("rolledBack" in parsed || "rolledBackAt" in parsed) continue;
+			out.push({ id: parsed.id, at: parsed.at });
+		} catch {
+			continue;
+		}
+	}
+	return out;
+}
+
 export interface ComponentRegressionVerdict {
 	/** `insufficient` means the loop cannot tell, not that the change was verified. */
 	action: "none" | "rollback" | "insufficient";
@@ -174,13 +206,27 @@ export async function detectComponentRegression(dir: string): Promise<ComponentR
 			}
 		}
 
+		// Interrupted time series: bound both cohorts by the promotions around
+		// this one. Without the upper bound, a later prompt/skill promotion's bad
+		// sessions land in `post` and this detector rolls back a component that
+		// never caused them. With it, an intervening promotion simply makes the
+		// window too short (→ insufficient), which is the safe answer.
+		const promotions = await appliedPromotionTimes(dir);
+		const later = promotions.filter((entry) => entry.at > run.appliedAt).map((entry) => entry.at).sort();
+		const earlier = promotions.filter((entry) => entry.at < run.appliedAt).map((entry) => entry.at).sort();
+		const nextAt = later[0];
+		const prevAt = earlier[earlier.length - 1];
 		const rows = latestObservations(await readObservations(dir)).filter(
 			(row) => row.toolCalls >= MIN_SESSION_CALLS,
 		);
-		const postAll = rows.filter((row) => row.at >= run.appliedAt);
+		const postAll = rows.filter(
+			(row) => row.at >= run.appliedAt && (nextAt === undefined || row.at < nextAt),
+		);
 		const model = run.model ?? modal(postAll.map((row) => row.model).filter((value): value is string => value !== undefined));
 		const baseline = rows.filter(
-			(row) => row.at < run.appliedAt && (model === undefined || row.model === model),
+			(row) => row.at < run.appliedAt
+				&& (prevAt === undefined || row.at >= prevAt)
+				&& (model === undefined || row.model === model),
 		);
 		const post = model === undefined ? postAll : postAll.filter((row) => row.model === model);
 		const baseStats = cohortStats(baseline);
