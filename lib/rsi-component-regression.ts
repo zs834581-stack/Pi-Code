@@ -19,6 +19,7 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { hashText } from "./pi-rsi/improve/skill-block.ts";
 import { projectKey } from "./rsi-project-key.ts";
+import { projectScopeCwds } from "./rsi-project-scope.ts";
 import { appendLedgerEntry, nextRound, readLedger } from "./rsi-ledger.ts";
 import { rollbackHarnessRun } from "./rsi-harness-improve.ts";
 import type { RsiHarnessConfig } from "./rsi-harness-surface.ts";
@@ -126,7 +127,7 @@ function toComponentRun(parsed: AppliedRecordLike): AppliedComponentRun | undefi
  */
 export async function latestAppliedComponentRun(
 	dir: string,
-	options: { cwd?: string } = {},
+	options: { cwd?: string; cwdAliases?: readonly string[] } = {},
 ): Promise<AppliedComponentRun | undefined> {
 	const root = join(dir, "improvements");
 	let names: string[];
@@ -151,7 +152,10 @@ export async function latestAppliedComponentRun(
 	const pool = options.cwd === undefined
 		? runs
 		: (() => {
-				const scoped = runs.filter((run) => run.cwd !== undefined && sameProject(run.cwd, options.cwd as string));
+				const aliases = [options.cwd as string, ...(options.cwdAliases ?? [])];
+				const scoped = runs.filter(
+					(run) => run.cwd !== undefined && aliases.some((alias) => sameProject(run.cwd as string, alias)),
+				);
 				return scoped.length > 0 ? scoped : runs.filter((run) => run.cwd === undefined);
 			})();
 	if (pool.length === 0) return undefined;
@@ -185,7 +189,7 @@ async function appliedComponentRunById(dir: string, improvementId: string): Prom
  */
 export async function appliedPromotionTimes(
 	dir: string,
-	options: { cwd?: string } = {},
+	options: { cwd?: string; cwdAliases?: readonly string[] } = {},
 ): Promise<Array<{ id: string; at: string }>> {
 	const root = join(dir, "improvements");
 	let names: string[];
@@ -202,7 +206,8 @@ export async function appliedPromotionTimes(
 			const parsed = raw as AppliedRecordLike;
 			if (typeof parsed.id !== "string" || typeof parsed.at !== "string") continue;
 			if ("rolledBack" in parsed || "rolledBackAt" in parsed) continue;
-			if (options.cwd !== undefined && typeof parsed.cwd === "string" && !sameProject(parsed.cwd, options.cwd)) {
+			const aliases = [options.cwd, ...(options.cwdAliases ?? [])].filter((value): value is string => value !== undefined);
+			if (options.cwd !== undefined && typeof parsed.cwd === "string" && !aliases.some((alias) => sameProject(parsed.cwd as string, alias))) {
 				const components = recordComponents(parsed.components);
 				const global = components.some((component) =>
 					component.id === "recall-prompt" ||
@@ -258,14 +263,19 @@ function modal(values: readonly string[]): string | undefined {
 /** Never throws: this runs from the settle hook, where bookkeeping must be silent. */
 export async function detectComponentRegression(
 	dir: string,
-	options: { cwd?: string } = {},
+	options: { cwd?: string; cwdAliases?: readonly string[] } = {},
 ): Promise<ComponentRegressionVerdict> {
 	try {
-		const run = await latestAppliedComponentRun(dir, options);
+		const scope = options.cwd === undefined ? [] : projectScopeCwds(dir, options.cwd);
+		const run = await latestAppliedComponentRun(dir, {
+			...options,
+			...(options.cwd === undefined ? {} : { cwdAliases: scope }),
+		});
 		if (run === undefined) {
 			return { action: "insufficient", reason: "no component promotion is live", baseline: EMPTY, post: EMPTY };
 		}
 		const project = run.cwd ?? options.cwd;
+		const aliases = project === undefined ? [] : [project, ...scope];
 		const context = { improvementId: run.improvementId };
 		for (const component of run.components) {
 			const current = await readFile(component.path, "utf8").catch(() => undefined);
@@ -286,7 +296,10 @@ export async function detectComponentRegression(
 		// sessions land in `post` and this detector rolls back a component that
 		// never caused them. With it, an intervening promotion simply makes the
 		// window too short (→ insufficient), which is the safe answer.
-		const promotions = await appliedPromotionTimes(dir, project === undefined ? {} : { cwd: project });
+		const promotions = await appliedPromotionTimes(
+			dir,
+			project === undefined ? {} : { cwd: project, cwdAliases: aliases },
+		);
 		const later = promotions.filter((entry) => entry.at > run.appliedAt).map((entry) => entry.at).sort();
 		const earlier = promotions.filter((entry) => entry.at < run.appliedAt).map((entry) => entry.at).sort();
 		const nextAt = later[0];
@@ -296,7 +309,8 @@ export async function detectComponentRegression(
 		// back a component because a different project's sessions failed).
 		const rows = latestObservations(await readObservations(dir)).filter(
 			(row) => row.toolCalls >= MIN_SESSION_CALLS
-				&& (project === undefined || (row.cwd !== undefined && sameProject(row.cwd, project))),
+				&& (project === undefined
+					|| (row.cwd !== undefined && aliases.some((alias) => sameProject(row.cwd as string, alias)))),
 		);
 		const postAll = rows.filter(
 			(row) => row.at >= run.appliedAt && (nextAt === undefined || row.at < nextAt),
@@ -460,9 +474,13 @@ export async function maybeSettleComponentRegression(options: {
 	force?: boolean;
 }): Promise<ComponentRegressionOutcome | undefined> {
 	const now = options.now ?? new Date();
+	const scope = options.cwd === undefined ? [] : projectScopeCwds(options.dir, options.cwd);
 	if (
 		options.force !== true &&
-		(await latestAppliedComponentRun(options.dir, options.cwd === undefined ? {} : { cwd: options.cwd })) === undefined
+		(await latestAppliedComponentRun(
+			options.dir,
+			options.cwd === undefined ? {} : { cwd: options.cwd, cwdAliases: scope },
+		)) === undefined
 	) return undefined;
 	const statePath = join(options.dir, COMPONENT_WATCH_STATE);
 	let state: WatchState = {};

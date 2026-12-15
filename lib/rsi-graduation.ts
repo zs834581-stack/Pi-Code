@@ -126,13 +126,20 @@ export async function readGraduations(dir: string): Promise<GraduationRecord[]> 
  */
 export function liveGraduations(
 	records: readonly GraduationRecord[],
-	filter: { cwd?: string; skill?: string } = {},
+	filter: { cwd?: string; cwds?: readonly string[]; skill?: string } = {},
 ): Map<string, GraduationRecord> {
-	const cwd = filter.cwd === undefined ? undefined : normalizeCwd(filter.cwd);
+	// `cwd` and `cwds` are one project scope: a session opened outside the
+	// configured `skillCwd` still owns the graduations recorded against that
+	// folder, so callers may pass every spelling of the project they resolved.
+	const targets = new Set<string>();
+	if (filter.cwd !== undefined) targets.add(normalizeCwd(filter.cwd));
+	for (const value of filter.cwds ?? []) {
+		if (value.length > 0) targets.add(normalizeCwd(value));
+	}
 	const live = new Map<string, GraduationRecord>();
 	for (const record of records) {
 		if (record.state !== "live") continue;
-		if (cwd !== undefined && normalizeCwd(record.cwd) !== cwd) continue;
+		if (targets.size > 0 && !targets.has(normalizeCwd(record.cwd))) continue;
 		if (filter.skill !== undefined && record.skill !== filter.skill) continue;
 		live.set(record.experienceId, record);
 	}

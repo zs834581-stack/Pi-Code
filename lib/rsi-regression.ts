@@ -38,7 +38,7 @@ import { readReuse } from "./rsi-reuse.ts";
 import { liveGraduations, readGraduations } from "./rsi-graduation.ts";
 import { rollbackHarnessRun } from "./rsi-harness-improve.ts";
 import { blockInProject } from "./rsi-scope.ts";
-import { projectKey } from "./rsi-project-key.ts";
+import { effectiveProjectCwd, inProjectScope, projectScopeCwds } from "./rsi-project-scope.ts";
 import type { RsiHarnessConfig } from "./rsi-harness-surface.ts";
 
 /** Two independent failures: one is an unlucky session, two are a pattern. */
@@ -89,7 +89,7 @@ function skillComponent(record: AppliedRecordLike): { path: string; hash: string
  */
 export async function latestAppliedSkillRun(
 	dir: string,
-	options: { cwd?: string } = {},
+	options: { cwd?: string; cwdAliases?: readonly string[] } = {},
 ): Promise<AppliedSkillRun | undefined> {
 	const root = join(dir, "improvements");
 	let names: string[];
@@ -135,8 +135,8 @@ export async function latestAppliedSkillRun(
 	const pool = options.cwd === undefined
 		? runs
 		: (() => {
-				const target = projectKey(options.cwd as string);
-				const scoped = runs.filter((run) => run.cwd !== undefined && projectKey(run.cwd) === target);
+				const aliases = [options.cwd as string, ...(options.cwdAliases ?? [])];
+				const scoped = runs.filter((run) => run.cwd !== undefined && inProjectScope(run.cwd, aliases));
 				return scoped.length > 0 ? scoped : runs.filter((run) => run.cwd === undefined);
 			})();
 	if (pool.length === 0) return undefined;
@@ -178,14 +178,15 @@ export async function detectSkillRegression(
 	dir: string,
 	options: { cwd: string; now?: Date; minFailedSessions?: number },
 ): Promise<RegressionFinding | undefined> {
-	const run = await latestAppliedSkillRun(dir, { cwd: options.cwd });
+	const scope = projectScopeCwds(dir, options.cwd);
+	const run = await latestAppliedSkillRun(dir, { cwd: options.cwd, cwdAliases: scope });
 	if (run === undefined) return undefined;
 	const [reuse, recall, graduations] = await Promise.all([
 		readReuse(dir).catch(() => []),
 		readRecallEvents(dir).catch(() => []),
 		readGraduations(dir).catch(() => []),
 	]);
-	const lessons = new Set(liveGraduations(graduations, { cwd: options.cwd, skill: run.skill }).keys());
+	const lessons = new Set(liveGraduations(graduations, { cwds: scope, skill: run.skill }).keys());
 	if (lessons.size === 0) return undefined;
 	const implicated = new Set(
 		recall
@@ -240,10 +241,11 @@ export async function settleSkillRegression(options: {
 				finding,
 			};
 		}
+		const projectCwd = finding.run.cwd ?? effectiveProjectCwd(options.dir, options.cwd);
 		const rolled = await rollbackHarnessRun({
 			rsiDir: options.dir,
 			improvementId: finding.run.improvementId,
-			cwd: options.cwd,
+			cwd: projectCwd,
 			...(options.harness === undefined ? {} : { harness: options.harness }),
 		});
 		if (!rolled.ok) return { rolledBack: false, reason: `rollback failed: ${rolled.reason}`, finding };
@@ -255,7 +257,7 @@ export async function settleSkillRegression(options: {
 		// workspace may still profit from it, and one project's failure is not
 		// evidence about the lesson's truth.
 		await blockInProject(options.dir, {
-			cwd: options.cwd,
+			cwd: effectiveProjectCwd(options.dir, options.cwd),
 			experienceIds: finding.lessons,
 			reason,
 			now: at,
@@ -308,7 +310,8 @@ export async function maybeSettleSkillRegression(options: {
 }): Promise<RegressionOutcome | undefined> {
 	const now = options.now ?? new Date();
 	// Nothing is live, so there is nothing to check and nothing to write.
-	if (options.force !== true && (await latestAppliedSkillRun(options.dir, { cwd: options.cwd })) === undefined) return undefined;
+	const scope = projectScopeCwds(options.dir, options.cwd);
+	if (options.force !== true && (await latestAppliedSkillRun(options.dir, { cwd: options.cwd, cwdAliases: scope })) === undefined) return undefined;
 	const statePath = join(options.dir, SKILL_WATCH_STATE);
 	let state: { lastCheckedAt?: string; reuse?: number } = {};
 	try {

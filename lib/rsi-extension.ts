@@ -660,7 +660,9 @@ function registerAutoLearn(
             // failed unattended round. Persist it instead of silently dropping
             // it, so the status report can explain a missing ledger entry.
             try {
-              recordAutoLearnOutcome(dataDir, rule.id, { status: "error", summary: message }, new Date(), undefined, cwd);
+              // Same guardrail scope the rule itself is keyed by: `skillCwd`
+              // redirects the work of every session into one project folder.
+              recordAutoLearnOutcome(dataDir, rule.id, { status: "error", summary: message }, new Date(), undefined, skillCwd ?? cwd);
             } catch {
               // Auto-learn must never surface as a session error.
             }

@@ -12,6 +12,7 @@
 import { dedupeEvalTasks, hasEvalTasks, listEvalTasksSafe } from "./rsi-eval-ingest";
 import { effectiveRsiSettings, skillsRootFor } from "./rsi-config";
 import {
+	autoLearnScopeCwd,
 	executeAutoLearnAction,
 	isAutoLearnFailure,
 	isPermanentAutoLearnMessage,
@@ -253,21 +254,6 @@ export async function drainAutoLearnRetries(
 			}
 		},
 		run: async (job) => {
-			if (disabled.has(job.rule.id)) {
-				// The operator turned the rule off: do not resurrect it from a
-				// stale queue entry, but keep the status line honest.
-				recordOutcome(dir, job.rule.id, {
-					status: "skipped",
-					summary: "rule disabled; dropped from retry queue",
-				}, deps, job.cwd);
-				return;
-			}
-			let hasEvals = false;
-			try {
-				hasEvals = await evalSource(dir);
-			} catch {
-				// The action itself will report the eval problem if it matters.
-			}
 			// Re-derive the same skill context the original round had: a replay
 			// without `skillCwd`/`skillsRoot` writes `generate_skill` into the
 			// project's `.pi/skills` (a duplicate) and runs `improve` against the
@@ -281,6 +267,22 @@ export async function drainAutoLearnRetries(
 				skillsRoot = skillsRootFor(jobCwd, file);
 			} catch {
 				// Unreadable config falls back to the session cwd defaults.
+			}
+			const scopeCwd = autoLearnScopeCwd(jobCwd, skillCwd);
+			if (disabled.has(job.rule.id)) {
+				// The operator turned the rule off: do not resurrect it from a
+				// stale queue entry, but keep the status line honest.
+				recordOutcome(dir, job.rule.id, {
+					status: "skipped",
+					summary: "rule disabled; dropped from retry queue",
+				}, deps, scopeCwd);
+				return;
+			}
+			let hasEvals = false;
+			try {
+				hasEvals = await evalSource(dir);
+			} catch {
+				// The action itself will report the eval problem if it matters.
 			}
 			const ctx: RuleContext = {
 				dir,
@@ -298,7 +300,7 @@ export async function drainAutoLearnRetries(
 				const outcome = summarizeAutoLearnOutcome(detail);
 				throw new Error(`${outcome.status}: ${outcome.summary}`);
 			}
-			recordOutcome(dir, job.rule.id, summarizeAutoLearnOutcome(detail), deps, job.cwd);
+			recordOutcome(dir, job.rule.id, summarizeAutoLearnOutcome(detail), deps, scopeCwd);
 		},
 	});
 }

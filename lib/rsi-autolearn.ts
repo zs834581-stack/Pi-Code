@@ -208,10 +208,11 @@ export function evaluateRule(
 	// The bare rule id is still consulted as a migration floor: entries written
 	// before the split carry a `lastRunAt` that no longer advances, so it blocks
 	// at most one extra window after the upgrade instead of double-running.
-	const scoped = state[autoLearnStateKey(rule.id, ctx.cwd)];
+	const scopeCwd = autoLearnScopeCwd(ctx.cwd, ctx.skillCwd);
+	const scoped = state[autoLearnStateKey(rule.id, scopeCwd)];
 	// A capability budget is shared across rules that do the same work; the count
 	// below stays per rule, so two improve rules still get their own daily caps.
-	const shared = state[autoLearnCooldownKey(rule.id, rule.action, ctx.cwd)];
+	const shared = state[autoLearnCooldownKey(rule.id, rule.action, scopeCwd)];
 	const legacy = state[rule.id];
 	const lastRunAt = newestIso(scoped?.lastRunAt, shared?.lastRunAt, legacy?.lastRunAt);
 	if (lastRunAt !== undefined) {
@@ -261,6 +262,19 @@ const SHARED_COOLDOWN_ACTIONS: ReadonlySet<RsiAutoLearnAction> = new Set<RsiAuto
 
 export function autoLearnCooldownKey(ruleId: string, action: RsiAutoLearnAction, cwd: string): string {
 	return SHARED_COOLDOWN_ACTIONS.has(action) ? `improve@${projectKey(cwd)}` : autoLearnStateKey(ruleId, cwd);
+}
+
+/**
+ * The project folder a rule's guardrail state and shared cooldown are keyed by.
+ *
+ * `skillCwd` redirects the work of every session into one project skill folder.
+ * Keying the budget by the session cwd spent a fresh 30-round window for each
+ * folder those sessions happened to be opened in, while all of them wrote the
+ * same skill.
+ */
+export function autoLearnScopeCwd(cwd: string, skillCwd?: string): string {
+	const configured = skillCwd?.trim();
+	return configured !== undefined && configured.length > 0 ? configured : cwd;
 }
 
 function newestIso(...values: Array<string | undefined>): string | undefined {
@@ -509,7 +523,8 @@ export function recordAutoLearnOutcome(
 }
 
 function recordRun(state: AutoLearnState, rule: RsiAutoLearnRule, ctx: RuleContext): void {
-	const key = autoLearnStateKey(rule.id, ctx.cwd);
+	const scopeCwd = autoLearnScopeCwd(ctx.cwd, ctx.skillCwd);
+	const key = autoLearnStateKey(rule.id, scopeCwd);
 	const day = dayKey(ctx.now);
 	const at = ctx.now.toISOString();
 	const prev = state[key];
@@ -519,7 +534,7 @@ function recordRun(state: AutoLearnState, rule: RsiAutoLearnRule, ctx: RuleConte
 	// Stamp the shared window too, so the *other* rule that spends the same
 	// capability sees this run. Its own entry keeps the per-rule count (and the
 	// `lastRunAt` the status report reads), which is why both are written.
-	const sharedKey = autoLearnCooldownKey(rule.id, rule.action, ctx.cwd);
+	const sharedKey = autoLearnCooldownKey(rule.id, rule.action, scopeCwd);
 	if (sharedKey === key) return;
 	state[sharedKey] = { ...(state[sharedKey] ?? {}), lastRunAt: at };
 }
@@ -550,7 +565,7 @@ export async function runAutoLearnRule(
 	// including a rejection or an error — must be visible to the status report.
 	const result: AutoLearnActionResult = { ran: true, detail };
 	try {
-		recordAutoLearnOutcome(ctx.dir, rule.id, summarizeAutoLearnOutcome(detail), new Date(), deps, ctx.cwd);
+		recordAutoLearnOutcome(ctx.dir, rule.id, summarizeAutoLearnOutcome(detail), new Date(), deps, autoLearnScopeCwd(ctx.cwd, ctx.skillCwd));
 	} catch {
 		// Auto-learn must never surface as a session error.
 	}

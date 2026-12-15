@@ -14,7 +14,7 @@
  *  - every write is atomic and backed up so a promotion can be rolled back.
  */
 
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import {
 	findManagedBlock,
@@ -290,6 +290,21 @@ async function singleProjectSkill(cwd: string, skillsRoot?: string): Promise<str
 	return blocked.length === 1 ? blocked[0] : undefined;
 }
 
+/**
+ * `isInside` over resolved paths, with a realpath fallback: `resolveSkill`
+ * returns the realpath of the skill file, and a skills root reached through a
+ * symlink (macOS `/tmp` → `/private/tmp`, linked home dirs) would otherwise
+ * look like the file escaped the root.
+ */
+async function contained(root: string, path: string): Promise<boolean> {
+	if (isInside(root, path)) return true;
+	try {
+		return isInside(await realpath(root), await realpath(path));
+	} catch {
+		return false;
+	}
+}
+
 export async function resolveHarnessSurface(options: {
 	cwd: string;
 	rsiDir: string;
@@ -302,6 +317,11 @@ export async function resolveHarnessSurface(options: {
 	const skipped: string[] = [];
 	const cwd = resolve(options.cwd);
 	const rsiDir = resolve(options.rsiDir);
+	// A skill may live outside the project folder: `skillScope: "global"` uses the
+	// user-level skills dir and an explicit `skillsRoot` can point anywhere. The
+	// surface used to bound every component by `cwd`, which silently skipped the
+	// skill component in both cases and left the round rewriting only the prompt.
+	const skillRoot = options.skillsRoot ?? join(cwd, ".pi", "skills");
 
 	for (const raw of settings.components) {
 		const kind = raw.kind ?? "context";
@@ -311,7 +331,7 @@ export async function resolveHarnessSurface(options: {
 			continue;
 		}
 		const rsiKind = kind === "recall-prompt" || kind === "tool-policy";
-		const root = rsiKind ? rsiDir : cwd;
+		const root = rsiKind ? rsiDir : kind === "skill" ? skillRoot : cwd;
 		let path: string | undefined;
 		try {
 			if (kind === "skill") {
@@ -353,7 +373,7 @@ export async function resolveHarnessSurface(options: {
 		}
 		if (
 			path === undefined
-			|| !isInside(root, path)
+			|| !(await contained(root, path))
 			|| FORBIDDEN.test(path)
 			|| (rsiKind && (FORBIDDEN_RSI.test(path) || /\.approved$/i.test(path)))
 			|| !(await isLiveTarget(kind, cwd, rsiDir, path))

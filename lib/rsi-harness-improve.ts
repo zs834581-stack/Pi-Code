@@ -56,6 +56,7 @@ import {
 } from "./rsi-eval-provenance.ts";
 import { ensureProjectSkill } from "./rsi-skill-gen.ts";
 import { settleExperienceCases } from "./rsi-experience-case.ts";
+import { readRsiFileConfig, skillsRootFor } from "./rsi-config.ts";
 import { loadExperiences, experienceFilePath } from "./pi-rsi/store.ts";
 import { experienceContext, routeExperience } from "./rsi-route.ts";
 import { parseExperienceCitations, recordAttribution, skillFolderName, type AttributionTriple } from "./rsi-attribution.ts";
@@ -1054,6 +1055,11 @@ export async function runHarnessImprovement(
 	options: HarnessImproveOptions,
 ): Promise<HarnessImproveResult> {
 	const settings: HarnessSettings = resolveHarnessSettings(options.harness);
+	// One skills root for the whole round: explicit override, else resolved from
+	// `skillScope`/`skillCwd`. Entry points that pass no override (the CLI round
+	// script) used to resolve the skill against `<cwd>/.pi/skills` even under
+	// global scope, which skipped the skill arm and rewrote only the prompt.
+	const skillsRoot = options.skillsRoot ?? skillsRootFor(options.cwd, readRsiFileConfig(options.rsiDir));
 	// Observation rounds (proposal-only / dry-run) measure without mutating the
 	// store they are graded on. Any write outside the round's own evidence
 	// directory is gated by this flag.
@@ -1069,10 +1075,10 @@ export async function runHarnessImprovement(
 	) {
 		try {
 			await ensureProjectSkill({
-			cwd: options.cwd,
-			dir: options.rsiDir,
-			...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
-		});
+				cwd: options.cwd,
+				dir: options.rsiDir,
+				skillsRoot,
+			});
 		} catch {
 			// A read-only project still reports "no writable components" below.
 		}
@@ -1221,7 +1227,7 @@ export async function runHarnessImprovement(
 		rsiDir: options.rsiDir,
 		config: options.harness,
 		envSkill: options.envSkill ?? process.env.PI_RSI_SKILL,
-		...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
+		skillsRoot,
 	});
 	if (specs.length === 0) {
 		return earlyFailure(`no writable harness components (skipped: ${skipped.join(", ")})`);
@@ -1428,7 +1434,11 @@ export async function runHarnessImprovement(
 	// by construction.
 	if (deps.trace === true && options.dryRun !== true && options.proposalOnly !== true) {
 		try {
-			const items = await discoverContract({ cwd: options.cwd, epoch: await contractEpoch(options.rsiDir) });
+			const items = await discoverContract({
+				cwd: options.cwd,
+				epoch: await contractEpoch(options.rsiDir),
+				skillsRoot,
+			});
 			await ensureTraceEvals(options.rsiDir, traceInputFromContract(items, options.cwd));
 		} catch {
 			// A contract that cannot be discovered still leaves the stored rules
@@ -2310,12 +2320,17 @@ export async function rollbackHarnessRun(options: {
 	harness?: RsiHarnessConfig;
 	skillsRoot?: string;
 }): Promise<{ ok: boolean; reason: string }> {
+	// Resolve the configured skills root when the caller has none: a global-scope
+	// promotion lives in the user skills dir and a rollback that resolves
+	// `<cwd>/.pi/skills` skips the skill spec, reports success and leaves the
+	// broken skill live while revoking the lessons it claimed.
+	const skillsRoot = options.skillsRoot ?? skillsRootFor(options.cwd, readRsiFileConfig(options.rsiDir));
 	const { specs } = await resolveHarnessSurface({
 		cwd: options.cwd,
 		rsiDir: options.rsiDir,
 		config: options.harness,
 		envSkill: process.env.PI_RSI_SKILL,
-		...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
+		skillsRoot,
 	});
 	const result = await rollbackHarnessImprovement({ dir: options.rsiDir, improvementId: options.improvementId, specs });
 	// A restored skill no longer contains the lessons it claimed: make them

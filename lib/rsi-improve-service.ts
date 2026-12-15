@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { completeRsiText } from "./rsi-completion";
-import { effectiveRsiSettings, skillsRootFor } from "./rsi-config";
+import { effectiveRsiSettings, effectiveSkillCwd, readRsiFileConfig, skillsRootFor } from "./rsi-config";
 import { dedupeEvalTasks, listEvalTasksSafe, readSealedIntegrity } from "./rsi-eval-ingest";
 import { seedDecidableEvals } from "./rsi-eval-seeds";
 import { backfillEvalFixtures, repairSealedCwdDrift } from "./rsi-eval-fixtures.ts";
@@ -104,7 +104,7 @@ const REFUTER_LIMIT = 4;
  */
 async function refuteContractClaims(
 	dir: string,
-	options: { cwd: string; model?: string },
+	options: { cwd: string; model?: string; skillsRoot?: string },
 ): Promise<{ checked: number; refuted: number }> {
 	const statePath = join(dir, "contracts", REFUTER_STATE_FILE);
 	const epoch = await contractEpoch(dir);
@@ -115,7 +115,11 @@ async function refuteContractClaims(
 		const age = Date.now() - Date.parse(previous.at);
 		if (Number.isFinite(age) && age >= 0 && age < REFUTER_INTERVAL_MS) return { checked: 0, refuted: 0 };
 	}
-	const items = await discoverContract({ cwd: options.cwd, epoch });
+	const items = await discoverContract({
+		cwd: options.cwd,
+		epoch,
+		...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
+	});
 	const propositions = propositionsFromItems(items);
 	if (propositions.length === 0) return { checked: 0, refuted: 0 };
 	const completion = await openRsiCompletion(options.model);
@@ -171,7 +175,15 @@ export function legacyRoundCalls(input: { tasks: number; runs: number; controlRu
  * what actually prevents two rounds from writing the same components at once.
  */
 export async function runImproveForProject(options: ImproveRunOptions): Promise<ImproveRunResult> {
-	const release = tryClaimImprovementCwd(options.cwd);
+	// One canonical project folder for every entry point: the routes and
+	// auto-learn already resolve the configured `skillCwd` before calling here,
+	// while the scheduled task and the agent tool passed the session cwd. The
+	// latter recorded promotions under a folder the regression detectors (and the
+	// project lock) did not use, so the round improved one directory and the
+	// rollback watcher looked at another.
+	const cwd = effectiveSkillCwd(options.cwd, readRsiFileConfig(options.dir));
+	const resolved: ImproveRunOptions = cwd === options.cwd ? options : { ...options, cwd };
+	const release = tryClaimImprovementCwd(resolved.cwd);
 	if (release === undefined) {
 		return {
 			ok: false,
@@ -183,7 +195,7 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 	// so the round also takes the on-disk claim. Without it both processes replay
 	// against their own baseline and write the same components: the later backup
 	// overwrites the earlier one and `applied.json` describes the wrong round.
-	const disk = claimImproveLock(options.dir, options.cwd);
+	const disk = claimImproveLock(resolved.dir, resolved.cwd);
 	if (disk.kind === "busy") {
 		release();
 		const who = disk.owner === undefined ? "" : ` (pid ${disk.owner.pid})`;
@@ -194,7 +206,7 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 		};
 	}
 	try {
-		return await runImproveForProjectInner(options);
+		return await runImproveForProjectInner(resolved);
 	} finally {
 		if (disk.kind === "held") disk.release();
 		release();
@@ -497,6 +509,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		await refuteContractClaims(options.dir, {
 			cwd: options.cwd,
 			model: settings.improve.model ?? settings.config.model,
+			...(skillsRoot === undefined ? {} : { skillsRoot }),
 		}).catch(() => ({ checked: 0, refuted: 0 }));
 	}
 	// Automatic gate calibration: the sample-size requirement follows the eval

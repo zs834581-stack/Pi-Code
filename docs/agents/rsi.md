@@ -1059,6 +1059,23 @@ the snapshot.
   `applied.json` carries the model it ran on (`report.model`), which the regression detectors use to
   keep models from being pooled.
 
+- **Global-scope skills were skipped by the mutation surface** — *closed*: `resolveHarnessSurface`
+  bounded every component by `cwd`, so a `skillScope: "global"` skill (in the user skills dir) or an
+  explicit `skillsRoot` resolved its skill file and then dropped it as "outside the project"; rounds
+  under that setting only rewrote the recall prompt. The skill arm now resolves and validates against
+  the configured skills root (with a realpath fallback for symlinked roots).
+- **`skillCwd` broke the promotion ↔ settle join** — *closed*: writes recorded `skillCwd` as their
+  project while the `agent_settled` watchers passed the session cwd, so both skill and component
+  regression detection found no live promotion at all and auto-rollback never fired in the very setup
+  the setting exists for. `rsi-project-scope` treats the session cwd and its effective `skillCwd` as
+  one project for promotion lookup, live graduations, cohort filtering, guardrail state keys, and
+  digest attribution; `runImproveForProject` normalizes every entry point (routes, auto-learn,
+  scheduled task, agent tool) to the same folder.
+- **Rollback resolved the wrong skills root** — *closed*: `rollbackHarnessRun` (and the rollout
+  route) called the surface without `skillsRoot`; under global scope the skill spec was skipped, the
+  rollback reported success, revoked the lessons and left the broken skill live. It now resolves the
+  configured root when the caller passes none, so manual and automatic rollback restore every
+  component the promotion wrote.
 Still open, deliberately: real-session recall is vendored and graduation does not silence it (the
 `score.ts` patch now covers reach, but the "already graduated" filter still lives only in the digest
 path); a project cannot auto-rollback before its first graduation; the re-promotion cooldown matches

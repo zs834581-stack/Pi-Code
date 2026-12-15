@@ -39,7 +39,8 @@ import {
 	resolveHarnessSurface,
 	type HarnessSettings,
 } from "./rsi-harness-surface.ts";
-import { effectiveRsiSettings } from "./rsi-config.ts";
+import { effectiveRsiSettings, skillsRootFor } from "./rsi-config.ts";
+import { effectiveProjectCwd, projectScopeCwds } from "./rsi-project-scope.ts";
 
 const VERIFICATION_FILE = "verification.jsonl";
 const EXPERIENCE_FILE = "experience.jsonl";
@@ -314,7 +315,11 @@ export async function readRsiStatus(options: {
 	// and versions. `injected` counts injections rather than sessions because one
 	// session that receives five lessons is five chances to be adopted, and that
 	// is the rate the loop needs to know.
-	const live = liveGraduations(graduations, options.cwd === undefined ? {} : { cwd: options.cwd });
+	// A configured `skillCwd` records graduations under that folder while a
+	// session reports its own cwd; count both spellings as the same project or
+	// the funnel shows zero graduated lessons in the setup the setting exists for.
+	const scope = options.cwd === undefined ? [] : projectScopeCwds(dir, options.cwd);
+	const live = liveGraduations(graduations, options.cwd === undefined ? {} : { cwd: options.cwd, cwds: scope });
 	const injected = recallEvents.reduce((sum, event) => sum + event.ids.length, 0);
 	const adopted = recallEvents.reduce((sum, event) => sum + event.adopted.length, 0);
 	const cased = new Set(bindings.map((binding) => binding.experienceId)).size;
@@ -357,10 +362,15 @@ export async function readRsiStatus(options: {
 	}
 	const surface = await (async () => {
 		try {
+			// Surface at the folder the round actually mutates (`skillCwd` when
+			// configured) and resolve the same skills root: without it a global-scope
+			// skill looked skipped on the panel even though rounds were editing it.
+			const surfaceCwd = options.cwd === undefined ? dir : effectiveProjectCwd(dir, options.cwd);
 			const resolved = await resolveHarnessSurface({
-				cwd: options.cwd ?? dir,
+				cwd: surfaceCwd,
 				rsiDir: dir,
 				config: settings.harness,
+				skillsRoot: skillsRootFor(surfaceCwd, settings.file),
 				...(options.envSkill !== undefined ? { envSkill: options.envSkill } : {}),
 			});
 			return {
@@ -382,7 +392,9 @@ export async function readRsiStatus(options: {
 		// When the report is about one project, prefer that project's own last
 		// outcome: the global slot is last-write-wins across projects, so another
 		// project's error used to be shown as this project's result.
-		const scoped = options.cwd === undefined ? undefined : autoLearnState[autoLearnStateKey(rule.id, options.cwd)];
+		const scoped = options.cwd === undefined
+			? undefined
+			: scope.map((alias) => autoLearnState[autoLearnStateKey(rule.id, alias)]).find((entry) => entry !== undefined);
 		const outcome = scoped?.lastStatus === undefined ? entry : scoped;
 		return {
 			id: rule.id,

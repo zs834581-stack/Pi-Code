@@ -12,6 +12,8 @@ import {
 import { discoverContract, MAX_EPOCH, renderContractBlock, seedItems } from "./rsi-eval-contract.ts";
 import { liveGraduations, readGraduations } from "./rsi-graduation.ts";
 import { blockedInProject, readScope } from "./rsi-scope.ts";
+import { projectScopeCwds } from "./rsi-project-scope.ts";
+import { effectiveSkillCwd, readRsiFileConfig } from "./rsi-config.ts";
 import type { Experience, ExperienceKind } from "./pi-rsi/types.ts";
 
 /**
@@ -242,13 +244,29 @@ export async function selectExperiences(options: {
 	const blocked = project === undefined
 		? new Set<string>()
 		: blockedInProject(await readScope(dir).catch(() => []), project);
+	// With `skillCwd` every session writes the same project skill, so a lesson
+	// remembered in a session opened in another folder still belongs to this
+	// workspace; without it the origin folder is the project, as before.
+	const config = project === undefined ? undefined : readRsiFileConfig(dir);
+	const sameProject = (originCwd: string): boolean => {
+		const origin = resolve(originCwd);
+		if (project === undefined) return true;
+		if (origin === project) return true;
+		if (config?.skillCwd?.trim()) return resolve(effectiveSkillCwd(origin, config)) === project;
+		return false;
+	};
 	const graduated: ReadonlySet<string> = project === undefined
 		? new Set<string>()
-		: new Set(liveGraduations(await readGraduations(dir).catch(() => []), { cwd: project }).keys());
+		: new Set(
+				liveGraduations(await readGraduations(dir).catch(() => []), {
+					cwd: project,
+					cwds: options.cwd === undefined ? [] : projectScopeCwds(dir, options.cwd),
+				}).keys(),
+			);
 	return all
 		.filter((exp) => (options.tag ? exp.tags.includes(options.tag) : true))
 		.filter((exp) => (options.kind ? exp.kind === options.kind : true))
-		.filter((exp) => project === undefined || exp.originCwd === undefined || resolve(exp.originCwd) === project)
+		.filter((exp) => project === undefined || exp.originCwd === undefined || sameProject(exp.originCwd))
 		.filter((exp) => !blocked.has(exp.id))
 		.filter((exp) => !graduated.has(exp.id))
 		.filter(experienceQualifies)

@@ -412,6 +412,10 @@ export async function POST(req: Request) {
             // is resolved from this path — the raw one can point at a project
             // whose files were never promoted.
             cwd,
+            // The same skills root the promotion resolved: under global scope the
+            // skill lives in the user skills dir, so resolving the surface without
+            // it skipped the skill arm and restored only the prompt.
+            skillsRoot: skillRoot,
             harness: effectiveRsiSettings(dir).harness,
           });
           // A missing backup or an unwritable component is a conflict, not a
