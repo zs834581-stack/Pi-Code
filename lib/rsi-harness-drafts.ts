@@ -36,7 +36,10 @@ const POSITIVE_GAIN = /no measurable gain \(\+([0-9.]+)%\)/;
  */
 export function nearMissDrafts(entries: readonly LedgerEntry[], window: number, limit = 3): NearMissDraft[] {
 	const picked: NearMissDraft[] = [];
-	for (const entry of entries.slice(-window)) {
+	// An observation round was never measured against a gate: its "close" wording
+	// cannot be continued, so keep it out of the window as well as out of stats.
+	const measured = entries.filter((entry) => entry.observation !== true);
+	for (const entry of measured.slice(-window)) {
 		if (entry.accepted) continue;
 		if (entry.hypothesis.trim().length === 0) continue;
 		const reason = entry.reason.trim();

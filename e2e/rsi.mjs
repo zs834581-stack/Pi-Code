@@ -83,7 +83,7 @@ function observationStoreSnapshot() {
 		}
 	}
 	const trees = {};
-	for (const sub of ["evals", "contracts", "meta", "improvements-archive"]) {
+	for (const sub of ["evals", "contracts", "meta", "improvements-archive", "backups", "approvals", "fixtures"]) {
 		trees[sub] = hashTree(join(rsiDir, sub));
 	}
 	const improvements = {};
@@ -98,7 +98,7 @@ function observationStoreSnapshot() {
 
 function assertObservationStoreUnchanged(before, after, message) {
 	assert.deepEqual(after.files, before.files, `${message}: a top-level store file changed`);
-	assert.deepEqual(after.trees, before.trees, `${message}: evals/contracts/meta/archive changed`);
+	assert.deepEqual(after.trees, before.trees, `${message}: evals/contracts/meta/archive/backups/approvals/fixtures changed`);
 	for (const [name, tree] of Object.entries(before.improvements)) {
 		assert.deepEqual(after.improvements[name], tree, `${message}: existing improvements/${name} changed`);
 	}

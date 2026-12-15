@@ -178,10 +178,11 @@ export function selectBestAnonymously(
  * contrast note qualify, and the note never contains task text.
  */
 export function positiveEvidence(
-	entries: readonly { accepted: boolean; hypothesis: string; contrast?: string }[],
+	entries: readonly { accepted: boolean; hypothesis: string; contrast?: string; observation?: boolean }[],
 	window: number,
 ): string {
 	const confirmed = entries
+		.filter((entry) => entry.observation !== true)
 		.slice(-window)
 		.filter((entry) => entry.accepted && entry.hypothesis.trim().length > 0);
 	if (confirmed.length === 0) return "";

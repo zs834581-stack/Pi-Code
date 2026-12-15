@@ -221,7 +221,7 @@ async function ledgerNodes(dir: string): Promise<LineageNode[]> {
 	try {
 		const ledger = await readLedger(dir);
 		const nodes: LineageNode[] = ledger
-			.filter((entry) => LINEAGE_ID.test(entry.id))
+			.filter((entry) => entry.observation !== true && LINEAGE_ID.test(entry.id))
 			.map((entry) => ({
 				id: entry.id,
 				status: entry.accepted ? "applied" : "rejected",

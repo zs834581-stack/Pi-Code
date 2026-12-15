@@ -395,6 +395,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 				message,
 				undefined,
 				spec.improve.model ?? spec.config.model,
+				!writing,
 			);
 		} catch {
 			// Bookkeeping must not mask the real refusal.

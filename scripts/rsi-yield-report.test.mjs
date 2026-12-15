@@ -54,6 +54,8 @@ test("a round is only decisive when the held-out set clears its floor", async ()
 			[
 				{ id: "r-decisive", createdAt: "2026-12-02T00:00:00.000Z", score: 0.7, deltaS: 0.3, deltaC: 40, accepted: true },
 				{ id: "r-undecided", createdAt: "2026-12-01T00:00:00.000Z", score: 0.4, deltaS: 0, deltaC: 20, accepted: false },
+				// An observation row is audit evidence, not a measured round.
+				{ id: "r-dry", createdAt: "2026-12-03T00:00:00.000Z", score: 0.9, deltaS: 0.5, deltaC: 999, accepted: false, observation: true },
 			].map((row) => JSON.stringify(row)).join("\n") + "\n",
 			"utf8",
 		);

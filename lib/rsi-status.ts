@@ -335,10 +335,12 @@ export async function readRsiStatus(options: {
 		funnelSteps[index] = { ...funnelSteps[index], rate: Number((funnelSteps[index].count / from).toFixed(2)) };
 	}
 	// A rejected round is information; three in a row without a promotion is a
-	// stuck loop. Counted from the ledger so it survives a restart and cannot be
-	// reset by a proposal-only run that writes no entry.
+	// stuck loop. Counted from the measured ledger rows so it survives a restart;
+	// observation rows (proposal-only / dry-run) are skipped so a preview can
+	// neither reset nor extend the streak.
 	let rejectedStreak = 0;
 	for (let index = ledger.length - 1; index >= 0; index -= 1) {
+		if (ledger[index].observation === true) continue;
 		if (ledger[index].accepted) break;
 		rejectedStreak += 1;
 	}

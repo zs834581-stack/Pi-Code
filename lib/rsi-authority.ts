@@ -14,6 +14,7 @@
 import { appendFile, mkdir, readFile, readdir, rename, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { hashText } from "./pi-rsi/improve/skill-block.ts";
+import { withStoreLock } from "./pi-rsi/lock.ts";
 import { replaceFileAtomicSync } from "./atomic-file.ts";
 import { restoreComponents } from "./rsi-harness-surface.ts";
 import type { HarnessComponentSpec, HarnessSettings } from "./rsi-harness-surface.ts";
@@ -207,6 +208,23 @@ export async function rollbackHarnessImprovement(options: {
 	specs: readonly HarnessComponentSpec[];
 	reason?: string;
 }): Promise<{ ok: boolean; reason: string }> {
+	try {
+		// Cross-session settlement can select the same live run before the
+		// `rolledBack` marker is visible. Serializing the restore + the marker
+		// re-check makes the loser a no-op instead of a second restore and a
+		// duplicate audit row.
+		return await withStoreLock(options.dir, () => rollbackHarnessImprovementLocked(options));
+	} catch (error) {
+		return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+	}
+}
+
+async function rollbackHarnessImprovementLocked(options: {
+	dir: string;
+	improvementId: string;
+	specs: readonly HarnessComponentSpec[];
+	reason?: string;
+}): Promise<{ ok: boolean; reason: string }> {
 	const root = join(options.dir, "improvements", options.improvementId);
 	try {
 		// Keep the original applied record (id, components, score, gate,
@@ -221,6 +239,12 @@ export async function rollbackHarnessImprovement(options: {
 			}
 		} catch {
 			// Keep the rollback record even when the original cannot be read.
+		}
+		// A run already rolled back is a settled fact: restoring its backup again
+		// would overwrite bytes a later promotion may own and append a second
+		// rollback audit for one fact.
+		if (previous.rolledBack === true || typeof previous.rolledBackAt === "string") {
+			return { ok: false, reason: `already rolled back: ${options.improvementId}` };
 		}
 		// Restore only the components this run actually wrote. Reverting every
 		// declared component also reverted unrelated edits made after the

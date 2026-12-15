@@ -50,9 +50,15 @@ export function caseOutcomes(details: Readonly<Record<string, CaseDetail>>): Cas
 }
 
 /** The newest round that recorded per-case outcomes; older rounds predate the field. */
-export function latestCaseOutcomes(entries: readonly { cases?: readonly CaseOutcome[] }[]): readonly CaseOutcome[] {
+export function latestCaseOutcomes(
+	entries: readonly { cases?: readonly CaseOutcome[]; observation?: boolean }[],
+): readonly CaseOutcome[] {
 	for (let index = entries.length - 1; index >= 0; index -= 1) {
-		const cases = entries[index].cases;
+		const entry = entries[index];
+		// An observation round (proposal-only / dry-run) was never promoted and
+		// did not become the baseline the next round builds on.
+		if (entry.observation === true) continue;
+		const cases = entry.cases;
 		if (cases !== undefined && cases.length > 0) return cases;
 	}
 	return [];

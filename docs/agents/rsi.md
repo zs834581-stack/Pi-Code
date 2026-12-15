@@ -149,8 +149,9 @@ unaffected — all of it is fork glue.
   surface: evals, gate, judge, sealed lock, `rsi-config.json`, lineage, ledger and audit are
   excluded by construction, so the loop cannot edit its own judge.
   Only live-consumed files are writable: `recall-prompt`/`tool-policy` must resolve to the exact
-  file the extension injects, `project-rules`/`context` to a context file pi loads from `cwd`
-  (`AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`), and `subagent` to a
+  file the extension injects, `project-rules`/`context` to the first existing context file pi loads from `cwd`
+  in priority order (`AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD` — a lower-priority
+  file shadowed by an already-existing higher-priority one is skipped), and `subagent` to a
   profile under `.pi/agents` or `.agents/agents`; other paths are skipped, because a promotion to
   a file no real session reads is a loop whose last hop is missing. RSI-side components also may
   not point at approval, evidence, gate-history (`meta/`), watch-state or archive files. The vendored runner takes one
@@ -202,7 +203,11 @@ unaffected — all of it is fork glue.
   (`minRounds` / `minYield`). `pruneTargets` proposes, it does not delete.
 - **Evidence ledger** (`lib/rsi-ledger.ts`, `ledger.jsonl`). One line per round: `round`,
   `components`, `hypothesis`, `score`, `deltaS`, `deltaC`, `accepted`, `reason`, plus optional
-  `contrast` and `adoption`. Regularizer *4*: `negativeEvidence()` replays rejected hypotheses into
+  `contrast` and `adoption`. An observation round (proposal-only / dry-run) still leaves an audit row
+  marked `observation: true`, but every planning consumer ignores it: it consumes no round number,
+  contributes no component yield or prune/exploration signal, never becomes negative/positive
+  evidence, regret or a near-miss draft, and is neither a lineage node nor part of the rejection
+  streak. Regularizer *4*: `negativeEvidence()` replays rejected hypotheses into
   the prompt so a falsified idea is not regenerated every round. A torn trailing line is repaired on
   append (a crash used to glue the next entry onto the partial one and lose both).
 - **Near-miss drafts** (`lib/rsi-harness-drafts.ts`). A rejected round with at least one flipped case,
@@ -275,7 +280,9 @@ unaffected — all of it is fork glue.
   A rollback restores the bytes captured *before* the promotion, so it now requires the file to still
   carry the promoted bytes (`applied.json.components[].hash`, the same test the vendored pipeline
   applies with "skill changed since apply"). Without it a hand edit made after the round was silently
-  erased by the next automatic revert. Correspondingly, the API's 409 ("a newer promotion is in
+  erased by the next automatic revert. The restore and `rolledBack` marker run under the store lock,
+  and a run already marked rolled back is refused: two sessions settling the same promotion race
+  safely into one restore, one audit row and one ledger revert note. Correspondingly, the API's 409 ("a newer promotion is in
   effect") is a **path overlap**, not "some newer round exists": two promotions that wrote different
   components are independent, while an unknown path list (an old string-only record) still counts as
   overlapping.

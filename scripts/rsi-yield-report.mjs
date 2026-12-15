@@ -166,7 +166,11 @@ function identityGroups(rounds) {
 }
 
 function costSeries(ledger) {
-	const rows = ledger.map((row) => ({
+	// Observation rounds (proposal-only / dry-run) leave an audit row but did not
+	// spend a measured round; counting them would inflate the round totals.
+	const rows = ledger
+		.filter((row) => row.observation !== true)
+		.map((row) => ({
 		id: row.id ?? null,
 		at: row.createdAt ?? null,
 		deltaS: Number(row.deltaS ?? 0),

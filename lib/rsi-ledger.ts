@@ -51,6 +51,15 @@ export interface LedgerEntry {
 	cases?: CaseOutcome[];
 	/** ⑤ optional adoption semantics tag on accepted rounds. */
 	adoption?: string;
+	/**
+	 * True for an observation round (proposal-only / dry-run).
+	 *
+	 * The entry stays in the append-only ledger as evidence that the round was
+	 * attempted, but it must never drive planning: it did not spend a measured
+	 * round, cannot advance or satisfy the rejection streak, contributes no
+	 * component yield, and is not a genealogy node.
+	 */
+	observation?: boolean;
 }
 
 /**
@@ -99,7 +108,10 @@ export async function readLedger(dir: string): Promise<LedgerEntry[]> {
 }
 
 export function nextRound(entries: readonly LedgerEntry[]): number {
-	return entries.reduce((max, entry) => Math.max(max, entry.round + 1), 0);
+	return entries.reduce(
+		(max, entry) => (entry.observation === true ? max : Math.max(max, entry.round + 1)),
+		0,
+	);
 }
 
 /**
@@ -117,6 +129,7 @@ export function negativeEvidence(entries: readonly LedgerEntry[], window: number
 	// them under "previously falsified directions" tells the proposer to avoid a
 	// direction it never proposed.
 	const rejected = entries
+		.filter((entry) => entry.observation !== true)
 		.slice(-window)
 		.filter((entry) =>
 			!entry.accepted &&
@@ -148,7 +161,7 @@ export function componentYield(
 	window: number,
 	specs: readonly HarnessComponentSpec[],
 ): ComponentYield[] {
-	const recent = entries.slice(-window);
+	const recent = entries.filter((entry) => entry.observation !== true).slice(-window);
 	return specs.map((spec) => {
 		const touched = recent.filter((entry) => entry.components.includes(spec.id));
 		return {

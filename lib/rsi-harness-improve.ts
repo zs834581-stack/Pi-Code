@@ -1113,6 +1113,9 @@ export async function runHarnessImprovement(
 	// deps exist (an unresolvable spec silently falls back to available[0]).
 	let modelId: string | undefined = options.deps?.resolvedModel ?? options.model ?? options.config.model;
 	const finish = async (result: Omit<HarnessImproveResult, "improvementId">, entry: Omit<LedgerEntry, "id" | "createdAt" | "round">): Promise<HarnessImproveResult> => {
+		// Any non-writing round (proposal-only / dry-run) is an observation: its
+		// ledger row stays as evidence but planning consumers ignore it.
+		const observation = !writing;
 		// Persist the same report shape the legacy pipeline writes, so the
 		// improvements list/detail can show harness rounds instead of "never ran".
 		// Without this, 39 measured rounds were invisible (only baseline.md and
@@ -1151,7 +1154,6 @@ export async function runHarnessImprovement(
 				// byte-identical, and their report.json under improvements/<id>/ is
 				// already the evidence. A lineage node would add a node to the panel
 				// (and to the next round's genealogy) for a run that changed nothing.
-				const observation = result.status === "proposal-only" || result.status === "dry-run";
 				if (result.status !== "promoted" && !observation) {
 					await recordLineage(options.rsiDir, {
 						id,
@@ -1175,6 +1177,7 @@ export async function runHarnessImprovement(
 				createdAt: now().toISOString(),
 				round,
 				...entry,
+				...(observation ? { observation: true } : {}),
 				...(modelId === undefined ? {} : { model: modelId }),
 				...(measured && contrast !== undefined ? { contrast: contrast.note } : {}),
 				...(measured && entry.accepted ? { adoption: adoptionTag() } : {}),
@@ -2255,6 +2258,7 @@ export async function recordHarnessPreflightFailure(
 	reason: string,
 	now: () => Date = () => new Date(),
 	model?: string,
+	observation = false,
 ): Promise<string> {
 	const at = now();
 	const ledger = await readLedger(rsiDir);
@@ -2269,6 +2273,7 @@ export async function recordHarnessPreflightFailure(
 		deltaS: 0,
 		deltaC: 0,
 		accepted: false,
+		...(observation ? { observation: true } : {}),
 		...(model === undefined ? {} : { model }),
 		reason: `preflight: ${reason}`.slice(0, 500),
 	});

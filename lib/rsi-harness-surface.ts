@@ -183,10 +183,27 @@ const SAFE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** Files pi itself loads as project context from the session cwd, in order. */
 const LIVE_CONTEXT_FILES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] as const;
 
-function isLiveContextPath(cwd: string, path: string): boolean {
+/**
+ * pi loads only the first existing context file in this priority order. A write
+ * to a lower-priority name while a higher-priority file exists lands on a file
+ * no live session reads; creating a higher-priority file (or one with no
+ * earlier existing file) becomes the active context once written.
+ */
+async function isLiveContextPath(cwd: string, path: string): Promise<boolean> {
 	const resolved = resolve(path);
-	return dirname(resolved) === resolve(cwd)
-		&& (LIVE_CONTEXT_FILES as readonly string[]).includes(basename(resolved));
+	const dir = resolve(cwd);
+	if (dirname(resolved) !== dir) return false;
+	const name = basename(resolved);
+	const index = (LIVE_CONTEXT_FILES as readonly string[]).indexOf(name);
+	if (index < 0) return false;
+	const folded = process.platform === "win32" || process.platform === "darwin";
+	for (const earlier of LIVE_CONTEXT_FILES.slice(0, index)) {
+		// On case-insensitive filesystems AGENTS.md and AGENTS.MD are the same
+		// physical file, so an alias of the target does not shadow it.
+		if (folded && earlier.toLowerCase() === name.toLowerCase()) continue;
+		if (await exists(join(dir, earlier))) return false;
+	}
+	return true;
 }
 
 /** Project/workspace subagent profiles, the only subagent files loaded at spawn. */
@@ -204,7 +221,7 @@ function isLiveSubagentPath(cwd: string, path: string): boolean {
  * missing. Fixed-location components must resolve to the exact file the
  * extension loads; project-side ones to a file pi actually reads.
  */
-function isLiveTarget(kind: HarnessKind, cwd: string, rsiDir: string, path: string): boolean {
+async function isLiveTarget(kind: HarnessKind, cwd: string, rsiDir: string, path: string): Promise<boolean> {
 	switch (kind) {
 		case "skill":
 			// resolveHarnessSurface already picked the skill via the loader's own resolver.
@@ -339,7 +356,7 @@ export async function resolveHarnessSurface(options: {
 			|| !isInside(root, path)
 			|| FORBIDDEN.test(path)
 			|| (rsiKind && (FORBIDDEN_RSI.test(path) || /\.approved$/i.test(path)))
-			|| !isLiveTarget(kind, cwd, rsiDir, path)
+			|| !(await isLiveTarget(kind, cwd, rsiDir, path))
 		) {
 			skipped.push(id);
 			continue;
