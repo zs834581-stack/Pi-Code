@@ -15,7 +15,7 @@
  */
 
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
 	findManagedBlock,
 	hasManagedBlock,
@@ -177,8 +177,49 @@ const FORBIDDEN = /(?:^|[\\/])(evals|improvements|lineage\.json|rsi-config\.json
  * config could point at `approvals/x.approved` (self-granting review) or at the
  * evidence files a later round reads. Neither is a mutable surface.
  */
-const FORBIDDEN_RSI = /(?:^|[\\/])(approvals|contracts|backups?|experience\.jsonl|scope\.jsonl|reverts\.jsonl|provenance\.jsonl|feedback\.jsonl|recall\.jsonl|reuse\.jsonl|graduation\.jsonl|attribution\.jsonl|session-observations\.jsonl|trace\.jsonl|gate-calibration\.jsonl|auto-learn-retry-queue(?:\.lock)?\.json|auto-learn-retry-revivals\.json|auto-learn-state\.json|auto-learn-events\.jsonl|\.sealed\.lock\.json)(?:[\\/]|$)/i;
+const FORBIDDEN_RSI = /(?:^|[\\/])(approvals|contracts|backups?|improvements-archive|meta|experience\.jsonl|scope\.jsonl|reverts\.jsonl|provenance\.jsonl|feedback\.jsonl|recall\.jsonl|reuse\.jsonl|graduation\.jsonl|attribution\.jsonl|session-observations\.jsonl|trace(?:-probes)?\.jsonl|gate-calibration\.jsonl|admission\.jsonl|probes\.jsonl|contract-probes\.jsonl|experience-cases\.jsonl|solidified\.jsonl|recall-state\.json|refuter-state\.json|retired\.json|rsi-pending-report\.json|(?:skill|prompt|component)-watch-state\.json|auto-learn-retry-queue(?:\.lock)?\.json|auto-learn-retry-revivals\.json|auto-learn-state\.json|auto-learn-events\.jsonl|\.sealed\.lock\.json)(?:[\\/]|$)/i;
 const SAFE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+/** Files pi itself loads as project context from the session cwd, in order. */
+const LIVE_CONTEXT_FILES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"] as const;
+
+function isLiveContextPath(cwd: string, path: string): boolean {
+	const resolved = resolve(path);
+	return dirname(resolved) === resolve(cwd)
+		&& (LIVE_CONTEXT_FILES as readonly string[]).includes(basename(resolved));
+}
+
+/** Project/workspace subagent profiles, the only subagent files loaded at spawn. */
+function isLiveSubagentPath(cwd: string, path: string): boolean {
+	const resolved = resolve(path);
+	if (!resolved.endsWith(".md")) return false;
+	return [join(resolve(cwd), ".pi", "agents"), join(resolve(cwd), ".agents", "agents")]
+		.some((dir) => dirname(resolved) === resolve(dir));
+}
+
+/**
+ * A component is only a real mutation surface when the live runtime consumes
+ * the file it writes. Replay always measures the bundle, but a promotion that
+ * lands on a file no live session reads is a closed loop with its last hop
+ * missing. Fixed-location components must resolve to the exact file the
+ * extension loads; project-side ones to a file pi actually reads.
+ */
+function isLiveTarget(kind: HarnessKind, cwd: string, rsiDir: string, path: string): boolean {
+	switch (kind) {
+		case "skill":
+			// resolveHarnessSurface already picked the skill via the loader's own resolver.
+			return true;
+		case "recall-prompt":
+			return resolve(path) === resolve(join(rsiDir, "recall-prompt.md"));
+		case "tool-policy":
+			return resolve(path) === resolve(join(rsiDir, "tool-policy.json"));
+		case "project-rules":
+		case "context":
+			return isLiveContextPath(cwd, path);
+		case "subagent":
+			return isLiveSubagentPath(cwd, path);
+	}
+}
 
 async function exists(path: string): Promise<boolean> {
 	try {
@@ -276,9 +317,15 @@ export async function resolveHarnessSurface(options: {
 				if (resolve(raw.path) === raw.path) throw new Error("absolute path is not allowed");
 				path = resolve(root, raw.path);
 			} else if (kind === "project-rules") {
-				const primary = join(cwd, "AGENTS.md");
-				const fallback = join(cwd, ".pi", "AGENTS.md");
-				path = (await exists(primary)) ? primary : (await exists(fallback)) ? fallback : undefined;
+				// Target the file pi actually loads, not a name pi would ignore
+				// (the old `.pi/AGENTS.md` fallback was never read by the loader).
+				for (const name of LIVE_CONTEXT_FILES) {
+					const candidate = join(cwd, name);
+					if (await exists(candidate)) {
+						path = candidate;
+						break;
+					}
+				}
 			} else if (kind === "recall-prompt") {
 				path = join(rsiDir, "recall-prompt.md");
 			} else if (kind === "tool-policy") {
@@ -292,6 +339,7 @@ export async function resolveHarnessSurface(options: {
 			|| !isInside(root, path)
 			|| FORBIDDEN.test(path)
 			|| (rsiKind && (FORBIDDEN_RSI.test(path) || /\.approved$/i.test(path)))
+			|| !isLiveTarget(kind, cwd, rsiDir, path)
 		) {
 			skipped.push(id);
 			continue;

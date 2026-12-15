@@ -1054,6 +1054,10 @@ export async function runHarnessImprovement(
 	options: HarnessImproveOptions,
 ): Promise<HarnessImproveResult> {
 	const settings: HarnessSettings = resolveHarnessSettings(options.harness);
+	// Observation rounds (proposal-only / dry-run) measure without mutating the
+	// store they are graded on. Any write outside the round's own evidence
+	// directory is gated by this flag.
+	const writing = options.proposalOnly !== true && options.dryRun !== true;
 	// `resolveHarnessSurface` skips the skill component when no skill resolves,
 	// which silently leaves the round targeting only the recall prompt — how 36
 	// rounds ended up rewriting one empty file. Seed it once, if the component is
@@ -1078,8 +1082,12 @@ export async function runHarnessImprovement(
 
 	// Clear the debris of interrupted rounds before adding another one, so the
 	// list cannot accumulate permanent "in progress" entries. Housekeeping only:
-	// its failure is never a reason to refuse a round.
-	await archiveAbandonedRounds(options.rsiDir, { now: now() }).catch(() => ({ archived: [], kept: 0 }));
+	// its failure is never a reason to refuse a round. Observation rounds skip
+	// it entirely: the promise is to leave the store as it was found, and an
+	// archive rename is still a write to the store.
+	if (writing) {
+		await archiveAbandonedRounds(options.rsiDir, { now: now() }).catch(() => ({ archived: [], kept: 0 }));
+	}
 
 	// Every attempted round leaves an evidence entry, including preflight
 	// failures. Otherwise a fresh install looks identical to a broken trigger:
@@ -1193,9 +1201,12 @@ export async function runHarnessImprovement(
 		// restored. Such a store reads as *unreadable* (the vendored loader
 		// rejects a task whose cwd is gone), so this must run for that case too —
 		// otherwise a standalone round (CLI, script) reports a data fault that the
-		// service entry point would have repaired.
-		const repair = await repairSealedCwdDrift(options.rsiDir).catch(() => ({ repaired: [], unresolved: [] as string[] }));
-		if (repair.repaired.length > 0) sealedIntegrity = await readSealedIntegrity(options.rsiDir);
+		// service entry point would have repaired. The repair rewrites the eval
+		// store, so observation rounds never run it.
+		if (writing) {
+			const repair = await repairSealedCwdDrift(options.rsiDir).catch(() => ({ repaired: [], unresolved: [] as string[] }));
+			if (repair.repaired.length > 0) sealedIntegrity = await readSealedIntegrity(options.rsiDir);
+		}
 		if (!sealedIntegrity.ok && sealedIntegrity.unreadable === undefined) {
 			return earlyFailure("sealed eval integrity check failed");
 		}

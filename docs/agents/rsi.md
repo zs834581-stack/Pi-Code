@@ -147,7 +147,13 @@ unaffected — all of it is fork glue.
   `json-keys` (only `allowKeys` are writable). Project paths resolve inside `cwd`, RSI-side paths
   inside `rsiDir`, and every write is atomic + backed up. Verifier inputs are never part of the
   surface: evals, gate, judge, sealed lock, `rsi-config.json`, lineage, ledger and audit are
-  excluded by construction, so the loop cannot edit its own judge. The vendored runner takes one
+  excluded by construction, so the loop cannot edit its own judge.
+  Only live-consumed files are writable: `recall-prompt`/`tool-policy` must resolve to the exact
+  file the extension injects, `project-rules`/`context` to a context file pi loads from `cwd`
+  (`AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`), and `subagent` to a
+  profile under `.pi/agents` or `.agents/agents`; other paths are skipped, because a promotion to
+  a file no real session reads is a loop whose last hop is missing. RSI-side components also may
+  not point at approval, evidence, gate-history (`meta/`), watch-state or archive files. The vendored runner takes one
   path, so component bodies are encoded into a single bundle for replay and split back on
   promotion; `composeComponentText(spec, body)` predicts the exact bytes without writing (the
   re-promotion guard uses it), and `restoreComponents` is what a rollback applies.

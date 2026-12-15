@@ -354,6 +354,11 @@ async function calibrateGateForStore(
 }
 
 async function runImproveForProjectInner(options: ImproveRunOptions): Promise<ImproveRunResult> {
+	// A proposal-only or dry round is an observation of the current store. It
+	// grades with the same fitted gate as a writing round, but must leave every
+	// downstream input (gate audit, contract epoch, feedback weights, lineage)
+	// byte-identical. All such writes are gated by this single flag.
+	const writing = options.proposalOnly !== true && options.dryRun !== true;
 	// R13 — frozen evaluator: refuse to run the self-improvement loop against a
 	// sealed set that was tampered with, is missing locked cases, has unfrozen
 	// additions, or whose checksum changed. The gate is the only thing keeping a
@@ -364,8 +369,12 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		// their snapshots, which reads as `modified` and would block every round
 		// forever. That drift is repairable *provably* (see `repairSealedCwdDrift`),
 		// so try it once before refusing; a real content edit still fails the proof.
-		const repair = await repairSealedCwdDrift(options.dir).catch(() => ({ repaired: [], unresolved: [] as string[] }));
-		if (repair.repaired.length > 0) sealed = await readSealedIntegrity(options.dir);
+		// Repair rewrites the eval store, so an observation round refuses on the
+		// drifted store instead of writing to the exam it promised to leave alone.
+		if (writing) {
+			const repair = await repairSealedCwdDrift(options.dir).catch(() => ({ repaired: [], unresolved: [] as string[] }));
+			if (repair.repaired.length > 0) sealed = await readSealedIntegrity(options.dir);
+		}
 	}
 	if (!sealed.ok) {
 		const problem =
@@ -399,11 +408,6 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	}
 
 	const settings = effectiveRsiSettings(options.dir);
-	// A proposal-only or dry round is an observation of the current store. It
-	// grades with the same fitted gate as a writing round, but must leave every
-	// downstream input (gate audit, contract epoch, feedback weights, lineage)
-	// byte-identical. All such writes are gated by this single flag.
-	const writing = options.proposalOnly !== true && options.dryRun !== true;
 	// One skills root for the whole round: generation, contract discovery,
 	// harness discovery and the legacy improver must all target the same place.
 	// `skillScope: global` moves the entire loop to the user-level skills dir so

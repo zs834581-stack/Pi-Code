@@ -50,34 +50,58 @@ const DAY_MS = 86_400_000;
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const ago = (days) => new Date(Date.now() - days * DAY_MS).toISOString();
 
+/** Content hash of every file under a store directory. */
+function hashTree(base) {
+	const out = {};
+	const walk = (dir, rel) => {
+		if (!existsSync(dir)) return;
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			const path = join(dir, entry.name);
+			const key = rel.length === 0 ? entry.name : `${rel}/${entry.name}`;
+			if (entry.isDirectory()) walk(path, key);
+			else if (entry.isFile()) out[key] = sha256(readFileSync(path, "utf8"));
+		}
+	};
+	walk(base, "");
+	return out;
+}
+
 /**
  * Everything a proposal-only round is allowed to read but not write: these are
  * the inputs the next round is graded and recalls against. The round's own
- * evidence (`improvements/<id>/`, `ledger.jsonl`) is excluded on purpose — that
- * is supposed to be recorded. Comparing hashes catches any producer the service
- * or harness forgets to put behind the writing-round guard.
+ * evidence (`improvements/<new-id>/`, `ledger.jsonl`) is excluded on purpose —
+ * that is supposed to be recorded. Comparing hashes catches any producer the
+ * service or harness forgets to put behind the writing-round guard, including
+ * watch-state cursors, meta gate history, archiving and sealed-store repairs.
  */
 function observationStoreSnapshot() {
-	const out = {};
-	for (const name of [
-		"experience.jsonl", "feedback.jsonl", "gate-calibration.jsonl",
-		"lineage.json", "best.json", "rsi-config.json",
-	]) {
-		const path = join(rsiDir, name);
-		out[name] = existsSync(path) ? sha256(readFileSync(path, "utf8")) : null;
-	}
-	for (const sub of ["evals", "contracts"]) {
-		const base = join(rsiDir, sub);
-		const entries = {};
-		if (existsSync(base)) {
-			for (const entry of readdirSync(base, { withFileTypes: true })) {
-				if (!entry.isFile()) continue;
-				entries[entry.name] = sha256(readFileSync(join(base, entry.name), "utf8"));
-			}
+	const files = {};
+	if (existsSync(rsiDir)) {
+		for (const entry of readdirSync(rsiDir, { withFileTypes: true })) {
+			if (!entry.isFile() || entry.name === "ledger.jsonl") continue;
+			files[entry.name] = sha256(readFileSync(join(rsiDir, entry.name), "utf8"));
 		}
-		out[sub] = entries;
 	}
-	return out;
+	const trees = {};
+	for (const sub of ["evals", "contracts", "meta", "improvements-archive"]) {
+		trees[sub] = hashTree(join(rsiDir, sub));
+	}
+	const improvements = {};
+	const improvementsRoot = join(rsiDir, "improvements");
+	if (existsSync(improvementsRoot)) {
+		for (const entry of readdirSync(improvementsRoot, { withFileTypes: true })) {
+			if (entry.isDirectory()) improvements[entry.name] = hashTree(join(improvementsRoot, entry.name));
+		}
+	}
+	return { files, trees, improvements };
+}
+
+function assertObservationStoreUnchanged(before, after, message) {
+	assert.deepEqual(after.files, before.files, `${message}: a top-level store file changed`);
+	assert.deepEqual(after.trees, before.trees, `${message}: evals/contracts/meta/archive changed`);
+	for (const [name, tree] of Object.entries(before.improvements)) {
+		assert.deepEqual(after.improvements[name], tree, `${message}: existing improvements/${name} changed`);
+	}
 }
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
@@ -424,9 +448,11 @@ try {
   // store that feeds the next round's scoring, recall or genealogy.
   const evalIdsNow = (await api("/api/rsi/evals")).tasks.map((task) => task.id);
   assert.deepEqual(evalIdsNow.sort(), [MANUAL_TASK_ID, solidified.id].sort());
-  assert.deepEqual(
-    observationStoreSnapshot(), storeBeforeObservation,
-    "proposal-only must leave eval/feedback/gate/epoch/lineage store byte-identical",
+  assert.ok(existsSync(improvementDir), "the observed round still writes its own evidence");
+  assertObservationStoreUnchanged(
+    storeBeforeObservation,
+    observationStoreSnapshot(),
+    "proposal-only must leave eval/feedback/gate/epoch/lineage/meta store byte-identical",
   );
   // Eval list shows both cases.
   await dialog.locator(".settings-rsi-eval-list").waitFor();
