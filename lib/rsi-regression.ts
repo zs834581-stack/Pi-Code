@@ -38,6 +38,7 @@ import { readReuse } from "./rsi-reuse.ts";
 import { liveGraduations, readGraduations } from "./rsi-graduation.ts";
 import { rollbackHarnessRun } from "./rsi-harness-improve.ts";
 import { blockInProject } from "./rsi-scope.ts";
+import { projectKey } from "./rsi-project-key.ts";
 import type { RsiHarnessConfig } from "./rsi-harness-surface.ts";
 
 /** Two independent failures: one is an unlucky session, two are a pattern. */
@@ -52,11 +53,14 @@ export interface AppliedSkillRun {
 	/** Hash the run wrote, compared with what is on disk now. */
 	hash: string;
 	version?: number;
+	/** Project the promotion ran in; absent on records written before it was kept. */
+	cwd?: string;
 }
 
 interface AppliedRecordLike {
 	id?: unknown;
 	at?: unknown;
+	cwd?: unknown;
 	components?: unknown;
 }
 
@@ -83,7 +87,10 @@ function skillComponent(record: AppliedRecordLike): { path: string; hash: string
  * legacy single-skill path keeps its own backup layout, which this module does
  * not pretend to understand.
  */
-export async function latestAppliedSkillRun(dir: string): Promise<AppliedSkillRun | undefined> {
+export async function latestAppliedSkillRun(
+	dir: string,
+	options: { cwd?: string } = {},
+): Promise<AppliedSkillRun | undefined> {
 	const root = join(dir, "improvements");
 	let names: string[];
 	try {
@@ -112,11 +119,29 @@ export async function latestAppliedSkillRun(dir: string): Promise<AppliedSkillRu
 		const folder = skill.path.split(/[\\/]/).filter((part) => part.length > 0);
 		const parent = folder.length >= 2 ? folder[folder.length - 2] : undefined;
 		if (parent === undefined) continue;
-		runs.push({ improvementId: String(parsed.id), appliedAt, skillPath: skill.path, skill: parent, hash: skill.hash });
+		runs.push({
+			improvementId: String(parsed.id),
+			appliedAt,
+			skillPath: skill.path,
+			skill: parent,
+			hash: skill.hash,
+			...(typeof parsed.cwd === "string" ? { cwd: parsed.cwd } : {}),
+		});
 	}
-	if (runs.length === 0) return undefined;
-	runs.sort((left, right) => right.appliedAt.localeCompare(left.appliedAt));
-	const latest = runs[0];
+	// The RSI directory is shared by every project. A newer skill promotion in
+	// project B used to hide project A's live skill version from A's detector,
+	// so A never auto-reverted its own bad version. Prefer this project's runs;
+	// fall back to records that predate the `cwd` field.
+	const pool = options.cwd === undefined
+		? runs
+		: (() => {
+				const target = projectKey(options.cwd as string);
+				const scoped = runs.filter((run) => run.cwd !== undefined && projectKey(run.cwd) === target);
+				return scoped.length > 0 ? scoped : runs.filter((run) => run.cwd === undefined);
+			})();
+	if (pool.length === 0) return undefined;
+	pool.sort((left, right) => right.appliedAt.localeCompare(left.appliedAt));
+	const latest = pool[0];
 	const lineage = await readLineage(dir).catch(() => undefined);
 	const version = lineage?.nodes.find((node) => node.id === latest.improvementId)?.version;
 	return version === undefined ? latest : { ...latest, version };
@@ -153,7 +178,7 @@ export async function detectSkillRegression(
 	dir: string,
 	options: { cwd: string; now?: Date; minFailedSessions?: number },
 ): Promise<RegressionFinding | undefined> {
-	const run = await latestAppliedSkillRun(dir);
+	const run = await latestAppliedSkillRun(dir, { cwd: options.cwd });
 	if (run === undefined) return undefined;
 	const [reuse, recall, graduations] = await Promise.all([
 		readReuse(dir).catch(() => []),
@@ -283,7 +308,7 @@ export async function maybeSettleSkillRegression(options: {
 }): Promise<RegressionOutcome | undefined> {
 	const now = options.now ?? new Date();
 	// Nothing is live, so there is nothing to check and nothing to write.
-	if (options.force !== true && (await latestAppliedSkillRun(options.dir)) === undefined) return undefined;
+	if (options.force !== true && (await latestAppliedSkillRun(options.dir, { cwd: options.cwd })) === undefined) return undefined;
 	const statePath = join(options.dir, SKILL_WATCH_STATE);
 	let state: { lastCheckedAt?: string; reuse?: number } = {};
 	try {

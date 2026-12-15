@@ -66,6 +66,17 @@ async function readRounds() {
 		for (const name of names) {
 			const report = await readJson(join(dir, folder, name, "report.json"));
 			if (report === undefined) continue;
+			// Observation rounds (proposal-only / dry-run) write a report too, but
+			// they are previews, not measured rounds: counting them inflated the
+			// sealed series, the identity groups and the measured-gain total while
+			// their ledger rows were already excluded from `cost`. `observation`
+			// is the explicit marker; the two statuses cover reports written by
+			// older builds before the marker existed.
+			if (
+				report.observation === true ||
+				report.status === "proposal-only" ||
+				report.status === "dry-run"
+			) continue;
 			rounds.push({ folder, name, report });
 		}
 	}

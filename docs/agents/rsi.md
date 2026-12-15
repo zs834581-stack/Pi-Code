@@ -1043,6 +1043,21 @@ the snapshot.
 - **The measuring stick could not separate two arms** — *closed (2026-11-30)*: an auto-derived
   `assert` needs two distinct anchors, and a `model_rubric` case is demoted to `train` instead of
   deciding a promotion (23 of 43 real cases were rubrics; 15 of 49 rounds reported `+0.0%`).
+- **Observation previews leaked past the ledger** — *closed*: a proposal-only / dry-run round writes
+  `report.json` for the panel, but that report is now marked `observation: true` and excluded from
+  `rsi-yield-report` round/sealed/identity totals (matching the already-filtered ledger rows);
+  `rsi_status.lastRun` skips observation rows so a preview can no longer replace a successful
+  round with "rejected — proposal only"; the regression watchers throttle on settled sessions
+  instead of raw observation rows, which grew on every settle.
+- **A shared RSI store mixed projects in regression cohorts** — *closed*: `rsi-component-regression`
+  and `rsi-regression` now scope the live promotion and the session cohort to the project (`cwd`),
+  so project B's newer promotion or sessions cannot hide or poison project A's rollback decision;
+  global promotions (recall-prompt / paths outside the promoting project) still bound every project's
+  window.
+- **A promotion could throw after committing its bytes** — *closed*: `best.json` and gate-calibration
+  bookkeeping failures are caught so a committed promotion still records its ledger/lineage and the
+  `applied.json` carries the model it ran on (`report.model`), which the regression detectors use to
+  keep models from being pooled.
 
 Still open, deliberately: real-session recall is vendored and graduation does not silence it (the
 `score.ts` patch now covers reach, but the "already graduated" filter still lives only in the digest

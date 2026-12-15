@@ -1132,6 +1132,7 @@ export async function runHarnessImprovement(
 					`${JSON.stringify({
 						...report,
 						status,
+						...(observation ? { observation: true } : {}),
 						createdAt: now().toISOString(),
 						...(modelId === undefined ? {} : { model: modelId }),
 						skill: options.envSkill ?? "harness",
@@ -1658,6 +1659,11 @@ export async function runHarnessImprovement(
 			for (let run = 0; run < runs; run += 1) {
 				if (calls >= options.config.maxCalls) return { passes, scores, attempted };
 				if (now().getTime() >= deadline) return { passes, scores, attempted };
+				// Scratch preparation is part of starting the replay. A failure
+				// here (a full disk, a read-only temp dir) used to escape the
+				// round as an uncaught exception with no ledger line at all; it
+				// is the same fault class as a runner that fails to spawn, so it
+				// is counted the same way and the case is left unmeasured.
 				const workspace = await prepareReplayWorkspace({
 					dir: options.rsiDir,
 					task,
@@ -1665,7 +1671,14 @@ export async function runHarnessImprovement(
 					// body is progressive-disclosure, so bundle text alone made both
 					// arms identical to the model.
 					rules: arm === "baseline" ? baselineBundle : candidateBundle,
+				}).catch((error: unknown) => {
+					spawnErrors += 1;
+					if (firstSpawnError === undefined) {
+						firstSpawnError = `replay workspace: ${error instanceof Error ? error.message : String(error)}`;
+					}
+					return undefined;
 				});
+				if (workspace === undefined) continue;
 				try {
 					const outcome = await deps.runner.run({
 						prompt: task.prompt,
@@ -1962,6 +1975,7 @@ export async function runHarnessImprovement(
 	const report: HarnessImproveReport = {
 		id,
 		round,
+		...(modelId === undefined ? {} : { model: modelId }),
 		components: order,
 		targets,
 		pruned,
@@ -2165,7 +2179,15 @@ export async function runHarnessImprovement(
 
 	if (best === undefined || score > best.score) {
 		const updated: BestScore = { score, improvementId: id, updatedAt: now().toISOString() };
-		await writeBestScore(options.rsiDir, updated);
+		try {
+			await writeBestScore(options.rsiDir, updated);
+		} catch {
+			// The components and `applied.json` are already live. A bookkeeping
+			// failure here must not escape as an error after the promotion
+			// committed: the caller would see a failed round while the bytes,
+			// the applied record and the next round's baseline disagree. The
+			// current score stays the baseline; the next winning round retries.
+		}
 	}
 	try {
 		const lineage = await recordLineage(options.rsiDir, {

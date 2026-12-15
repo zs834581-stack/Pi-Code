@@ -20,7 +20,8 @@
  * and the project skill digest — and makes the state visible in `rsi_status`.
  */
 import { appendFile, mkdir, readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { projectKey } from "./rsi-project-key.ts";
 
 export const GRADUATION_FILE = "graduation.jsonl";
 
@@ -53,8 +54,7 @@ function keyOf(record: { cwd: string; skill: string; experienceId: string }): st
 }
 
 function normalizeCwd(cwd: string): string {
-	const value = resolve(cwd);
-	return process.platform === "win32" ? value.toLowerCase() : value;
+	return projectKey(cwd);
 }
 
 export function graduationPath(dir: string): string {

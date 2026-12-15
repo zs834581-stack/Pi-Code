@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
 import type { RsiImproveResponse } from "./api-types";
+import { projectKey } from "./rsi-project-key";
 
 /**
  * Runs one improvement in the background so the settings panel can poll it.
@@ -81,8 +81,10 @@ let claimSeq = 0;
 export const IMPROVEMENT_CLAIM_TTL_MS = Math.max(JOB_MAX_RUNNING_MS, IMPROVEMENT_WORST_CASE_MS);
 
 function cwdKey(cwd: string): string {
-	const resolved = resolve(cwd.length === 0 ? "." : cwd);
-	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+	// Same canonical key as the on-disk improve lock (`projectKey`): a key that
+	// lowercased only on Windows made two spellings of one macOS project pass the
+	// in-process claim while the disk lock saw them as one project.
+	return projectKey(cwd);
 }
 
 /** Drop claims whose owner can no longer be running. */

@@ -490,7 +490,12 @@ export async function maybeSettlePromptRegression(options: {
 	} catch {
 		state = {};
 	}
-	const observations = (await readObservations(options.dir)).length;
+	// Count *settled sessions*, not raw rows: one session appends a cumulative
+	// row on every settle, so the raw line count changes on every turn and used
+	// to defeat this interval — re-reading both files and re-running the exact
+	// test after each message. A new session is the new evidence the throttle
+	// waits for; an in-progress session is re-judged when the interval elapses.
+	const observations = latestObservations(await readObservations(options.dir)).length;
 	if (options.force !== true && state.observations === observations) {
 		const last = state.lastCheckedAt === undefined ? NaN : Date.parse(state.lastCheckedAt);
 		if (Number.isFinite(last) && now.getTime() - last < interval) return undefined;

@@ -345,7 +345,10 @@ async function calibrateGateForStore(
 		const gateTasks = Math.max(0, Math.min(feedback, Math.max(budget, sealed) - sealed));
 		const calibration = calibrateGate({ policy: improve.gate, gateTasks });
 		if (calibration.adjusted && record) {
-			void appendGateCalibration(dir, { ...calibration, at: new Date().toISOString() });
+			// Recording calibration is bookkeeping: an unhandled rejection here
+			// (read-only data dir, full disk) would surface as a process error
+			// while the round itself is fine.
+			await appendGateCalibration(dir, { ...calibration, at: new Date().toISOString() }).catch(() => {});
 		}
 		return calibration;
 	} catch {

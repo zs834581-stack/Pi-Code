@@ -81,6 +81,53 @@ test("a round is only decisive when the held-out set clears its floor", async ()
 	});
 });
 
+test("observation previews are not counted as measured rounds", async () => {
+	await withDir(async (dir) => {
+		await writeRound(dir, "r-applied", {
+			createdAt: "2026-12-02T00:00:00.000Z",
+			score: 0.7,
+			baselineScore: 0.4,
+			sealedScore: 0.5,
+			holdout: { sealed: 8, floor: 8 },
+			status: "applied",
+			gate: { promote: true },
+			identity: { evalSetHash: "eval-a", gateConfigHash: "gate-a", judgeModel: "m" },
+		});
+		// A proposal-only preview writes a report.json (it is evidence for the
+		// panel) but never completed a measured round.
+		await writeRound(dir, "r-proposal", {
+			createdAt: "2026-12-03T00:00:00.000Z",
+			score: 0.9,
+			baselineScore: 0.4,
+			sealedScore: 0.5,
+			holdout: { sealed: 8, floor: 8 },
+			status: "proposal-only",
+			observation: true,
+			gate: { promote: false },
+			identity: { evalSetHash: "eval-a", gateConfigHash: "gate-a", judgeModel: "m" },
+		});
+		// A dry-round failure report carries the marker even when its status is error.
+		await writeRound(dir, "r-dry-error", {
+			createdAt: "2026-12-04T00:00:00.000Z",
+			status: "error",
+			observation: true,
+		});
+
+		const { stdout } = await run(process.execPath, [SCRIPT, "--dir", dir, "--json"]);
+		const payload = JSON.parse(stdout);
+
+		assert.equal(payload.rounds.total, 1, "previews are not rounds");
+		assert.equal(payload.rounds.applied, 1);
+		assert.equal(payload.rounds.latest.id, "r-applied");
+		assert.equal(payload.sealed.points.length, 1);
+		assert.equal(payload.sealed.decisiveRounds, 1);
+		assert.equal(payload.identity.groups.length, 1);
+		assert.equal(payload.identity.groups[0].rounds, 1);
+		assert.equal(payload.cost.measuredRounds, 1);
+		assert.ok(Math.abs(payload.cost.measuredDeltaS - 0.3) < 1e-9);
+	});
+});
+
 test("rounds written before identity existed are reported as incomparable, not equal", async () => {
 	await withDir(async (dir) => {
 		await writeRound(dir, "r-legacy", { createdAt: "2026-12-01T00:00:00.000Z", score: 0.5, baselineScore: 0.5 });

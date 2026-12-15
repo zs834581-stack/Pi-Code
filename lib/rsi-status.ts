@@ -296,7 +296,18 @@ export async function readRsiStatus(options: {
 	const uniqueTasks = dedupeEvalTasks(evalStore.tasks);
 	const evalQuality = evalSetQuality(uniqueTasks);
 
-	const last = ledger.at(-1) as LedgerEntry | undefined;
+	// The status panel's "last round" is the last *measured* round. A
+	// proposal-only preview appended an observation row after a promotion and
+	// used to replace it on screen with "rejected — proposal only", making a
+	// successful round look rolled back. Observation rows are evidence only, so
+	// skip them here exactly like the rejection streak below does.
+	let last: LedgerEntry | undefined;
+	for (let index = ledger.length - 1; index >= 0; index -= 1) {
+		if (ledger[index].observation !== true) {
+			last = ledger[index];
+			break;
+		}
+	}
 
 	// Funnel arithmetic, lesson-centric end to end so the rates are comparable:
 	// every step counts *lessons* (or lesson-injections), never a mix of lessons
