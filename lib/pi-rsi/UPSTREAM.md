@@ -21,7 +21,7 @@ machinery. Never run `biome format --write` (or `biome check --write`) on
 - Commit: `0ec0feb713bf94f029062254cb21226c2274b7e2`
 - Copied: 2026-10-27
 - Files: 28
-- Patches: 9
+- Patches: 10
 
 ## Local patches
 
@@ -37,6 +37,7 @@ to replay on the next pi release; fork-only behavior belongs in `lib/rsi-*.ts`.
 - `patches/improve/skill-block.ts.patch` - Adds an optional `skillsRoot` override to `resolveSkill` so fork glue can point the improvement pipeline at the agent's user-level skills dir for global-scope skills. Intended for upstream sync.
 - `patches/score.ts.patch` - Splits CJK runs into overlapping bigrams so a Chinese prompt can recall a Chinese lesson by partial overlap (the whitespace split left a whole sentence as one token, making 44% of a real store unreachable), scales a bigram below a whole word, drops a coincidental single-`action` overlap that used to inject an unrelated lesson, and adds the opt-in rotation fallback that walks the least-injected lessons when nothing matches, preferring this project and spilling over to the wider store only to fill the rotation, and — when a project owns no lessons at all — tries a *relevant* cross-project match before rotating, at a floor (8) no single term can reach, because an in-project-only search returned nothing for 12/12 real prompts against a 418-row store. Intended for upstream sync.
 - `patches/types.ts.patch` - Adds the optional `fallback` flag to `ExperienceQuery` so only automatic recall rotates; an explicit `rsi_recall` search stays exact. Intended for upstream sync.
+- `patches/lock.ts.patch` - Adds an ownership token to the directory store lock so a late release after a stale-lock reclaim cannot delete the new holder's lock, raises the default wait to 10s for long write batches, and writes the owner file atomically with lock creation.
 
 ## SHA-256
 
@@ -62,7 +63,7 @@ d3c300566cdef2b38641b10b50452390daa1ecc516c02c83e9b6195b2bcf704f  improve/replay
 52110134c763067a4982421568dde186d00ff70b027650044fbefd386aea8f67  improve/skill-block.ts
 0b6d78f19deb2c448ce51587f7421d0a062d03808702cc0b99bacff2797b517f  improve/types.ts
 2037e7193ddd09dfde280e40c511d294cc8aa9f0f5a6dd2337fef033c5b09a9f  index.ts
-06d11d2224449ec1d697faff42e258e6f38e998d62d46423dd8cccae4c25b53a  lock.ts
+7ebaca1e5cd0e53912b646044a11379794f72a3b1fcc2c5ed035e0622fca4c87  lock.ts
 df5bf6312201eb21d62f6b3f5272fbb60b0c18508271f0d3597d7ce123fa2937  merge.ts
 d6017b5eb46ef26241b7afa9ab63d4e854f18d100a6f0b09c9c5ea210c34a7ff  redact.ts
 2d9a9d241c65d75fa57d07181c69667ded206546476e5f9e8f16eb30a9021d75  score.ts

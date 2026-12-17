@@ -654,9 +654,9 @@ export async function hasFixture(dir: string, taskId: string): Promise<boolean> 
 export async function repairSealedCwdDrift(
 	dir: string,
 ): Promise<{ repaired: string[]; unresolved: string[] }> {
-	const lock = await readSealedLock(dir);
-	if (lock === undefined || lock.frozen !== true) return { repaired: [], unresolved: [] };
 	return withEvalStoreLock(dir, async () => {
+		const lock = await readSealedLock(dir);
+		if (lock === undefined || lock.frozen !== true) return { repaired: [], unresolved: [] };
 		const evalsDir = join(dir, "evals");
 		let names: string[];
 		try {

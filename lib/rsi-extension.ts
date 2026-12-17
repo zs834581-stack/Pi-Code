@@ -31,6 +31,7 @@ import {
   defaultRetryQueueIO,
   mutateRetryQueue,
   rescheduleDeadRetryJobs,
+  resetRevivalCountsForRules,
   retryQueueSummary,
 } from "./rsi-retry-queue.ts";
 import { openRsiCompletion } from "./rsi-runtime.ts";
@@ -396,7 +397,10 @@ function registerRecallAttribution(pi: ExtensionAPI, dataDir: string): void {
         const existing = await readReuse(dataDir);
         const known = new Set(
           existing
-            .filter((entry) => rawSessionId.length === 0 || entry.sessionId === rawSessionId)
+            // A session-less host cannot tell two turns apart across restarts:
+            // only entries from a known session can dedupe by session id, and
+            // letting an empty id match every row dropped every later use.
+            .filter((entry) => rawSessionId.length > 0 && entry.sessionId === rawSessionId)
             .map((entry) => entry.skill),
         );
         const at = new Date().toISOString();
@@ -855,6 +859,7 @@ function registerRsiAgentTools(
         const queue = mutateRetryQueue(dataDir, (current) => {
           const rescheduled = rescheduleDeadRetryJobs(current, now, key);
           count = rescheduled.count;
+          resetRevivalCountsForRules(dataDir, rescheduled.rules, defaultRetryQueueIO);
           return rescheduled.queue;
         }, defaultRetryQueueIO);
         const summary = retryQueueSummary(queue, now);

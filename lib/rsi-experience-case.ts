@@ -122,6 +122,20 @@ function sameWorkspace(left: string, right: string): boolean {
 	return normalizePath(left) === normalizePath(right);
 }
 
+/**
+ * Is the session's opening question a task worth solidifying into an eval case?
+ *
+ * Adoption used to link any session that once injected the lesson, including a
+ * greeting whose reply became a model_rubric case (`prompt: "hello"`). Such a
+ * case consumes replay budget and can never be load-bearing, so every source
+ * needs a minimal substantive opening before it becomes a case.
+ */
+export function hasSubstantiveOpening(session: Pick<SessionInfo, "firstMessage">): boolean {
+	const text = (session.firstMessage ?? "").replace(/\s+/g, " ").trim();
+	if (text.length < 8 || text === "(no messages)") return false;
+	return scenarioTokens(text).size >= 2;
+}
+
 export async function readExperienceBindings(dir: string): Promise<ExperienceCaseBinding[]> {
 	let text: string;
 	try {
@@ -193,6 +207,7 @@ export function pickSession(
 	const eligible = sessions.filter((session) => {
 		if (options.used?.has(session.id) === true) return false;
 		if (options.cwd !== undefined && session.cwd.length > 0 && !sameWorkspace(session.cwd, options.cwd)) return false;
+		if (!hasSubstantiveOpening(session)) return false;
 		return (session.firstMessage ?? "").trim().length > 0 || session.path !== undefined;
 	});
 	if (eligible.length === 0) return undefined;
@@ -240,7 +255,7 @@ export function exactSession(
 	if (source?.sessionId === undefined) return undefined;
 	if (options.used?.has(source.sessionId) === true) return undefined;
 	const session = sessions.find((candidate) => candidate.id === source.sessionId);
-	if (session === undefined) return undefined;
+	if (session === undefined || !hasSubstantiveOpening(session)) return undefined;
 	if (options.cwd !== undefined && session.cwd.length > 0 && !sameWorkspace(session.cwd, options.cwd)) return undefined;
 	return { session, score: Number.POSITIVE_INFINITY, shared: 0 };
 }
@@ -274,7 +289,7 @@ export function adoptionSession(
 	const sessionId = adopted.get(experience.id);
 	if (sessionId === undefined || options.used?.has(sessionId) === true) return undefined;
 	const session = sessions.find((candidate) => candidate.id === sessionId);
-	if (session === undefined) return undefined;
+	if (session === undefined || !hasSubstantiveOpening(session)) return undefined;
 	if (options.cwd !== undefined && session.cwd.length > 0 && !sameWorkspace(session.cwd, options.cwd)) return undefined;
 	return { session, score: Number.POSITIVE_INFINITY, shared: 0 };
 }

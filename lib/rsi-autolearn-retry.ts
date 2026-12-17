@@ -97,8 +97,10 @@ function recordOutcome(
 				saveState: deps.actionDeps.saveState,
 			}, cwd);
 		}
-	} catch {
-		// Status bookkeeping must never turn a recovery into a session error.
+	} catch (error) {
+		// Status bookkeeping must never turn a recovery into a session error,
+		// but swallowing it hid a failed state write from every diagnosis.
+		console.warn(`[rsi] failed to record retry outcome for ${ruleId}: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
 
@@ -122,8 +124,9 @@ function enqueueRuleFailure(
 			lastError: message,
 			...(permanent ? { permanent: true } : {}),
 		}, io.now(), options), io, options);
-	} catch {
+	} catch (error) {
 		// A full disk must not break the session that failed in the first place.
+		console.warn(`[rsi] failed to enqueue retry for ${rule.id}: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
 
@@ -134,8 +137,8 @@ function clearRuleRetry(dir: string, ruleId: string, cwd: string, deps: AutoLear
 		// Scoped key: a healthy round in this project must not clear another
 		// project's failed entry for the same rule.
 		mutateRetryQueue(dir, (queue) => clearRetryJob(queue, retryKeyFor(ruleId, cwd)), io, options);
-	} catch {
-		// best effort
+	} catch (error) {
+		console.warn(`[rsi] failed to clear retry entry for ${ruleId}: ${error instanceof Error ? error.message : String(error)}`);
 	}
 }
 

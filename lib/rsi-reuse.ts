@@ -16,6 +16,7 @@
  */
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { withStoreLock } from "./pi-rsi/lock.ts";
 
 export const REUSE_FILE = "reuse.jsonl";
 
@@ -67,8 +68,10 @@ export function detectSkillUse(entries: unknown): string[] {
 
 export async function appendReuse(dir: string, uses: readonly SkillUse[]): Promise<void> {
 	if (uses.length === 0) return;
-	await mkdir(dir, { recursive: true });
-	await appendFile(join(dir, REUSE_FILE), `${uses.map((use) => JSON.stringify(use)).join("\n")}\n`, "utf8");
+	await withStoreLock(dir, async () => {
+		await mkdir(dir, { recursive: true });
+		await appendFile(join(dir, REUSE_FILE), `${uses.map((use) => JSON.stringify(use)).join("\n")}\n`, "utf8");
+	});
 }
 
 export async function readReuse(dir: string): Promise<SkillUse[]> {

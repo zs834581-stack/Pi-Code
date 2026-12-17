@@ -439,17 +439,26 @@ export function deferRetryJob(
 	return replaceJob(queue, next);
 }
 
-/** Operator action: put dead entries (optionally one rule) back in play. */
+/**
+ * Operator action: put dead entries (optionally one rule) back in play.
+ *
+ * A human re-queue is a fresh decision that the fault was fixed, so the entry's
+ * automatic-revival history is cleared too: preserving `autoReviveCount` /
+ * `autoRevivedAt` left a manually revived entry with an empty revival budget,
+ * so the next heal became permanently ineligible until another manual click.
+ */
 export function rescheduleDeadRetryJobs(
 	queue: RetryQueue,
 	now: Date = new Date(),
 	key?: string,
-): { queue: RetryQueue; count: number } {
+): { queue: RetryQueue; count: number; rules: string[] } {
 	const iso = now.toISOString();
 	let count = 0;
+	const rules = new Set<string>();
 	const jobs = queue.jobs.map((job): RetryJob => {
 		if (job.status !== "dead" || (key !== undefined && !matchesKey(job, key))) return job;
 		count += 1;
+		rules.add(job.rule.id);
 		return {
 			key: job.key,
 			rule: job.rule,
@@ -461,11 +470,32 @@ export function rescheduleDeadRetryJobs(
 			attempts: 0,
 			lastError: job.lastError,
 			status: "pending",
-			...(job.autoRevivedAt === undefined ? {} : { autoRevivedAt: job.autoRevivedAt }),
-			...(job.autoReviveCount === undefined ? {} : { autoReviveCount: job.autoReviveCount }),
 		};
 	});
-	return { queue: { version: RETRY_QUEUE_VERSION, jobs }, count };
+	return { queue: { version: RETRY_QUEUE_VERSION, jobs }, count, rules: [...rules] };
+}
+
+/** Give manually re-queued rules their automatic revival budget back. */
+export function resetRevivalCountsForRules(
+	dir: string,
+	rules: readonly string[],
+	io: RetryQueueIO = defaultRetryQueueIO,
+): void {
+	if (rules.length === 0 || io.loadRevivals === undefined || io.saveRevivals === undefined) return;
+	try {
+		const counts = { ...(io.loadRevivals(dir) ?? {}) };
+		let changed = false;
+		for (const rule of rules) {
+			if (!(rule in counts)) continue;
+			delete counts[rule];
+			changed = true;
+		}
+		if (changed) io.saveRevivals?.(dir, counts);
+	} catch (error) {
+		// Budget bookkeeping is best effort; the queue entry was already requeued,
+		// but a failed reset must stay visible to the operator.
+		console.warn(`[rsi] failed to reset retry revival counts: ${error instanceof Error ? error.message : String(error)}`);
+	}
 }
 
 export interface AutoReviveOptions {
@@ -901,7 +931,26 @@ export async function drainRetryQueue(dir: string, deps: RetryDrainDeps): Promis
 					continue;
 				}
 				await deps.run(job);
-				mutateRetryQueue(dir, (queue) => clearRetryJob(queue, job.key), io, options);
+				// The action completed. Clearing must not fail into the catch below
+				// as if the action had failed: the entry would stay `running`, expire
+				// its lease and replay the completed round 30 minutes later.
+				let cleared = false;
+				let clearError: unknown;
+				for (let attempt = 0; attempt < 5 && !cleared; attempt += 1) {
+					try {
+						mutateRetryQueue(dir, (queue) => clearRetryJob(queue, job.key), io, options);
+						cleared = true;
+					} catch (error) {
+						clearError = error;
+						if (!(error instanceof RetryQueueLockedError)) break;
+						await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+					}
+				}
+				if (!cleared) {
+					result.errors.push(
+						`completed retry could not be cleared: ${clearError instanceof Error ? clearError.message : String(clearError)}`.slice(0, 300),
+					);
+				}
 				result.succeeded += 1;
 			} catch (error) {
 				const failure = error instanceof Error ? error : new Error(String(error));

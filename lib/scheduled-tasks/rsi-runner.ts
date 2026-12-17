@@ -22,7 +22,8 @@ export interface RsiRunResult {
 	/** Structured numbers, shown in the run detail. */
 	detail: Record<string, unknown>;
 }
-async function consolidate(dir: string): Promise<RsiRunResult> {
+async function consolidate(dir: string, signal?: AbortSignal): Promise<RsiRunResult> {
+	if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("RSI consolidate aborted");
 	const settings = effectiveRsiSettings(dir);
 	const completion = await openRsiCompletion(settings.config.model);
 	const result = await rsiRunConsolidate(dir, {
@@ -32,11 +33,17 @@ async function consolidate(dir: string): Promise<RsiRunResult> {
 		runVerify: true,
 	});
 	const { plan, pending } = result;
+	// A failed replay batch (no model, extraction errors) is a failed task:
+	// always reporting ok:true kept `consecutiveFailures` at 0 and let a broken
+	// nightly RSI task retry forever without the scheduler disarming it.
+	const ok = pending.error === undefined && pending.attempted === pending.processed;
 	return {
-		ok: true,
+		ok,
 		summary: `consolidated: ${plan.merges} merged, ${plan.archivedIds.length} archived, ${pending.kept} pending kept${
 			result.retired ? `, ${result.retired.count} retired (stale)` : ""
-		}${result.verified ? `, ${result.verified.checked} verified (${result.verified.retired.length} invalid)` : ""}`,
+		}${result.verified ? `, ${result.verified.checked} verified (${result.verified.retired.length} invalid)` : ""}${
+			pending.error === undefined ? "" : `; pending replay failed: ${pending.error}`
+		}${pending.attempted > pending.processed && pending.error === undefined ? `; ${pending.attempted - pending.processed} pending replay(s) failed` : ""}`,
 		detail: {
 			merges: plan.merges,
 			archived: plan.archivedIds.length,
@@ -50,7 +57,8 @@ async function consolidate(dir: string): Promise<RsiRunResult> {
 	};
 }
 
-async function extract(dir: string): Promise<RsiRunResult> {
+async function extract(dir: string, signal?: AbortSignal): Promise<RsiRunResult> {
+	if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("RSI extract aborted");
 	const settings = effectiveRsiSettings(dir);
 	const completion = await openRsiCompletion(settings.config.model);
 	const result = await retryPendingExperiences(dir, {
@@ -59,18 +67,23 @@ async function extract(dir: string): Promise<RsiRunResult> {
 		max: settings.maintenance.retryPendingMax,
 	});
 	const report = await writePendingReport(dir, result);
+	const ok = result.error === undefined && result.processed === result.attempted;
 	return {
-		ok: true,
-		summary: `extracted: ${result.processed}/${result.attempted} replayed, ${result.kept} kept`,
+		ok,
+		summary: `extracted: ${result.processed}/${result.attempted} replayed, ${result.kept} kept${
+			result.error === undefined ? "" : `; ${result.error}`
+		}`,
 		detail: { ...result, at: report.at, modelAvailable: completion !== undefined },
 	};
 }
 
-async function improve(task: ScheduledTask, dir: string): Promise<RsiRunResult> {
+async function improve(task: ScheduledTask, dir: string, signal?: AbortSignal): Promise<RsiRunResult> {
+	if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("RSI improve aborted");
 	const outcome = await runImproveForProject({
 		dir,
 		cwd: task.cwd,
 		...(task.rsiSkill === undefined || task.rsiSkill.length === 0 ? {} : { skill: task.rsiSkill }),
+		...(signal === undefined ? {} : { signal }),
 	});
 	return {
 		ok: outcome.ok,
@@ -90,14 +103,18 @@ async function improve(task: ScheduledTask, dir: string): Promise<RsiRunResult> 
 }
 
 /** Runs the task's intent. Throws only for an intent the task should not carry. */
-export async function runRsiTask(task: ScheduledTask, dataDir = resolvePiRsiDataDir({ env: process.env })): Promise<RsiRunResult> {
+export async function runRsiTask(
+	task: ScheduledTask,
+	dataDir = resolvePiRsiDataDir({ env: process.env }),
+	signal?: AbortSignal,
+): Promise<RsiRunResult> {
 	switch (task.rsiIntent) {
 		case "consolidate":
-			return consolidate(dataDir);
+			return consolidate(dataDir, signal);
 		case "extract":
-			return extract(dataDir);
+			return extract(dataDir, signal);
 		case "improve":
-			return improve(task, dataDir);
+			return improve(task, dataDir, signal);
 		default:
 			throw new Error(`not an RSI task: ${String(task.rsiIntent)}`);
 	}

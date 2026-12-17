@@ -23,6 +23,7 @@
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Experience } from "./pi-rsi/types.ts";
+import { withStoreLock } from "./pi-rsi/lock.ts";
 
 export const RECALL_FILE = "recall.jsonl";
 
@@ -61,8 +62,10 @@ export function adoptedIds(
 }
 
 export async function appendRecallEvent(dir: string, event: RecallEvent): Promise<void> {
-	await mkdir(dir, { recursive: true });
-	await appendFile(recallPath(dir), `${JSON.stringify(event)}\n`, "utf8");
+	await withStoreLock(dir, async () => {
+		await mkdir(dir, { recursive: true });
+		await appendFile(recallPath(dir), `${JSON.stringify(event)}\n`, "utf8");
+	});
 }
 
 export async function readRecallEvents(dir: string): Promise<RecallEvent[]> {

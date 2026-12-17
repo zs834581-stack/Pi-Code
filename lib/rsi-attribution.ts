@@ -16,6 +16,7 @@
  */
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { withStoreLock } from "./pi-rsi/lock.ts";
 
 export const ATTRIBUTION_FILE = "attribution.jsonl";
 
@@ -79,12 +80,16 @@ export function parseExperienceCitations(text: string): string[] {
 
 export async function recordAttribution(dir: string, triples: readonly AttributionTriple[]): Promise<number> {
 	if (triples.length === 0) return 0;
-	await mkdir(dir, { recursive: true });
-	await appendFile(
-		join(dir, ATTRIBUTION_FILE),
-		`${triples.map((triple) => JSON.stringify(triple)).join("\n")}\n`,
-		"utf8",
-	);
+	// Every jsonl log is append-only but a concurrent appender can interleave
+	// bytes; the store lock keeps each batch on its own complete lines.
+	await withStoreLock(dir, async () => {
+		await mkdir(dir, { recursive: true });
+		await appendFile(
+			join(dir, ATTRIBUTION_FILE),
+			`${triples.map((triple) => JSON.stringify(triple)).join("\n")}\n`,
+			"utf8",
+		);
+	});
 	return triples.length;
 }
 

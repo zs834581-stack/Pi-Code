@@ -378,7 +378,9 @@ export function summarizeAutoLearnOutcome(detail: unknown): AutoLearnOutcome {
 			return { status: "ok", summary: `eval ${detail.evalId}`.slice(0, 300) };
 		}
 	}
-	return { status: "ok", summary: String(detail).slice(0, 300) };
+	// An unknown shape must not read as success: a broken action contract
+	// otherwise skipped both the error counter and the retry queue silently.
+	return { status: "error", summary: `unrecognized auto-learn result: ${String(detail)}`.slice(0, 300) };
 }
 
 /**
@@ -388,7 +390,7 @@ export function summarizeAutoLearnOutcome(detail: unknown): AutoLearnOutcome {
  * unreadable eval set are retryable.
  */
 export function isAutoLearnFailure(detail: unknown): boolean {
-	if (!isRecord(detail)) return false;
+	if (!isRecord(detail)) return true;
 	if (typeof detail.error === "string") return true;
 	if (detail.status === "error") return true;
 	// A skip is not a failed round. `runImproveForProject` returns `ok:false,
@@ -399,7 +401,8 @@ export function isAutoLearnFailure(detail: unknown): boolean {
 	if (detail.status === "skipped") return false;
 	if (isRecord(detail.harnessReport) && typeof detail.harnessReport.evalLoadError === "string") return true;
 	if (detail.ok === false && detail.status !== "rejected" && detail.status !== "denied") return true;
-	return false;
+	// Only a result with a known success/failure field is a legitimate no-op.
+	return !("ok" in detail || "status" in detail || "summary" in detail || "evalId" in detail || "message" in detail || "harnessReport" in detail);
 }
 
 /**
@@ -473,15 +476,22 @@ export async function executeAutoLearnAction(
 			dir: ctx.dir,
 			...(ctx.skillsRoot === undefined ? {} : { skillsRoot: ctx.skillsRoot }),
 		});
-		return generated.ok
-			? {
-					ok: true,
-					status: "generated",
-					summary: `skill ${generated.name} (${generated.experiences} experience${generated.experiences === 1 ? "" : "s"})`,
-					skill: generated.name,
-					path: generated.path,
-				}
-			: { ok: true, status: "skipped", summary: `no skill generated: ${generated.message}` };
+		if (generated.ok) {
+			return {
+				ok: true,
+				status: "generated",
+				summary: `skill ${generated.name} (${generated.experiences} experience${generated.experiences === 1 ? "" : "s"})`,
+				skill: generated.name,
+				path: generated.path,
+			};
+		}
+		// Path/name failures are real errors, not "nothing to distil yet": marking
+		// them skipped hid broken generated names from the error stat and the
+		// retry queue forever.
+		if (generated.code === "unsafe-path" || generated.code === "invalid-name") {
+			return { ok: false, status: "error", error: `skill generation failed (${generated.code}): ${generated.message}` };
+		}
+		return { ok: true, status: "skipped", summary: `no skill generated: ${generated.message}` };
 	}
 	return deps.runRsiTask(buildAutoLearnTask(rule, ctx, ctx.now.toISOString()), ctx.dir);
 }
@@ -566,8 +576,10 @@ export async function runAutoLearnRule(
 	const result: AutoLearnActionResult = { ran: true, detail };
 	try {
 		recordAutoLearnOutcome(ctx.dir, rule.id, summarizeAutoLearnOutcome(detail), new Date(), deps, autoLearnScopeCwd(ctx.cwd, ctx.skillCwd));
-	} catch {
-		// Auto-learn must never surface as a session error.
+	} catch (error) {
+		// Auto-learn must never surface as a session error, but a hidden state
+		// write failure made the panel's last outcome silently stale.
+		console.warn(`[rsi] failed to record auto-learn outcome for ${rule.id}: ${error instanceof Error ? error.message : String(error)}`);
 	}
 	return result;
 }

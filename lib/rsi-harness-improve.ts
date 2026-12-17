@@ -55,7 +55,7 @@ import {
 	retractEvidenceForImprovement,
 } from "./rsi-eval-provenance.ts";
 import { ensureProjectSkill } from "./rsi-skill-gen.ts";
-import { settleExperienceCases } from "./rsi-experience-case.ts";
+import { readExperienceBindings, settleExperienceCases } from "./rsi-experience-case.ts";
 import { readRsiFileConfig, skillsRootFor } from "./rsi-config.ts";
 import { loadExperiences, experienceFilePath } from "./pi-rsi/store.ts";
 import { experienceContext, routeExperience } from "./rsi-route.ts";
@@ -197,6 +197,8 @@ export interface HarnessImproveOptions {
 	sealedFloor?: number;
 	/** R12 guardrail, resolved once by the service and shared with the legacy path. */
 	guardrail?: ResolvedGuardrailConfig;
+	/** Cancellation from a scheduler time limit; checked between costly steps. */
+	signal?: AbortSignal;
 	deps?: HarnessImproveDeps;
 }
 
@@ -283,6 +285,8 @@ export interface HarnessImproveReport {
 	 * `sealedScore` off an indecisive exam must never move the policy.
 	 */
 	holdout?: { sealed: number; floor: number; eligible?: number; shortfall?: string; decisive?: boolean };
+	/** Bookkeeping writes that failed after the promotion itself was live. */
+	bookkeepingErrors?: string[];
 }
 
 /**
@@ -525,31 +529,52 @@ function orderForBudget(
 	cases: readonly EvalTask[],
 	budget: number,
 	traced?: ReadonlySet<string>,
+	priority?: ReadonlySet<string>,
 ): EvalTask[] {
-	const ranked = [...cases].sort((a, b) => caseRank(a, traced) - caseRank(b, traced) || a.id.localeCompare(b.id));
+	const byRank = (a: EvalTask, b: EvalTask): number =>
+		caseRank(a, traced) - caseRank(b, traced) || a.id.localeCompare(b.id);
+	const ranked = [...cases].sort(byRank);
 	if (ranked.length <= budget || budget <= 0) return ranked.slice(0, Math.max(0, budget));
-	const gateSide = ranked.filter((task) => task.split === "gate");
+	// A case bound to a stored lesson is the only one that can turn a measured
+	// flip into necessary provenance. Budget-limited rounds used to rank a
+	// model_rubric train case last and drop it completely, so the sole binding
+	// case was never scored and the evidence edge could never close.
+	const preferred = priority === undefined ? [] : ranked.filter((task) => priority.has(task.id));
+	const chosen = preferred.slice(0, budget);
+	const chosenIds = new Set(chosen.map((task) => task.id));
+	const remaining = ranked.filter((task) => !chosenIds.has(task.id));
+	const slots = budget - chosen.length;
+	if (slots <= 0 || remaining.length === 0) return [...chosen].sort(byRank);
+	if (remaining.length <= slots) return [...chosen, ...remaining].sort(byRank);
+	const gateSide = remaining.filter((task) => task.split === "gate");
 	// Breadth means "a case the edit was not aimed at that can still fail
 	// deterministically". A judged or inert train case cannot show collateral
 	// damage, so it must not consume a slot reserved for breadth.
-	const rest = ranked.filter((task) => task.split !== "gate" && caseRank(task, traced) < 16);
-	if (rest.length === 0) return ranked.slice(0, budget);
+	const rest = remaining.filter((task) => task.split !== "gate" && caseRank(task, traced) < 16);
+	if (rest.length === 0) return [...chosen, ...remaining.slice(0, slots)].sort(byRank);
 	// Reserve half for breadth, then hand every unused slot back: a store with
 	// few gate cases must still fill the budget (the quota is a floor for the
 	// non-gate side, not a cap on how much can be scored).
-	const restQuota = Math.min(rest.length, Math.floor(budget / 2));
-	const gateQuota = Math.min(gateSide.length, budget - restQuota);
-	const left = Math.max(0, budget - gateQuota - restQuota);
+	const restQuota = Math.min(rest.length, Math.floor(slots / 2));
+	const gateQuota = Math.min(gateSide.length, slots - restQuota);
+	const left = Math.max(0, slots - gateQuota - restQuota);
 	const extraRest = Math.min(rest.length - restQuota, left);
 	const extraGate = Math.min(gateSide.length - gateQuota, left - extraRest);
-	return [...gateSide.slice(0, gateQuota + extraGate), ...rest.slice(0, restQuota + extraRest)]
-		.sort((a, b) => caseRank(a, traced) - caseRank(b, traced) || a.id.localeCompare(b.id));
+	const picked = [...gateSide.slice(0, gateQuota + extraGate), ...rest.slice(0, restQuota + extraRest)];
+	const pickedIds = new Set(picked.map((task) => task.id));
+	// Hand any unspent slots to the rest of the ranked store (judged / inert
+	// cases included) instead of wasting them on a smaller plan than budgeted.
+	const filler = remaining
+		.filter((task) => !pickedIds.has(task.id))
+		.slice(0, Math.max(0, slots - picked.length));
+	return [...chosen, ...picked, ...filler].sort(byRank);
 }
 
 export function selectEvalTasks(
 	tasks: readonly EvalTask[],
 	maxTasks: number,
 	traced?: ReadonlySet<string>,
+	priority?: ReadonlySet<string>,
 ): { tasks: EvalTask[]; truncated: boolean } {
 	// Re-solidifying the same prompt used to append -1, -2, ... and give that
 	// one question ten times the weight of every other case. Keep the first case
@@ -562,7 +587,7 @@ export function selectEvalTasks(
 	const gate = unique.filter((task) => task.split === "gate");
 	const train = unique.filter((task) => task.split === undefined || task.split === "train");
 	const budget = Math.max(maxTasks, sealed.length);
-	const ordered = orderForBudget([...gate, ...train], Math.max(1, budget - sealed.length), traced);
+	const ordered = orderForBudget([...gate, ...train], Math.max(1, budget - sealed.length), traced, priority);
 	return { tasks: [...sealed, ...ordered].slice(0, budget), truncated: true };
 }
 
@@ -619,6 +644,8 @@ export function planScoringBudget(input: {
 	maxCasesCap?: number;
 	/** Ids whose trace rule exists, so their wildcard check is decidable. */
 	traced?: ReadonlySet<string>;
+	/** Experience-bound case ids that must stay inside a budget-limited plan. */
+	priority?: ReadonlySet<string>;
 	/** Milliseconds already spent before planning (proposer, judge probe, seeding). */
 	spentMs?: number;
 	gate: ImproveGatePolicy;
@@ -651,7 +678,7 @@ export function planScoringBudget(input: {
 	const budgetLimited = maxCases < input.feedback.length;
 	const feedback = infeasible ? []
 		: budgetLimited
-			? orderForBudget(input.feedback, maxCases, input.traced)
+			? orderForBudget(input.feedback, maxCases, input.traced, input.priority)
 			: [...input.feedback];
 	return {
 		feedback,
@@ -784,6 +811,38 @@ function sanitizeBody(text: string): string {
 		.join("\n");
 }
 
+function abortIfRequested(signal: AbortSignal | undefined): void {
+	if (signal?.aborted !== true) return;
+	throw signal.reason instanceof Error ? signal.reason : new Error("harness round aborted");
+}
+
+/** Reject promptly on abort while keeping the abandoned promise's rejection handled. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+	if (signal === undefined) return promise;
+	const abortError = (): Error => (signal.reason instanceof Error ? signal.reason : new Error("harness round aborted"));
+	if (signal.aborted) {
+		promise.catch(() => undefined);
+		return Promise.reject(abortError());
+	}
+	return new Promise<T>((resolve, reject) => {
+		const onAbort = (): void => {
+			promise.catch(() => undefined);
+			reject(abortError());
+		};
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise.then(
+			(value) => {
+				signal.removeEventListener("abort", onAbort);
+				resolve(value);
+			},
+			(error: unknown) => {
+				signal.removeEventListener("abort", onAbort);
+				reject(error);
+			},
+		);
+	});
+}
+
 /** Structured exploration: only cold components are proposed this round. */
 async function proposeBodies(options: {
 	specs: readonly HarnessComponentSpec[];
@@ -794,6 +853,8 @@ async function proposeBodies(options: {
 	/** component id → routed experience section. */
 	experience?: Readonly<Record<string, string>>;
 	pruned: readonly string[];
+	/** Round cancellation, forwarded to the model call. */
+	signal?: AbortSignal;
 	/**
 	 * Benchmark fragments that must not appear in an edit. Screening happens
 	 * before any replay, so a quote costs a whole round (round 14 died in 9s on
@@ -832,7 +893,7 @@ async function proposeBodies(options: {
 			if (completion === undefined) throw new Error("no completion configured");
 			return completeRsiText(completion.runtime, completion.model, {
 				systemPrompt:
-					"You improve one component of an agent harness. Output only the new component text, no markdown fences, no explanation.",
+					"You improve one component of an agent harness. Output only the new component text, no markdown fences, no explanation. When a recalled lesson is used, include its required `evidence: experience:<id>` citation line in the text; never cite a lesson you did not use.",
 				prompt: [
 					`Component: ${input.id} (${input.kind})`,
 					"Current text:",
@@ -844,6 +905,12 @@ async function proposeBodies(options: {
 					// ① scoping: ask for two complementary lenses but commit one
 					// attributable edit. Prompt-only; the gate is untouched.
 					`\n${scopedProposalInstruction()}`,
+					// Attribution reads citations out of the proposed component text.
+					// Stating it only inside the recalled block (after the system prompt
+					// said "only the new component text") was ignored by the model:
+					// promoted rounds arrived with zero `experience:` references, so
+					// attribution, graduation and necessary provenance all stayed empty.
+					"When a recalled lesson applies, include a line `evidence: experience:<id>` for each lesson you actually use; never cite a lesson you did not use.",
 					...(rewrite === undefined
 						? []
 						: "quoted" in rewrite
@@ -862,9 +929,11 @@ async function proposeBodies(options: {
 				].join("\n"),
 				maxTokens: 2000,
 				temperature: 0.2,
+				...(options.signal === undefined ? {} : { signal: options.signal }),
 			});
 		};
 
+		abortIfRequested(options.signal);
 		let next: string;
 		if (options.deps.propose !== undefined) {
 			next = await options.deps.propose(input);
@@ -938,9 +1007,14 @@ async function proposeBodies(options: {
 		bodies[spec.id] = restored ?? sanitized;
 		strength.push({ id: spec.id, ...grade, rewritten });
 	}
+	const cited = [...new Set(Object.values(bodies).flatMap((body) => parseExperienceCitations(body)))];
+	const focus = `focused change on ${options.targets.join("+") || "bundle"}`;
 	return {
 		bodies,
-		hypothesis: `focused change on ${options.targets.join("+") || "bundle"}`,
+		// The hypothesis travels with the round into the ledger and the citation
+		// scan. A fixed template hid which stored lessons the proposal actually
+		// relied on; name the citations the body carries so both stay aligned.
+		hypothesis: cited.length === 0 ? focus : `${focus} (cites ${cited.map((id) => `experience:${id}`).join(", ")})`,
 		strength,
 		contractRestored,
 	};
@@ -1054,6 +1128,7 @@ async function harnessGuardrail(options: {
 export async function runHarnessImprovement(
 	options: HarnessImproveOptions,
 ): Promise<HarnessImproveResult> {
+	abortIfRequested(options.signal);
 	const settings: HarnessSettings = resolveHarnessSettings(options.harness);
 	// One skills root for the whole round: explicit override, else resolved from
 	// `skillScope`/`skillCwd`. Entry points that pass no override (the CLI round
@@ -1410,6 +1485,7 @@ export async function runHarnessImprovement(
 				positive: proposerEvidence,
 				experience: experienceByComponent,
 				pruned,
+				signal: options.signal,
 				sensitive: sensitiveFragments(exam.filter((task) => task.split !== "sealed"), settings.leakage.minMatchChars),
 				deps,
 			});
@@ -1418,6 +1494,7 @@ export async function runHarnessImprovement(
 			return earlyFailure(`proposer unavailable before replay (${message})`);
 		}
 	}
+	abortIfRequested(options.signal);
 	const candidate = proposal.bodies;
 
 	// Trajectory probes are derived from the same workspace contract as the text
@@ -1459,6 +1536,7 @@ export async function runHarnessImprovement(
 	let deduped: EvalTask[] = [];
 	let evalLoadError: string | undefined;
 	let evalTruncated: { loaded: number; used: number } | undefined;
+	let boundIds: ReadonlySet<string> = new Set<string>();
 	try {
 		// Load without the cap: passing maxTasks here made a set that grew past it
 		// throw, which surfaced as "eval set load failed" and a dead retry entry.
@@ -1484,7 +1562,12 @@ export async function runHarnessImprovement(
 		// Report the pool this round actually plans over. `used` comes from the
 		// de-duplicated, trace-filtered set, so it can no longer exceed the number
 		// of cases the round is able to score.
-		const selected = selectEvalTasks(deduped, options.config.maxTasks, tracedIds);
+		// Experience-bound cases must survive the budget: they are the only
+		// cases that can turn a flip into `necessary` provenance for a lesson.
+		boundIds = new Set(
+			(await readExperienceBindings(options.rsiDir).catch(() => [])).map((binding) => binding.taskId),
+		);
+		const selected = selectEvalTasks(deduped, options.config.maxTasks, tracedIds, boundIds);
 		if (selected.truncated) evalTruncated = { loaded: loaded.length, used: selected.tasks.length };
 	} catch (error) {
 		// A malformed eval set must stay diagnosable instead of being swallowed
@@ -1536,6 +1619,7 @@ export async function runHarnessImprovement(
 		maxCalls: options.config.maxCalls,
 		maxCasesCap: options.config.maxTasks,
 		traced: tracedIds,
+		priority: boundIds,
 		spentMs: now().getTime() - roundStartedAt,
 		gate: options.config.gate,
 	});
@@ -1659,7 +1743,9 @@ export async function runHarnessImprovement(
 		// case can move here without ever reaching a full pass.
 		const scores: Record<string, number> = {};
 		const attempted: Record<string, number> = {};
+		abortIfRequested(options.signal);
 		for (const task of taskList) {
+			abortIfRequested(options.signal);
 			passes[task.id] = 0;
 			scores[task.id] = 0;
 			attempted[task.id] = 0;
@@ -1667,6 +1753,7 @@ export async function runHarnessImprovement(
 			// own `checks` only describe the wildcard placeholder it was stored with.
 			const partial = isPartial(task) && !traceRules.has(task.id);
 			for (let run = 0; run < runs; run += 1) {
+				abortIfRequested(options.signal);
 				if (calls >= options.config.maxCalls) return { passes, scores, attempted };
 				if (now().getTime() >= deadline) return { passes, scores, attempted };
 				// Scratch preparation is part of starting the replay. A failure
@@ -1690,13 +1777,13 @@ export async function runHarnessImprovement(
 				});
 				if (workspace === undefined) continue;
 				try {
-					const outcome = await deps.runner.run({
+					const outcome = await abortable(deps.runner.run({
 						prompt: task.prompt,
 						skillPath: arm === "baseline" ? baselinePath : candidatePath,
 						cwd: workspace.cwd,
 						timeoutMs: options.config.timeoutMs,
 						...(options.config.model === undefined ? {} : { model: options.config.model }),
-					});
+					}), options.signal);
 					calls += 1;
 					if (outcome.spawnError === undefined) {
 						// A replay that did not start is not a failed case: the attempt
@@ -1965,6 +2052,9 @@ export async function runHarnessImprovement(
 	const examDropReason = examDrop
 		? `held-out exam dropped ${((sealedScore ?? 0) * 100).toFixed(1)}pp on ${heldOut.length} sealed case(s): the gain does not generalise`
 		: undefined;
+	// A report that says `promote: true` while its own status is rejected makes
+	// readers trust a field the round overrode. One effective verdict feeds both.
+	const effectivePromote = gate.promote && !examDrop;
 	const verdict = evaluateEvidence({
 		baseline,
 		candidate,
@@ -2020,7 +2110,7 @@ export async function runHarnessImprovement(
 				totalTimeoutMs: options.config.totalTimeoutMs,
 			},
 		}),
-		promote: gate.promote,
+		promote: effectivePromote,
 		evidence: verdict,
 		...(guardrail === undefined ? {} : { guardrail }),
 		calls,
@@ -2037,7 +2127,7 @@ export async function runHarnessImprovement(
 				note: ruleStrengthNote(entry),
 			})),
 		}),
-		...(gate.promote ? { adoption: adoptionTag() } : {}),
+		...(effectivePromote ? { adoption: adoptionTag() } : {}),
 		...(admission.admitted.length + admission.demoted.length + admission.promoted.length === 0
 			? {}
 			: {
@@ -2065,7 +2155,7 @@ export async function runHarnessImprovement(
 
 	const rejection = evalLoadError !== undefined
 		? `eval set load failed: ${evalLoadError}`
-		: examDropReason ?? (!gate.promote ? gate.reason : !verdict.ok ? verdict.reasons.join("; ") : undefined);
+		: examDropReason ?? (!effectivePromote ? gate.reason : !verdict.ok ? verdict.reasons.join("; ") : undefined);
 	if (rejection !== undefined || options.dryRun === true || options.proposalOnly === true) {
 		// A failed eval load is an error, not a gate rejection: recording it as
 		// "rejected" made a deterministic data fault read as legitimate negative
@@ -2130,6 +2220,7 @@ export async function runHarnessImprovement(
 		}
 	}
 
+	abortIfRequested(options.signal);
 	// 7 — authority gate, backed by real backups. Nothing is written before it.
 	const backups = await backupComponents(specs, join(root, "backup"));
 	const surfaceOk = await guardrailOk(specs, candidate);
@@ -2157,7 +2248,9 @@ export async function runHarnessImprovement(
 
 	const written: Array<{ id: string; path: string; hash: string }> = [];
 	try {
+		abortIfRequested(options.signal);
 		for (const spec of specs) {
+			abortIfRequested(options.signal);
 			if (!targets.includes(spec.id)) continue;
 			const result = await writeComponentBody(spec, candidate[spec.id] ?? "");
 			written.push({ id: spec.id, path: result.spec.path, hash: result.hash });
@@ -2167,6 +2260,7 @@ export async function runHarnessImprovement(
 		// and a truncated JSON there silently drops one settle instead of failing
 		// loudly. The crash case matters too: a half-written record has no backup
 		// to resolve a later rollback against.
+		abortIfRequested(options.signal);
 		replaceFileAtomicSync(
 			join(root, "applied.json"),
 			`${JSON.stringify({
@@ -2204,51 +2298,68 @@ export async function runHarnessImprovement(
 			// current score stays the baseline; the next winning round retries.
 		}
 	}
+	// The promotion is already live. Each bookkeeping write keeps its own
+	// boundary so one failed log cannot silently swallow the next two, and any
+	// failure stays visible on the report instead of vanishing in an empty catch.
+	const bookkeepingErrors: string[] = [];
+	let lineage: Awaited<ReturnType<typeof recordLineage>> | undefined;
 	try {
-		const lineage = await recordLineage(options.rsiDir, {
+		lineage = await recordLineage(options.rsiDir, {
 			id,
 			status: "applied",
 			gatePromote: true,
 			candidateHash: hashText(candidateBundle),
 			createdAt: now().toISOString(),
 		});
-		// Attribution: a citation is the only way a lesson can claim a promoted
-		// change. Unknown ids are dropped, not recorded — the store is the witness.
-		const version = lineage.nodes.find((node) => node.id === id)?.version;
-		const known = new Map(recalled.map((experience) => [experience.id, experience]));
-		// The case a lesson flipped, read back from the provenance this round just
-		// wrote. Only a `necessary` record carries that claim, and only the first
-		// such case is kept: one line per (lesson, version) stays readable, and the
-		// provenance store remains the place to see all of them.
-		const flippedOn = new Map<string, string>();
-		for (const record of (await readProvenance(options.rsiDir).catch(() => new Map())).values()) {
+	} catch (error) {
+		bookkeepingErrors.push(`lineage: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	// Attribution: a citation is the only way a lesson can claim a promoted
+	// change. Unknown ids are dropped, not recorded — the store is the witness.
+	const version = lineage?.nodes.find((node) => node.id === id)?.version;
+	const known = new Map(recalled.map((experience) => [experience.id, experience]));
+	// The case a lesson flipped, read back from the provenance this round just
+	// wrote. Only a `necessary` record carries that claim, and only the first
+	// such case is kept: one line per (lesson, version) stays readable, and the
+	// provenance store remains the place to see all of them.
+	const flippedOn = new Map<string, string>();
+	try {
+		for (const record of (await readProvenance(options.rsiDir)).values()) {
 			if (record.kind !== "experience" || record.necessary !== true) continue;
 			if (record.improvementId !== id || record.experienceId === undefined) continue;
 			if (!flippedOn.has(record.experienceId)) flippedOn.set(record.experienceId, record.taskId);
 		}
-		const triples: AttributionTriple[] = [];
-		for (const experienceId of cited) {
-			const experience = known.get(experienceId);
-			if (experience === undefined) continue;
-			const routed = routeExperience(experience, routable);
-			const skill = routed === undefined ? undefined : skillNameByComponent.get(routed);
-			const taskId = flippedOn.get(experienceId);
-			triples.push({
-				at: now().toISOString(),
-				experienceId,
-				improvementId: id,
-				...(version === undefined ? {} : { skillVersion: version }),
-				...(taskId === undefined ? {} : { taskId }),
-				...(routed === undefined ? {} : { component: routed }),
-				...(skill === undefined ? {} : { skill }),
-				...(routed !== undefined && !targets.includes(routed) ? { misrouted: true } : {}),
-			});
-		}
+	} catch (error) {
+		bookkeepingErrors.push(`provenance: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	const triples: AttributionTriple[] = [];
+	for (const experienceId of cited) {
+		const experience = known.get(experienceId);
+		if (experience === undefined) continue;
+		const routed = routeExperience(experience, routable);
+		const skill = routed === undefined ? undefined : skillNameByComponent.get(routed);
+		const taskId = flippedOn.get(experienceId);
+		triples.push({
+			at: now().toISOString(),
+			experienceId,
+			improvementId: id,
+			...(version === undefined ? {} : { skillVersion: version }),
+			...(taskId === undefined ? {} : { taskId }),
+			...(routed === undefined ? {} : { component: routed }),
+			...(skill === undefined ? {} : { skill }),
+			...(routed !== undefined && !targets.includes(routed) ? { misrouted: true } : {}),
+		});
+	}
+	try {
 		await recordAttribution(options.rsiDir, triples);
-		// Graduation: the lesson is now part of the skill's bytes, so the next
-		// round should stop offering it first and the digest should stop repeating
-		// it. A misrouted citation did not land in the skill it names, so it
-		// graduates nothing.
+	} catch (error) {
+		bookkeepingErrors.push(`attribution: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	// Graduation: the lesson is now part of the skill's bytes, so the next
+	// round should stop offering it first and the digest should stop repeating
+	// it. A misrouted citation did not land in the skill it names, so it
+	// graduates nothing.
+	try {
 		await recordGraduations(
 			options.rsiDir,
 			triples
@@ -2261,8 +2372,12 @@ export async function runHarnessImprovement(
 					improvementId: id,
 				})),
 		);
-	} catch {
-		// bookkeeping only
+	} catch (error) {
+		bookkeepingErrors.push(`graduation: ${error instanceof Error ? error.message : String(error)}`);
+	}
+	if (bookkeepingErrors.length > 0) {
+		report.bookkeepingErrors = bookkeepingErrors;
+		console.warn(`[rsi] promotion bookkeeping incomplete (${id}): ${bookkeepingErrors.join("; ")}`);
 	}
 
 	return finish(

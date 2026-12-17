@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { completeRsiText } from "./rsi-completion";
 import { effectiveRsiSettings, effectiveSkillCwd, readRsiFileConfig, skillsRootFor } from "./rsi-config";
-import { dedupeEvalTasks, listEvalTasksSafe, readSealedIntegrity } from "./rsi-eval-ingest";
+import { dedupeEvalTasks, listEvalTasksSafe, readSealedIntegrity, withEvalStoreLock } from "./rsi-eval-ingest";
 import { seedDecidableEvals } from "./rsi-eval-seeds";
 import { backfillEvalFixtures, repairSealedCwdDrift } from "./rsi-eval-fixtures.ts";
 import { ensureProbeEvals } from "./rsi-eval-probes.ts";
@@ -70,6 +70,8 @@ export interface ImproveRunOptions {
 	parentImprovementId?: string;
 	/** ③ — recursive harness rounds (1 = unchanged single round); clamped to 5. */
 	recursionDepth?: number;
+	/** Scheduler cancellation; cooperative, checked between costly steps. */
+	signal?: AbortSignal;
 }
 
 export interface ImproveRunResult {
@@ -174,7 +176,28 @@ export function legacyRoundCalls(input: { tasks: number; runs: number; controlRu
  * scheduled task, auto-learn, synchronous route), so the per-project claim is
  * what actually prevents two rounds from writing the same components at once.
  */
+/**
+ * Settle feedback after a round. Bookkeeping must not turn a measured round
+ * into an error, but a locked/full store has to leave a diagnosable line
+ * instead of vanishing behind an empty `.catch`.
+ */
+async function settleFeedbackLogged(dir: string): Promise<void> {
+	try {
+		await settleFeedback(dir);
+	} catch (error) {
+		console.warn(`[rsi] settleFeedback failed: ${error instanceof Error ? error.message : String(error)}`);
+	}
+}
+
+function throwIfAborted(signal: AbortSignal | undefined): void {
+	if (signal?.aborted !== true) return;
+	throw signal.reason instanceof Error ? signal.reason : new Error("improve aborted");
+}
+
 export async function runImproveForProject(options: ImproveRunOptions): Promise<ImproveRunResult> {
+	if (options.signal?.aborted === true) {
+		return { ok: false, status: "aborted", message: "improve round aborted before start" };
+	}
 	// One canonical project folder for every entry point: the routes and
 	// auto-learn already resolve the configured `skillCwd` before calling here,
 	// while the scheduled task and the agent tool passed the session cwd. The
@@ -207,6 +230,16 @@ export async function runImproveForProject(options: ImproveRunOptions): Promise<
 	}
 	try {
 		return await runImproveForProjectInner(resolved);
+	} catch (error) {
+		if (resolved.signal?.aborted === true) {
+			const reason = resolved.signal.reason;
+			return {
+				ok: false,
+				status: "aborted",
+				message: `improve round aborted: ${reason instanceof Error ? reason.message : String(reason ?? "cancelled")}`,
+			};
+		}
+		throw error;
 	} finally {
 		if (disk.kind === "held") disk.release();
 		release();
@@ -369,6 +402,7 @@ async function calibrateGateForStore(
 }
 
 async function runImproveForProjectInner(options: ImproveRunOptions): Promise<ImproveRunResult> {
+	throwIfAborted(options.signal);
 	// A proposal-only or dry round is an observation of the current store. It
 	// grades with the same fitted gate as a writing round, but must leave every
 	// downstream input (gate audit, contract epoch, feedback weights, lineage)
@@ -378,7 +412,15 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	// sealed set that was tampered with, is missing locked cases, has unfrozen
 	// additions, or whose checksum changed. The gate is the only thing keeping a
 	// bad self-modification out, so its held-out set must be intact first.
-	let sealed = await readSealedIntegrity(options.dir);
+	// The integrity snapshot and the repair decision are one critical section
+	// with eval writers: reading outside the store lock could observe a mid-write
+	// store or race a concurrent solidify, and the repair rewrite would then
+	// overwrite a just-appended case. `readSealedIntegrity` itself only reads, so
+	// take the eval write lock around each snapshot; `repairSealedCwdDrift` takes
+	// the same lock internally.
+	const readSealedIntact = (): Promise<Awaited<ReturnType<typeof readSealedIntegrity>>> =>
+		withEvalStoreLock(options.dir, () => readSealedIntegrity(options.dir));
+	let sealed = await readSealedIntact();
 	if (!sealed.ok) {
 		// An install that ran the old fixture backfill has sealed cases moved to
 		// their snapshots, which reads as `modified` and would block every round
@@ -388,7 +430,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		// drifted store instead of writing to the exam it promised to leave alone.
 		if (writing) {
 			const repair = await repairSealedCwdDrift(options.dir).catch(() => ({ repaired: [], unresolved: [] as string[] }));
-			if (repair.repaired.length > 0) sealed = await readSealedIntegrity(options.dir);
+			if (repair.repaired.length > 0) sealed = await readSealedIntact();
 		}
 	}
 	if (!sealed.ok) {
@@ -614,6 +656,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		// report of each step in `reports` so the caller still gets rich output.
 		const reports: Awaited<ReturnType<typeof runHarnessImprovement>>[] = [];
 		await runRecursiveSteps(depth, async () => {
+			throwIfAborted(options.signal);
 			const result = await runHarnessImprovement({
 				cwd: options.cwd,
 				rsiDir: options.dir,
@@ -631,7 +674,9 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 				proposalOnly: options.proposalOnly,
 				dryRun: options.dryRun,
 				force: options.force,
+				...(options.signal === undefined ? {} : { signal: options.signal }),
 			});
+			throwIfAborted(options.signal);
 			reports.push(result);
 			return {
 				promoted: result.promoted,
@@ -675,7 +720,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		// proved or dropped changes how likely it is to be recalled next time.
 		// An observation rewrites experience weights and the feedback ledger,
 		// which changes what the *next* round recalls — keep it writing-only.
-		if (writing) await settleFeedback(options.dir).catch(() => ({ applied: [], skipped: 0 }));
+		if (writing) await settleFeedbackLogged(options.dir);
 		return {
 			// The harness result already distinguishes a completed observation
 			// round from a gate rejection; `promoted` alone turned proposal-only
@@ -753,6 +798,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		};
 	}
 
+	throwIfAborted(options.signal);
 	const outcome = await runImprovement({
 		cwd: options.cwd,
 		rsiDir: options.dir,
@@ -800,7 +846,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		}
 	}
 
-	if (writing) await settleFeedback(options.dir).catch(() => ({ applied: [], skipped: 0 }));
+	if (writing) await settleFeedbackLogged(options.dir);
 	return {
 		ok: outcome.ok,
 		status: outcome.status,

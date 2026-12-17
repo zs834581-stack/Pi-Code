@@ -34,7 +34,7 @@ export interface RunnerDeps {
   /** How long to wait for the run to wind down after an abort. */
   abortGraceMs?: number;
   /** Substituted by tests so an RSI run never touches the real store. */
-  runRsi?: (task: ScheduledTask) => Promise<RsiRunResult>;
+  runRsi?: (task: ScheduledTask, signal?: AbortSignal) => Promise<RsiRunResult>;
 }
 
 export interface RunOutcome {
@@ -72,13 +72,23 @@ class RsiTimeout extends Error {}
 async function executeRsiRun(task: ScheduledTask, deps: RunnerDeps): Promise<RunOutcome> {
   const durationMs = deps.durationMs ?? task.maxDurationMin * 60_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const controller = new AbortController();
   try {
     // Imported lazily so the model runtime never loads for ordinary chat runs.
-    const run = deps.runRsi ?? (await import("./rsi-runner")).runRsiTask;
+    const run: (task: ScheduledTask, signal?: AbortSignal) => Promise<RsiRunResult> =
+      deps.runRsi ?? (async (task, signal) => {
+        const { runRsiTask } = await import("./rsi-runner");
+        return runRsiTask(task, undefined, signal);
+      });
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new RsiTimeout("time limit")), durationMs);
+      timer = setTimeout(() => {
+        // Signal the in-flight round before reporting the timeout so cooperative
+        // checkpoints can stop writing and release the project claim lock.
+        controller.abort(new RsiTimeout("time limit"));
+        reject(new RsiTimeout("time limit"));
+      }, durationMs);
     });
-    const result = await Promise.race([run(task), timeout]);
+    const result = await Promise.race([run(task, controller.signal), timeout]);
     if (!result.ok) return { status: "failed", error: result.summary, countsAsFailure: true };
     return { status: "succeeded", countsAsFailure: false };
   } catch (error) {

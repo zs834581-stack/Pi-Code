@@ -29,6 +29,7 @@ const jiti = createJiti(import.meta.url);
 const { runHarnessImprovement, planScoringBudget } = await jiti.import("../lib/rsi-harness-improve.ts");
 const { readTraceRules } = await jiti.import("../lib/rsi-trace.ts");
 const { effectiveRsiSettings } = await jiti.import("../lib/rsi-config.ts");
+const { resolveGuardrailConfig } = await jiti.import("../lib/rsi-guardrail.ts");
 const { ensureContractEvals, contractEpoch } = await jiti.import("../lib/rsi-eval-contract.ts");
 const { ensureProbeEvals } = await jiti.import("../lib/rsi-eval-probes.ts");
 const { readEvalStore, dedupeEvalTasks, readSealedIntegrity } = await jiti.import("../lib/rsi-eval-ingest.ts");
@@ -62,6 +63,7 @@ const replayTimeout = number("--replay-timeout", 180_000);
 const model = valueOf("--model");
 
 const settings = effectiveRsiSettings(rsiDir);
+const guardrailConfig = resolveGuardrailConfig(settings.guardrail);
 
 // 1 — make sure the round has something decidable to score. All three are
 // idempotent: contract probes, practice probes, and (new) experience cases.
@@ -145,6 +147,7 @@ const result = await runHarnessImprovement({
 		totalTimeoutMs: minutes * 60_000,
 	},
 	...(model === undefined ? { model: settings.improve.model } : { model }),
+	guardrail: guardrailConfig,
 	force,
 });
 

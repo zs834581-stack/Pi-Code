@@ -8,6 +8,7 @@ import {
   loadRetryQueue,
   mutateRetryQueue,
   rescheduleDeadRetryJobs,
+  resetRevivalCountsForRules,
   retryQueueSummary,
   RetryQueueLockedError,
   type RetryQueue,
@@ -62,7 +63,8 @@ export async function POST(req: Request) {
   try {
     const now = new Date();
     let count = 0;
-    const queue = mutateRetryQueue(rsiDir(), (current) => {
+    const dir = rsiDir();
+    const queue = mutateRetryQueue(dir, (current) => {
       if (action === "clear") {
         // Count what actually left the queue: `clearRetryJob` also matches a
         // bare rule id (the operator escape hatch), so a `job.key === key`
@@ -73,6 +75,7 @@ export async function POST(req: Request) {
       }
       const rescheduled = rescheduleDeadRetryJobs(current, now, key);
       count = rescheduled.count;
+      resetRevivalCountsForRules(dir, rescheduled.rules, defaultRetryQueueIO);
       return rescheduled.queue;
     }, defaultRetryQueueIO, DEFAULT_RETRY_QUEUE_OPTIONS);
     return NextResponse.json({ ok: true, count, ...view(queue) });
