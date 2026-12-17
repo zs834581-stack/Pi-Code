@@ -1490,6 +1490,9 @@ export async function runHarnessImprovement(
 				deps,
 			});
 		} catch (error) {
+			// A cancelled round is not a proposer fault: let the abort propagate so
+			// the caller records "aborted" instead of a rejected preflight.
+			if (options.signal?.aborted === true) abortIfRequested(options.signal);
 			const message = error instanceof Error ? error.message : String(error);
 			return earlyFailure(`proposer unavailable before replay (${message})`);
 		}
@@ -1658,6 +1661,7 @@ export async function runHarnessImprovement(
 				probeError = error instanceof Error ? error.message : String(error);
 			}
 			if (probeError !== undefined) {
+				if (options.signal?.aborted === true) abortIfRequested(options.signal);
 				return earlyFailure(`judge unavailable before replay (${probeError})`);
 			}
 		}

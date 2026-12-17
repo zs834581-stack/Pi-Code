@@ -77,6 +77,23 @@ async function extract(dir: string, signal?: AbortSignal): Promise<RsiRunResult>
 	};
 }
 
+/**
+ * Whether a completed improve-round status counts as a successful task run.
+ * A gate rejection or an authority denial is a measured decision; a skipped
+ * round means another round holds the project claim. Only a run that stopped
+ * early (error / aborted) is a task fault.
+ */
+export function isImproveDecisionStatus(status: string): boolean {
+	return (
+		status === "promoted" ||
+		status === "rejected" ||
+		status === "denied" ||
+		status === "skipped" ||
+		status === "proposal-only" ||
+		status === "dry-run"
+	);
+}
+
 async function improve(task: ScheduledTask, dir: string, signal?: AbortSignal): Promise<RsiRunResult> {
 	if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("RSI improve aborted");
 	const outcome = await runImproveForProject({
@@ -85,8 +102,13 @@ async function improve(task: ScheduledTask, dir: string, signal?: AbortSignal): 
 		...(task.rsiSkill === undefined || task.rsiSkill.length === 0 ? {} : { skill: task.rsiSkill }),
 		...(signal === undefined ? {} : { signal }),
 	});
+	// A completed decision is a successful run for the scheduler: "rejected"
+	// means the gate measured the proposal and declined it, which is negative
+	// evidence, not a job fault. Treating it as failure spent five retries on an
+	// unchanged round and then disarmed the task. Only an unfinished run fails;
+	// "skipped" (another round holds the claim) is not a fault either.
 	return {
-		ok: outcome.ok,
+		ok: outcome.ok || isImproveDecisionStatus(outcome.status),
 		summary: `${outcome.status}: ${outcome.message}`,
 		detail: {
 			status: outcome.status,

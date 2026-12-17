@@ -10,11 +10,11 @@
     },
     {
       "file": "improve/evalset.ts.patch",
-      "description": "Exports `validateTask` so fork glue (`lib/rsi-eval-ingest.ts`) can re-validate a solidified eval case through the same path the pipeline uses, and threads the `split` provenance field through task validation so train/gate/sealed cases survive a solidify\u2192reload round-trip. Intended for upstream sync."
+      "description": "Exports `validateTask` so fork glue (`lib/rsi-eval-ingest.ts`) can re-validate a solidified eval case through the same path the pipeline uses, and threads the `split` provenance field through task validation so train/gate/sealed cases survive a solidify→reload round-trip. Intended for upstream sync."
     },
     {
       "file": "improve/gate.ts.patch",
-      "description": "Rejects a candidate gain that falls within the measured noise band (2\u03c3 of the control-run pass-rate spread) so promotion cannot be driven by run-to-run variance (R10), and hard-blocks a proposal that fails the declared-surface + novelty guardrail (R12). Intended for upstream sync."
+      "description": "Rejects a candidate gain that falls within the measured noise band (2σ of the control-run pass-rate spread) so promotion cannot be driven by run-to-run variance (R10), and hard-blocks a proposal that fails the declared-surface + novelty guardrail (R12). Intended for upstream sync."
     },
     {
       "file": "improve/run.ts.patch",
@@ -39,6 +39,10 @@
     {
       "file": "lock.ts.patch",
       "description": "Adds an ownership token to the directory store lock so a late release after a stale-lock reclaim cannot delete the new holder's lock, raises the default wait to 10s for long write batches, and writes an owner file alongside lock creation. Intended for upstream sync."
+    },
+    {
+      "file": "improve/proposal.ts.patch",
+      "description": "Emits an `evidence: experience:<id>` citation for every lesson the deterministic proposer renders into the managed block, so the no-model path can be attributed like the model path. Intended for upstream sync."
     }
   ]
 }

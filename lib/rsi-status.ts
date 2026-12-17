@@ -19,7 +19,7 @@ import { liveGraduations, readGraduations } from "./rsi-graduation.ts";
 import { readFeedback } from "./rsi-feedback.ts";
 import { readProvenance } from "./rsi-eval-provenance.ts";
 import { readExperienceBindings } from "./rsi-experience-case.ts";
-import { readLedger, type LedgerEntry } from "./rsi-ledger.ts";
+import { isUnmeasuredReason, readLedger, type LedgerEntry } from "./rsi-ledger.ts";
 import { readBestScore, type BestScore } from "./rsi-evidence.ts";
 import { readAudit, APPROVALS_DIR, type AuditEntry } from "./rsi-authority.ts";
 import { autoLearnStateKey, latestRunEntry, loadAutoLearnState } from "./rsi-autolearn.ts";
@@ -353,10 +353,13 @@ export async function readRsiStatus(options: {
 	// A rejected round is information; three in a row without a promotion is a
 	// stuck loop. Counted from the measured ledger rows so it survives a restart;
 	// observation rows (proposal-only / dry-run) are skipped so a preview can
-	// neither reset nor extend the streak.
+	// neither reset nor extend the streak; a round that never reached replay
+	// (proposer/judge unreachable, timeout) measured nothing either — counting
+	// it as "no measurable gain" turned one DNS outage into a stalled loop.
 	let rejectedStreak = 0;
 	for (let index = ledger.length - 1; index >= 0; index -= 1) {
 		if (ledger[index].observation === true) continue;
+		if (isUnmeasuredReason(ledger[index].reason)) continue;
 		if (ledger[index].accepted) break;
 		rejectedStreak += 1;
 	}

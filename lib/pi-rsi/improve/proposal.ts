@@ -119,7 +119,7 @@ export function renderBlockBody(items: ProposalItem[]): string {
 		for (const item of group) {
 			const bounds = item.bounds.length > 0 ? `; bounds: \`${inline(item.bounds)}\`` : "";
 			lines.push(
-				`- **${inline(item.action)}** | trigger: \`${inline(item.trigger)}\`${bounds} | confidence: ${item.confidence.toFixed(2)}`,
+				`- **${inline(item.action)}** | trigger: \`${inline(item.trigger)}\`${bounds} | confidence: ${item.confidence.toFixed(2)} | evidence: experience:${inline(item.sourceId)}`,
 			);
 		}
 		lines.push("");

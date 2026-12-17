@@ -21,7 +21,7 @@ machinery. Never run `biome format --write` (or `biome check --write`) on
 - Commit: `0ec0feb713bf94f029062254cb21226c2274b7e2`
 - Copied: 2026-10-27
 - Files: 28
-- Patches: 10
+- Patches: 11
 
 ## Local patches
 
@@ -38,6 +38,7 @@ to replay on the next pi release; fork-only behavior belongs in `lib/rsi-*.ts`.
 - `patches/score.ts.patch` - Splits CJK runs into overlapping bigrams so a Chinese prompt can recall a Chinese lesson by partial overlap (the whitespace split left a whole sentence as one token, making 44% of a real store unreachable), scales a bigram below a whole word, drops a coincidental single-`action` overlap that used to inject an unrelated lesson, and adds the opt-in rotation fallback that walks the least-injected lessons when nothing matches, preferring this project and spilling over to the wider store only to fill the rotation, and — when a project owns no lessons at all — tries a *relevant* cross-project match before rotating, at a floor (8) no single term can reach, because an in-project-only search returned nothing for 12/12 real prompts against a 418-row store. Intended for upstream sync.
 - `patches/types.ts.patch` - Adds the optional `fallback` flag to `ExperienceQuery` so only automatic recall rotates; an explicit `rsi_recall` search stays exact. Intended for upstream sync.
 - `patches/lock.ts.patch` - Adds an ownership token to the directory store lock so a late release after a stale-lock reclaim cannot delete the new holder's lock, raises the default wait to 10s for long write batches, and writes the owner file atomically with lock creation.
+- `patches/improve/proposal.ts.patch` - Emits an `evidence: experience:<id>` citation for every lesson the deterministic proposer renders into the managed block, so the no-model path can be attributed like the model path. Intended for upstream sync.
 
 ## SHA-256
 
@@ -57,7 +58,7 @@ aa4e21ea7aac46b96f7147bc4469719633fd9a2396a09a92aa4df00342161111  improve/evalse
 bea2aa08281e3e02f72cd08684295cd7f476e89f2ce506c864146872fa58e845  improve/gate.ts
 b4b67ec9e422c7c092b6e1e1d2b0510e7968d88c84530e4d8e400cf2e106ff0f  improve/judge.ts
 6c8c17c0a3c22f23185f4f5a4c6b38069013201bd221b092a7d65abebc960d5d  improve/promote.ts
-d0c5adf48c8df44056cc27d48a82540259dce69f4c0f031619cd3a44ae6e7330  improve/proposal.ts
+6774904cc175723b92346d4f5240d73591cf21799a4a6990c33ddcc394cc0bf7  improve/proposal.ts
 d3c300566cdef2b38641b10b50452390daa1ecc516c02c83e9b6195b2bcf704f  improve/replay.ts
 567e6effd5430d9a5bcef4a2ea30f820924e723999c1380986aee373ec27f8ee  improve/run.ts
 52110134c763067a4982421568dde186d00ff70b027650044fbefd386aea8f67  improve/skill-block.ts

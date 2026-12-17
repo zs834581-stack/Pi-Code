@@ -1,0 +1,13 @@
+diff --git a/improve/proposal.ts b/improve/proposal.ts
+index d326bd8..84f4a91 100644
+--- a/improve/proposal.ts
++++ b/improve/proposal.ts
+@@ -119,7 +119,7 @@ export function renderBlockBody(items: ProposalItem[]): string {
+ 		for (const item of group) {
+ 			const bounds = item.bounds.length > 0 ? `; bounds: \`${inline(item.bounds)}\`` : "";
+ 			lines.push(
+-				`- **${inline(item.action)}** | trigger: \`${inline(item.trigger)}\`${bounds} | confidence: ${item.confidence.toFixed(2)}`,
++				`- **${inline(item.action)}** | trigger: \`${inline(item.trigger)}\`${bounds} | confidence: ${item.confidence.toFixed(2)} | evidence: experience:${inline(item.sourceId)}`,
+ 			);
+ 		}
+ 		lines.push("");

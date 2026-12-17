@@ -189,7 +189,7 @@ export async function recentCandidates(
 	// `harness-<stamp>-<suffix>`. The vendored validator only knows `imp_*`, so
 	// filtering through it made novelty blind to every harness candidate — the
 	// default RRSI path. Accept both exact shapes here, never a loose path.
-	const validId = /^(?:imp_[0-9]{14}_[0-9a-f]{8}|harness-[0-9]{12}-[a-z0-9]{6})$/;
+	const validId = /^(?:imp_[0-9]{14}_[0-9a-f]{8}|harness-[0-9]{12}-[0-9a-z]{4,8})$/;
 	const valid = names
 		.filter((name) => validId.test(name) && name !== excludeId)
 		.sort()

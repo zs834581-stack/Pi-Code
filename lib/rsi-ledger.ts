@@ -120,7 +120,17 @@ export function nextRound(entries: readonly LedgerEntry[]): number {
  * empty hypothesis alone leaves them in the prompt as falsified directions.
  */
 const UNMEASURED_REASON =
-	/^(?:eval set load failed|total timeout|judge unavailable|sealed eval integrity|no writable harness components|authority denied|dry run|proposal only|preflight:|scoring budget infeasible|only \d+ (?:cases|runs); need|eval id already exists|session not found|session outcome is)/i;
+	/^(?:eval set load failed|total timeout|proposer unavailable|judge unavailable|sealed eval integrity|no writable harness components|authority denied|dry run|proposal only|preflight:|scoring budget infeasible|only \d+ (?:cases|runs); need|eval id already exists|session not found|session outcome is)/i;
+
+/**
+ * True when a ledger row carries no measurement of the proposal: the round
+ * stopped before replay (transport, data or budget fault). Such a row is
+ * evidence that the loop fired, never evidence that a direction failed, so it
+ * is excluded from falsified-direction prompts and from `rejectedStreak`.
+ */
+export function isUnmeasuredReason(reason: string): boolean {
+	return UNMEASURED_REASON.test(reason.trim());
+}
 
 /** Compact prompt section listing falsified directions. Never grows unbounded. */
 export function negativeEvidence(entries: readonly LedgerEntry[], window: number): string {
@@ -134,7 +144,7 @@ export function negativeEvidence(entries: readonly LedgerEntry[], window: number
 		.filter((entry) =>
 			!entry.accepted &&
 			entry.hypothesis.trim().length > 0 &&
-			!UNMEASURED_REASON.test(entry.reason.trim()),
+			!isUnmeasuredReason(entry.reason),
 		);
 	if (rejected.length === 0) return "";
 	const lines = rejected.slice(-6).map((entry) => {
