@@ -35,7 +35,7 @@
 
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
 import { recordContractProvenance } from "./rsi-eval-provenance.ts";
 import type { CheckedTask } from "./rsi-eval-partial.ts";
@@ -500,8 +500,16 @@ export async function discoverContract(options: {
 	skillsRoot?: string;
 }): Promise<ContractItem[]> {
 	const epoch = Math.max(0, Math.min(MAX_EPOCH, Math.trunc(options.epoch ?? MAX_EPOCH)));
+	// Only a root outside the project's own `.pi/skills` gets the global label:
+	// callers now always pass the resolved root (`skillsRootFor`), and labelling
+	// the project root `~/.pi/agent/skills` made every seeded skill claim name a
+	// witness that does not exist relative to the project, so the candidate
+	// auditor rejected every round as an unsupported claim.
+	const projectSkillRoot = join(options.cwd, ".pi", "skills");
 	const skillCtx: ContractSkillContext | undefined =
-		options.skillsRoot === undefined ? undefined : { root: options.skillsRoot, label: "~/.pi/agent/skills" };
+		options.skillsRoot === undefined || resolve(options.skillsRoot) === resolve(projectSkillRoot)
+			? undefined
+			: { root: options.skillsRoot, label: "~/.pi/agent/skills" };
 	const facts = await discoveryFacts(options.cwd);
 	if (epoch === 0) return dedupe(facts.filter((item) => item.tier !== "apply"));
 	const applications = await discoveryApplications(options.cwd, skillCtx);

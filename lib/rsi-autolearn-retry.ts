@@ -105,7 +105,7 @@ function recordOutcome(
 function enqueueRuleFailure(
 	dir: string,
 	rule: RsiAutoLearnRule,
-	ctx: Pick<RuleContext, "cwd" | "sessionId">,
+	ctx: Pick<RuleContext, "cwd" | "skillCwd" | "sessionId">,
 	message: string,
 	permanent: boolean,
 	deps: AutoLearnRetryDeps,
@@ -115,7 +115,9 @@ function enqueueRuleFailure(
 	try {
 		mutateRetryQueue(dir, (queue) => upsertRetryFailure(queue, {
 			rule,
-			cwd: ctx.cwd,
+			// One entry per project, not per session folder: sessions mapped onto
+			// the same configured `skillCwd` replay the same improve round.
+			cwd: autoLearnScopeCwd(ctx.cwd, ctx.skillCwd),
 			...(ctx.sessionId.length > 0 ? { sessionId: ctx.sessionId } : {}),
 			lastError: message,
 			...(permanent ? { permanent: true } : {}),
@@ -156,7 +158,13 @@ export async function runAutoLearnRuleWithRetry(
 		// State I/O or guardrail failure: the action never ran, so it is exactly
 		// the kind of transient break the queue exists to survive.
 		const message = `auto-learn dispatch failed: ${messageOf(error)}`;
-		recordOutcome(ctx.dir, rule.id, { status: "error", summary: message }, deps, ctx.cwd);
+		recordOutcome(
+			ctx.dir,
+			rule.id,
+			{ status: "error", summary: message },
+			deps,
+			autoLearnScopeCwd(ctx.cwd, ctx.skillCwd),
+		);
 		// Dispatch/state I/O is the transient class the queue exists for.
 		enqueueRuleFailure(ctx.dir, rule, ctx, message, false, deps);
 		return { ran: true, detail: { error: message } };
@@ -174,7 +182,7 @@ export async function runAutoLearnRuleWithRetry(
 		);
 	} else {
 		// A later healthy round proves the fault cleared; drop its backlog.
-		clearRuleRetry(ctx.dir, rule.id, ctx.cwd, deps);
+		clearRuleRetry(ctx.dir, rule.id, autoLearnScopeCwd(ctx.cwd, ctx.skillCwd), deps);
 	}
 	return result;
 }

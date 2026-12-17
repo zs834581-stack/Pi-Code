@@ -14,6 +14,7 @@
  */
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { projectKey } from "./rsi-project-key.ts";
 
 /** Sidecar of versions the world rejected, read by the re-promotion guard. */
 export const REVERTS_FILE = "reverts.jsonl";
@@ -40,6 +41,13 @@ export interface RevertRecord {
 	improvementId: string;
 	/** Hash of the bytes the promotion wrote; identical bytes are refused. */
 	hash: string;
+	/**
+	 * Project the rejection came from. Project-local components (skill,
+	 * project-rules, context, subagent) are refused only in the same project;
+	 * shared components (recall-prompt / tool-policy in the RSI dir) omit this
+	 * because every project loads those bytes. Legacy records omit it too.
+	 */
+	cwd?: string;
 }
 
 export async function recordRevert(dir: string, record: RevertRecord): Promise<void> {
@@ -61,6 +69,7 @@ export async function readReverts(dir: string): Promise<RevertRecord[]> {
 				skill: value.skill,
 				improvementId: typeof value.improvementId === "string" ? value.improvementId : "",
 				hash: value.hash,
+				...(typeof value.cwd === "string" && value.cwd.length > 0 ? { cwd: value.cwd } : {}),
 			});
 		} catch {
 			// Torn line: keep the rest.
@@ -78,12 +87,16 @@ export async function readReverts(dir: string): Promise<RevertRecord[]> {
  */
 export function revertWithin(
 	records: readonly RevertRecord[],
-	input: { skill: string; hash: string; now?: Date; windowMs?: number },
+	input: { skill: string; hash: string; cwd?: string; now?: Date; windowMs?: number },
 ): RevertRecord | undefined {
 	const now = (input.now ?? new Date()).getTime();
 	const windowMs = input.windowMs ?? RE_PROMOTION_COOLDOWN_MS;
+	const inputKey = input.cwd === undefined ? undefined : projectKey(input.cwd);
 	return records.find((record) => {
 		if (record.skill !== input.skill || record.hash !== input.hash) return false;
+		// A project-local rejection is evidence about that project only: the same
+		// bytes in another workspace's own skill/rules were never rejected there.
+		if (record.cwd !== undefined && inputKey !== undefined && projectKey(record.cwd) !== inputKey) return false;
 		const at = Date.parse(record.at);
 		// An unparseable timestamp is treated as fresh: refusing is the safe side.
 		return Number.isNaN(at) || now - at < windowMs;

@@ -17,7 +17,7 @@
 
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { NOISE_SIGMAS } from "./pi-rsi/improve/gate.ts";
 import { replaceFileAtomicSync } from "./atomic-file.ts";
 import { decideImprovementWithSoftHurt, hurtRateOf } from "./rsi-soft-hurt.ts";
@@ -2115,7 +2115,12 @@ export async function runHarnessImprovement(
 			const revertKey = spec.kind === "skill" ? (skillFolderName(spec.path) ?? spec.id) : spec.id;
 			const text = await composeComponentText(spec, candidate[spec.id] ?? "").catch(() => undefined);
 			if (text === undefined) continue;
-			const blocked = revertWithin(reverts, { skill: revertKey, hash: hashText(text), now: now() });
+			const blocked = revertWithin(reverts, {
+				skill: revertKey,
+				hash: hashText(text),
+				cwd: options.cwd,
+				now: now(),
+			});
 			if (blocked === undefined) continue;
 			const reason = `re-promotion blocked: these bytes were auto-rolled back at ${blocked.at} (${blocked.improvementId}); propose a different change`;
 			return finish(
@@ -2370,11 +2375,21 @@ export async function rollbackHarnessRun(options: {
 					? skillFolderName(component.path)
 					: (component.id ?? undefined);
 				if (skill === undefined) continue;
+				// Shared files (recall-prompt / tool-policy in the RSI data dir) are
+				// loaded by every project, so their rejection stays global; a local
+				// component's rejection is scoped to the project that ran it or the
+				// same bytes in another workspace would be refused for someone else's
+				// failure.
+				const shared = [
+					join(options.rsiDir, "recall-prompt.md"),
+					join(options.rsiDir, "tool-policy.json"),
+				].some((path) => resolve(path) === resolve(component.path as string));
 				await recordRevert(options.rsiDir, {
 					at: new Date().toISOString(),
 					skill,
 					improvementId: options.improvementId,
 					hash: component.hash,
+					...(shared ? {} : { cwd: options.cwd }),
 				});
 			}
 		} catch {

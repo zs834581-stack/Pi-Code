@@ -1,5 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { recordProvenance, type Provenance } from "./rsi-eval-provenance.ts";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
 
@@ -87,6 +88,19 @@ export async function verifyWitness(cwd: string, witness: string): Promise<Evide
 	}
 	// A bare witness must at least look like a path: a single word is a label.
 	if (/\s/.test(trimmed) || !/[./\\]/.test(trimmed)) return "unknown";
+	// A home-relative witness (`~/.pi/agent/skills`) names bytes outside the
+	// project: `join(cwd, "~/...")` is not that path. Check the real home; a
+	// custom agent dir means it may legitimately be absent here, which is
+	// "unknown" (not modeled), never "refuted" — rejecting it would reject every
+	// global-scope candidate for a path style the checker did not resolve.
+	if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+		const homePath = join(homedir(), trimmed.slice(2));
+		if ((await isFile(homePath)) || (await isDir(homePath))) return "supported";
+		return "unknown";
+	}
+	if (isAbsolute(trimmed)) {
+		return (await isFile(trimmed)) || (await isDir(trimmed)) ? "supported" : "unknown";
+	}
 	const absolute = join(cwd, trimmed);
 	return (await isFile(absolute)) || (await isDir(absolute)) ? "supported" : "refuted";
 }

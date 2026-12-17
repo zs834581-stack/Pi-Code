@@ -1076,6 +1076,21 @@ the snapshot.
   rollback reported success, revoked the lessons and left the broken skill live. It now resolves the
   configured root when the caller passes none, so manual and automatic rollback restore every
   component the promotion wrote.
+- **Global-scope contract seed missed the skill facts** — *closed*: `ensureContractSkill` discovered the
+  contract without the configured `skillsRoot`, so in global scope `<cwd>/.pi/skills` was empty and the
+  seeded skill never contained the `layout-skill-dir` / `trap-skill-first` facts. The root is now passed
+  through, and `discoverContract` only labels a root as `~/.pi/agent/skills` when it is not the project's
+  own `.pi/skills` (labelled the project root that way made every candidate fail the claim audit as an
+  unsupported witness). `verifyWitness` also resolves home-relative and absolute witnesses instead of
+  joining them under `cwd`.
+- **A rejected project's bytes blocked another project** — *closed*: `reverts.jsonl` keyed rejections by
+  skill folder/component id only, so identical bytes rejected in project A refused the same candidate in
+  project B. Records now carry the promoting project (`cwd`) for project-local components; shared
+  `recall-prompt` / `tool-policy` rejections stay global and legacy records keep their meaning.
+- **Auto-learn retry queue and failure state stayed per session folder** — *closed*: with `skillCwd`
+  configured, sessions in other folders queued duplicate failures for the same skill workspace and a
+  healthy round could not clear another session's entry; failures, retry keys and clears now use
+  `autoLearnScopeCwd` like the guardrails.
 Still open, deliberately: real-session recall is vendored and graduation does not silence it (the
 `score.ts` patch now covers reach, but the "already graduated" filter still lives only in the digest
 path); a project cannot auto-rollback before its first graduation; the re-promotion cooldown matches

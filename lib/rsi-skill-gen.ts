@@ -520,7 +520,15 @@ export async function ensureContractSkill(options: {
 	epoch?: number;
 	skillsRoot?: string;
 }): Promise<{ seeded: boolean; created: boolean; path?: string; facts: number; epoch: number }> {
-	const items = await discoverContract({ cwd: options.cwd, epoch: options.epoch });
+	// Discovery must probe the same skills root this seed writes to: under
+	// global scope `<cwd>/.pi/skills` is empty, so the skill facts
+	// (`layout-skill-dir`, `trap-skill-first`) were omitted from every seeded
+	// contract and rounds had no probe asking the agent to consult the skill.
+	const items = await discoverContract({
+		cwd: options.cwd,
+		epoch: options.epoch,
+		...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
+	});
 	const epoch = Math.max(0, Math.min(MAX_EPOCH, Math.trunc(options.epoch ?? MAX_EPOCH)));
 	const facts = seedItems(items);
 	if (facts.length === 0) return { seeded: false, created: false, facts: 0, epoch };
