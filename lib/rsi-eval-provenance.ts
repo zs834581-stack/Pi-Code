@@ -117,7 +117,16 @@ export function provenancePath(dir: string): string {
 
 /** Latest record per task id; a later round supersedes an earlier one. */
 export async function readProvenance(dir: string): Promise<Map<string, Provenance>> {
-	const text = await readFile(provenancePath(dir), "utf8").catch(() => "");
+	let text: string;
+	try {
+		text = await readFile(provenancePath(dir), "utf8");
+	} catch (error) {
+		// Only a missing file means "no evidence yet". Any other read failure
+		// (permissions, a directory in its place) must stay distinguishable from
+		// an empty store instead of silently disabling the record it held.
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Map();
+		throw error;
+	}
 	const latest = new Map<string, Provenance>();
 	for (const line of text.split(/\r?\n/)) {
 		const trimmed = line.trim();

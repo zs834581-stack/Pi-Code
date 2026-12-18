@@ -11,40 +11,74 @@ export interface RsiCompletionRequest {
   signal?: AbortSignal;
 }
 
-/** Resolve `provider/model`, a bare model id, or the first available model. */
-export async function pickRsiModel(runtime: ModelRuntime, spec?: string): Promise<RsiModel | undefined> {
-  const available = await runtime.getAvailable();
+export interface ModelSpecEntry {
+  provider: string;
+  id: string;
+}
+
+export interface ModelSpecResolution<T extends ModelSpecEntry> {
+  model?: T;
+  /** Why a non-exact lookup happened; log it so a fallback is never silent. */
+  warning?: string;
+}
+
+/**
+ * Resolve `provider/model`, a bare model id, or the first available model.
+ *
+ * Shared by the proposer (`pickRsiModel`) and the in-process replay runner so
+ * the two cannot disagree about a config spec: a stale provider segment is
+ * resolved through a model id that is unique across providers, an ambiguous id
+ * is never guessed, and an empty spec still means available[0].
+ */
+export function resolveModelSpec<T extends ModelSpecEntry>(
+  available: ReadonlyArray<T>,
+  spec: string | undefined,
+): ModelSpecResolution<T> {
   // Configs are hand-written and often carry stray whitespace ("provider/ id N2.6");
   // matching on the raw string silently missed and fell back to unrelated model.
   const wanted = spec?.replace(/\s+/g, " ").trim() ?? "";
+  if (wanted.length === 0) {
+    const first = available[0];
+    return first === undefined ? {} : { model: first };
+  }
+  const slash = wanted.indexOf("/");
+  const provider = slash > 0 ? wanted.slice(0, slash).trim() : undefined;
+  const id = (slash > 0 ? wanted.slice(slash + 1) : wanted).trim();
+  const found = available.find(
+    (model) =>
+      (provider === undefined || model.provider === provider) &&
+      (model.id === id || `${model.provider}/${model.id}` === wanted),
+  );
+  if (found !== undefined) return { model: found };
+  // A spec whose provider segment is stale/aliased ("澜砥/澜砥 N2.6" while
+  // models.json calls the provider "澜砥大模型") used to fall through to
+  // available[0] — an unrelated model that may not even be reachable. Resolve
+  // by the model id when it is unique across providers, whether or not the
+  // spec carried a provider segment, and say what happened.
+  const byId = available.filter((model) => model.id === id);
+  if (byId.length === 1) {
+    const matched = byId[0] as T;
+    return {
+      model: matched,
+      warning: `[rsi] model spec "${wanted}" does not match as written; using the unique model id "${matched.provider}/${matched.id}"`,
+    };
+  }
+  if (byId.length > 1) {
+    return {
+      warning: `[rsi] configured model "${wanted}" is ambiguous by id across providers (${byId.map((model) => `${model.provider}/${model.id}`).join(", ")}); configure a provider name that matches models.json`,
+    };
+  }
+  return {};
+}
+
+/** Resolve `provider/model`, a bare model id, or the first available model. */
+export async function pickRsiModel(runtime: ModelRuntime, spec?: string): Promise<RsiModel | undefined> {
+  const available = await runtime.getAvailable();
+  const resolved = resolveModelSpec(available, spec);
+  if (resolved.warning !== undefined) console.warn(resolved.warning);
+  if (resolved.model !== undefined) return resolved.model as RsiModel;
+  const wanted = spec?.replace(/\s+/g, " ").trim() ?? "";
   if (wanted.length > 0) {
-    const slash = wanted.indexOf("/");
-    const provider = slash > 0 ? wanted.slice(0, slash).trim() : undefined;
-    const id = (slash > 0 ? wanted.slice(slash + 1) : wanted).trim();
-    const found = available.find(
-      (model) =>
-        (provider === undefined || model.provider === provider) &&
-        (model.id === id || `${model.provider}/${model.id}` === wanted),
-    );
-    if (found !== undefined) return found;
-    // A spec whose provider segment is stale/aliased ("澜砥/澜砥 N2.6" while
-    // models.json calls the provider "澜砥大模型") used to fall through to
-    // available[0] — an unrelated model that may not even be reachable. Resolve
-    // by the model id when it is unique across providers, whether or not the
-    // spec carried a provider segment, and say what happened.
-    const byId = available.filter((model) => model.id === id);
-    if (byId.length === 1) {
-      const matched = byId[0] as RsiModel;
-      console.warn(
-        `[rsi] model spec "${wanted}" does not match as written; using the unique model id "${matched.provider}/${matched.id}"`,
-      );
-      return matched;
-    }
-    if (byId.length > 1) {
-      console.warn(
-        `[rsi] configured model "${wanted}" is ambiguous by id across providers (${byId.map((model) => `${model.provider}/${model.id}`).join(", ")}); configure a provider name that matches models.json`,
-      );
-    }
     // Keep the documented fallback (a missing model must not kill every RSI
     // action) but say so: a silent swap made rounds look like they ran the
     // configured model when they ran another one.

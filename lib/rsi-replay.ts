@@ -7,6 +7,7 @@ import {
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { createAppModelRuntime } from "./app-model-runtime.ts";
+import { resolveModelSpec } from "./rsi-completion.ts";
 import type { ReplayOutcome, ReplayRequest, ReplayRunner } from "./pi-rsi/improve/types.ts";
 import { summarizeTrajectory, type Trajectory } from "./rsi-trace.ts";
 import { createReplayRunner } from "./pi-rsi/improve/replay.ts";
@@ -79,19 +80,18 @@ function truncate(text: string, max: number): string {
 
 /**
  * Resolve `provider/model`, a bare model id, or the first available model,
- * matching `--model` and `pickRsiModel`.
+ * matching `--model` and `pickRsiModel`. Unlike the proposer, replay never
+ * falls back to another model when the configured spec does not resolve: a
+ * score measured on a different brain is worse than a spawn error.
  */
 export async function pickReplayModel(
   runtime: ReplayRuntime,
   spec: string | undefined,
 ): Promise<{ provider: string; id: string } | undefined> {
   const available = await runtime.getAvailable();
-  const wanted = spec?.trim() ?? "";
-  if (wanted.length === 0) return available[0];
-  const slash = wanted.indexOf("/");
-  const provider = slash > 0 ? wanted.slice(0, slash) : undefined;
-  const id = slash > 0 ? wanted.slice(slash + 1) : wanted;
-  return available.find((model) => model.id === id && (provider === undefined || model.provider === provider));
+  const resolved = resolveModelSpec(available, spec);
+  if (resolved.warning !== undefined) console.warn(resolved.warning);
+  return resolved.model;
 }
 
 /**

@@ -94,7 +94,13 @@ export async function recordAttribution(dir: string, triples: readonly Attributi
 }
 
 export async function readAttribution(dir: string): Promise<AttributionTriple[]> {
-	const text = await readFile(join(dir, ATTRIBUTION_FILE), "utf8").catch(() => "");
+	let text: string;
+	try {
+		text = await readFile(join(dir, ATTRIBUTION_FILE), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
 	const triples: AttributionTriple[] = [];
 	for (const line of text.split(/\r?\n/)) {
 		const trimmed = line.trim();

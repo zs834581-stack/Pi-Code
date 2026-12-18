@@ -75,7 +75,13 @@ export async function appendReuse(dir: string, uses: readonly SkillUse[]): Promi
 }
 
 export async function readReuse(dir: string): Promise<SkillUse[]> {
-	const text = await readFile(join(dir, REUSE_FILE), "utf8").catch(() => "");
+	let text: string;
+	try {
+		text = await readFile(join(dir, REUSE_FILE), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
 	const uses: SkillUse[] = [];
 	for (const line of text.split(/\r?\n/)) {
 		const trimmed = line.trim();

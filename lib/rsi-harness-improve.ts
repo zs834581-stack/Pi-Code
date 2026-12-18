@@ -235,6 +235,12 @@ export interface HarnessImproveReport {
 	/** Model this round ran on (`provider/id`); baselines are model-specific. */
 	model?: string;
 	/**
+	 * Model spec as configured for the round. Differs from `model` when the
+	 * runtime resolved an alias or fell back to another model; keeping both makes
+	 * that swap visible in the report instead of stderr only.
+	 */
+	requestedModel?: string;
+	/**
 	 * R3 — what the score was measured under. Two rounds are only comparable
 	 * when this tuple matches; a yield report must refuse to difference scores
 	 * across a mismatch instead of pretending they share a scale.
@@ -1160,6 +1166,7 @@ export async function runHarnessImprovement(
 	}
 	const now = options.deps?.now ?? (() => new Date());
 	const id = newImprovementId(now());
+	const startedAtMs = now().getTime();
 	// Round-wide bookkeeping failures stay visible on the report instead of
 	// vanishing in an empty catch (scoring evidence, attribution, promotion).
 	const bookkeepingErrors: string[] = [];
@@ -1225,7 +1232,7 @@ export async function runHarnessImprovement(
 						tasks: report.summary.tasks,
 						estimatedCalls: report.scoringBudget?.estimatedCalls ?? report.calls,
 						actualCalls: report.calls,
-						durationMs: 0,
+						durationMs: Math.max(0, now().getTime() - startedAtMs),
 						forced: options.force === true,
 						tasksDetail: [],
 						errors: [],
@@ -1784,12 +1791,17 @@ export async function runHarnessImprovement(
 				});
 				if (workspace === undefined) continue;
 				try {
+					// Replay must score the model the proposer actually resolved. Passing
+					// the raw spec made a stale provider alias fail replay even after
+					// the proposer resolved it, and made a fallback round score one
+					// model while reporting another.
+					const replayModel = deps.resolvedModel ?? options.config.model;
 					const outcome = await abortable(deps.runner.run({
 						prompt: task.prompt,
 						skillPath: arm === "baseline" ? baselinePath : candidatePath,
 						cwd: workspace.cwd,
 						timeoutMs: options.config.timeoutMs,
-						...(options.config.model === undefined ? {} : { model: options.config.model }),
+						...(replayModel === undefined ? {} : { model: replayModel }),
 					}), options.signal);
 					calls += 1;
 					if (outcome.spawnError === undefined) {
@@ -2088,6 +2100,7 @@ export async function runHarnessImprovement(
 		id,
 		round,
 		...(modelId === undefined ? {} : { model: modelId }),
+		...(options.config.model === undefined ? {} : { requestedModel: options.config.model }),
 		components: order,
 		targets,
 		pruned,

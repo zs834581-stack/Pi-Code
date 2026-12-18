@@ -5,7 +5,7 @@ import type { Experience } from "./pi-rsi/types.ts";
 import { listAllSessions, openSessionManager } from "./session-reader.ts";
 import type { SessionInfo } from "./types.ts";
 import { readEvalStore, solidifySessionIntoEvalDetailed } from "./rsi-eval-ingest.ts";
-import { checkIsSpecific, isStableFlip, recordExperienceProvenance } from "./rsi-eval-provenance.ts";
+import { checkCarriesNecessity, checkIsSpecific, isStableFlip, recordExperienceProvenance } from "./rsi-eval-provenance.ts";
 import { readExperienceSources, type ExperienceSource } from "./rsi-experience-source.ts";
 import { readRecallEvents, type RecallEvent } from "./rsi-recall-log.ts";
 
@@ -154,11 +154,17 @@ export async function readExperienceBindings(dir: string): Promise<ExperienceCas
 				typeof parsed.experienceId === "string" &&
 				typeof parsed.sourceSessionId === "string"
 			) {
+				const prompt = typeof parsed.prompt === "string" ? parsed.prompt : "";
+				// Bindings written before `hasSubstantiveOpening` existed can carry a
+				// greeting ("hello") as their prompt. Ignore them on read so they stop
+				// consuming a budget slot, and so derivation may bind that lesson to a
+				// real session instead of treating it as already covered.
+				if (!hasSubstantiveOpening({ firstMessage: prompt })) continue;
 				bindings.push({
 					taskId: parsed.taskId,
 					experienceId: parsed.experienceId,
 					sourceSessionId: parsed.sourceSessionId,
-					prompt: typeof parsed.prompt === "string" ? parsed.prompt : "",
+					prompt,
 					derivedAt: typeof parsed.derivedAt === "string" ? parsed.derivedAt : "",
 					...(parsed.via === "memory" || parsed.via === "adoption" || parsed.via === "match" ? { via: parsed.via } : {}),
 				});
@@ -468,7 +474,12 @@ export async function settleExperienceCases(options: {
 		// required — a flip the proposal did not attribute to the lesson belongs
 		// to the round, and a flip that did not survive repetition (the same
 		// majority bar `recordExperienceProvenance` enforces) is noise.
-		if (baseline === 0 && isStableFlip(passes, options.runs) && options.cited.has(binding.experienceId)) {
+		if (
+			baseline === 0
+			&& checkCarriesNecessity(task.check)
+			&& isStableFlip(passes, options.runs)
+			&& options.cited.has(binding.experienceId)
+		) {
 			claims.push({
 				taskId: task.id,
 				experienceId: binding.experienceId,

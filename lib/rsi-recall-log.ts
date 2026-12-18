@@ -69,7 +69,13 @@ export async function appendRecallEvent(dir: string, event: RecallEvent): Promis
 }
 
 export async function readRecallEvents(dir: string): Promise<RecallEvent[]> {
-	const text = await readFile(recallPath(dir), "utf8").catch(() => "");
+	let text: string;
+	try {
+		text = await readFile(recallPath(dir), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
 	const events: RecallEvent[] = [];
 	for (const line of text.split(/\r?\n/)) {
 		const trimmed = line.trim();
