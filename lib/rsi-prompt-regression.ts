@@ -106,6 +106,38 @@ function promptComponent(record: AppliedRecordLike): { path: string; hash: strin
  * shape. Only the newest eligible run is considered, so an old rollback can never
  * undo a newer, working version.
  */
+function toAppliedPromptRun(parsed: AppliedRecordLike): AppliedPromptRun | undefined {
+	if (parsed.id === undefined) return undefined;
+	if ("rolledBack" in (parsed as object) || "rolledBackAt" in (parsed as object)) return undefined;
+	const component = promptComponent(parsed);
+	if (component === undefined) return undefined;
+	const appliedAt = typeof parsed.at === "string" ? parsed.at : "";
+	if (appliedAt.length === 0) return undefined;
+	return {
+		improvementId: String(parsed.id),
+		appliedAt,
+		path: component.path,
+		hash: component.hash,
+		...(typeof parsed.cwd === "string" ? { cwd: parsed.cwd } : {}),
+		...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
+	};
+}
+
+/**
+ * The applied record the verdict names, not whatever is newest now: another
+ * promotion landing between detect and settle must not supply this rollback's
+ * cwd or component list (same rule as the component detector).
+ */
+export async function appliedPromptRunById(dir: string, improvementId: string): Promise<AppliedPromptRun | undefined> {
+	try {
+		const raw: unknown = JSON.parse(await readFile(join(dir, "improvements", improvementId, "applied.json"), "utf8"));
+		if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+		return toAppliedPromptRun(raw as AppliedRecordLike);
+	} catch {
+		return undefined;
+	}
+}
+
 export async function latestAppliedPromptRun(dir: string): Promise<AppliedPromptRun | undefined> {
 	const root = join(dir, "improvements");
 	let names: string[];
@@ -124,20 +156,8 @@ export async function latestAppliedPromptRun(dir: string): Promise<AppliedPrompt
 		} catch {
 			continue;
 		}
-		if (parsed.id === undefined) continue;
-		if ("rolledBack" in (parsed as object) || "rolledBackAt" in (parsed as object)) continue;
-		const component = promptComponent(parsed);
-		if (component === undefined) continue;
-		const appliedAt = typeof parsed.at === "string" ? parsed.at : "";
-		if (appliedAt.length === 0) continue;
-		runs.push({
-			improvementId: String(parsed.id),
-			appliedAt,
-			path: component.path,
-			hash: component.hash,
-			...(typeof parsed.cwd === "string" ? { cwd: parsed.cwd } : {}),
-			...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
-		});
+		const run = toAppliedPromptRun(parsed);
+		if (run !== undefined) runs.push(run);
 	}
 	if (runs.length === 0) return undefined;
 	runs.sort((left, right) => right.appliedAt.localeCompare(left.appliedAt));
@@ -419,7 +439,7 @@ export async function settlePromptRegression(options: {
 	if (verdict.action !== "rollback" || verdict.improvementId === undefined) {
 		return { rolledBack: false, reason: verdict.reason, verdict };
 	}
-	const run = await latestAppliedPromptRun(options.dir);
+	const run = await appliedPromptRunById(options.dir, verdict.improvementId);
 	const cwd = run?.cwd ?? options.cwd ?? process.cwd();
 	const rolled = await rollbackHarnessRun({
 		rsiDir: options.dir,

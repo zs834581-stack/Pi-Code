@@ -46,8 +46,8 @@ export interface ObservedRow {
 	conversion: number;
 	/** `succeeded / (succeeded + failed)`; null when the outcome is unknown. */
 	successRate: number | null;
-	/** Whole days since `updatedAt`, 0 when the timestamp is unreadable. */
-	ageDays: number;
+	/** Whole days since `updatedAt`; null when the timestamp is unreadable. */
+	ageDays: number | null;
 }
 
 export type DecayBucketName = "week" | "month" | "older";
@@ -90,13 +90,16 @@ function ratio(part: number, whole: number): number {
 	return Math.round((part / whole) * 1000) / 1000;
 }
 
-function ageInDays(updatedAt: string, now: Date): number {
+function ageInDays(updatedAt: string, now: Date): number | null {
 	const then = Date.parse(updatedAt);
-	if (Number.isNaN(then)) return 0;
+	if (Number.isNaN(then)) return null;
 	return Math.max(0, Math.floor((now.getTime() - then) / DAY_MS));
 }
 
-function bucketOf(ageDays: number): DecayBucketName {
+function bucketOf(ageDays: number | null): DecayBucketName {
+	// An unreadable timestamp is not "fresh this week": put it in the oldest
+	// bucket so a corrupt row cannot look recently confirmed.
+	if (ageDays === null) return "older";
 	if (ageDays <= 7) return "week";
 	if (ageDays <= 30) return "month";
 	return "older";

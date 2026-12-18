@@ -117,17 +117,22 @@ export interface ExperienceContextOptions {
  * lesson was right and the form was wrong. Only the framing differs; the id and
  * the citation rule are identical, so attribution still joins on one key.
  */
-export function experienceContext(
+/**
+ * The lessons actually offered to one component: routed, weighted, settled-last
+ * and limited exactly as `experienceContext` renders them. Exported so the
+ * harness can derive which lessons were injected into a component by code
+ * instead of relying on the proposer to cite them in prose.
+ */
+export function routedExperiences(
 	experiences: readonly Experience[],
 	components: readonly RoutableComponent[],
 	componentId: string,
-	options: ExperienceContextOptions = {},
-): string {
+	options: Pick<ExperienceContextOptions, "limit" | "settled"> = {},
+): Experience[] {
 	const limit = Math.max(0, options.limit ?? 4);
-	if (limit === 0) return "";
-	const excerpt = Math.max(40, options.excerpt ?? 320);
+	if (limit === 0) return [];
 	const landed = (id: string): number | undefined => options.settled?.get(id);
-	const routed = experiences
+	return experiences
 		.filter((experience) => experience.weight > 0)
 		.filter((experience) => routeExperience(experience, components) === componentId)
 		.sort(
@@ -138,6 +143,19 @@ export function experienceContext(
 				right.updatedAt.localeCompare(left.updatedAt),
 		)
 		.slice(0, limit);
+}
+
+export function experienceContext(
+	experiences: readonly Experience[],
+	components: readonly RoutableComponent[],
+	componentId: string,
+	options: ExperienceContextOptions = {},
+): string {
+	const limit = Math.max(0, options.limit ?? 4);
+	if (limit === 0) return "";
+	const excerpt = Math.max(40, options.excerpt ?? 320);
+	const landed = (id: string): number | undefined => options.settled?.get(id);
+	const routed = routedExperiences(experiences, components, componentId, options);
 	if (routed.length === 0) return "";
 	const kind = renderKind(components.find((component) => component.id === componentId));
 	const frame = FRAMES[kind];

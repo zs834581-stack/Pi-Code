@@ -193,11 +193,18 @@ export function planMerge(
 
   const next = local.map(clone);
   const index = new Map<string, Experience>();
+  // Aliases are real identifiers too: a candidate whose id equals an alias of
+  // an existing lesson used to miss the index and be appended as a second row
+  // claiming the same id.
+  const aliasIndex = new Map<string, Experience>();
   const taken = new Set<string>();
   for (const experience of next) {
     index.set(experience.id, experience);
     taken.add(experience.id);
-    for (const alias of experience.aliases) taken.add(alias);
+    for (const alias of experience.aliases) {
+      taken.add(alias);
+      if (!index.has(alias)) aliasIndex.set(alias, experience);
+    }
   }
 
   let added = 0;
@@ -211,12 +218,15 @@ export function planMerge(
       continue;
     }
     const candidate = sanitizeForTransfer(normalizeExperience(raw));
-    const existing = index.get(candidate.id);
+    const existing = index.get(candidate.id) ?? aliasIndex.get(candidate.id);
     if (existing === undefined) {
       next.push(candidate);
       index.set(candidate.id, candidate);
       taken.add(candidate.id);
-      for (const alias of candidate.aliases) taken.add(alias);
+      for (const alias of candidate.aliases) {
+        taken.add(alias);
+        if (!index.has(alias)) aliasIndex.set(alias, candidate);
+      }
       added += 1;
       continue;
     }

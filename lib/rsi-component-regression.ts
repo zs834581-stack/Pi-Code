@@ -111,7 +111,7 @@ function toComponentRun(parsed: AppliedRecordLike): AppliedComponentRun | undefi
 		appliedAt: parsed.at,
 		components,
 		...(typeof parsed.cwd === "string" ? { cwd: parsed.cwd } : {}),
-		...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
+		...(typeof parsed.model === "string" && parsed.model.trim().length > 0 ? { model: parsed.model } : {}),
 	};
 }
 
@@ -275,7 +275,17 @@ export async function detectComponentRegression(
 			return { action: "insufficient", reason: "no component promotion is live", baseline: EMPTY, post: EMPTY };
 		}
 		const project = run.cwd ?? options.cwd;
-		const aliases = project === undefined ? [] : [project, ...scope];
+		if (project === undefined) {
+			// Pooling every project's sessions to judge one promotion is never a
+			// measurement of that project: refuse instead of blending cohorts.
+			return {
+				action: "insufficient",
+				reason: "promotion and caller have no project scope; refusing to pool sessions across projects",
+				baseline: EMPTY,
+				post: EMPTY,
+			};
+		}
+		const aliases = [project, ...scope];
 		const context = { improvementId: run.improvementId };
 		for (const component of run.components) {
 			const current = await readFile(component.path, "utf8").catch(() => undefined);
@@ -315,7 +325,9 @@ export async function detectComponentRegression(
 		const postAll = rows.filter(
 			(row) => row.at >= run.appliedAt && (nextAt === undefined || row.at < nextAt),
 		);
-		const model = run.model ?? modal(postAll.map((row) => row.model).filter((value): value is string => value !== undefined));
+		const model = run.model !== undefined && run.model.trim().length > 0
+			? run.model
+			: modal(postAll.map((row) => row.model).filter((value): value is string => value !== undefined));
 		const baseline = rows.filter(
 			(row) => row.at < run.appliedAt
 				&& (prevAt === undefined || row.at >= prevAt)

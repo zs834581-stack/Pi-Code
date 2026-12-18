@@ -24,10 +24,29 @@ interface CachedGet {
 	promise: Promise<CachedPayload>;
 }
 
-function requestKey(input: RequestInfo | URL): string {
-	if (typeof input === "string") return input;
-	if (input instanceof URL) return input.href;
-	return input.url;
+function headersKey(headers: HeadersInit | undefined): string {
+	if (headers === undefined) return "";
+	const normalized = new Headers(headers);
+	return [...normalized.entries()]
+		.sort(([left], [right]) => left.localeCompare(right))
+		.map(([name, value]) => `${name}:${value}`)
+		.join("\n");
+}
+
+function requestKey(input: RequestInfo | URL, init?: RequestInit): string {
+	const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+	// A GET's response can depend on auth/credentials/headers/cache mode, so the
+	// cache key must carry them: caching only by URL served one caller's answer
+	// to another with different headers.
+	const initHeaders = init?.headers ?? (input instanceof Request ? input.headers : undefined);
+	return [
+		url,
+		`credentials=${init?.credentials ?? ""}`,
+		`cache=${init?.cache ?? ""}`,
+		`redirect=${init?.redirect ?? ""}`,
+		`referrerPolicy=${init?.referrerPolicy ?? ""}`,
+		headersKey(initHeaders),
+	].join("\n");
 }
 
 export function createDedupedFetch(ttlMs: number): DedupedFetch {
@@ -40,7 +59,7 @@ export function createDedupedFetch(ttlMs: number): DedupedFetch {
 			return globalThis.fetch(input, init);
 		}
 
-		const key = requestKey(input);
+		const key = requestKey(input, init);
 		const now = Date.now();
 		let cached = cache.get(key);
 		if (!cached || now - cached.at >= ttlMs) {

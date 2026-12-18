@@ -2,6 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { recordProvenance, type Provenance } from "./rsi-eval-provenance.ts";
+import { hashText } from "./pi-rsi/improve/skill-block.ts";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
 
 /**
@@ -99,7 +100,10 @@ export async function verifyWitness(cwd: string, witness: string): Promise<Evide
 		return "unknown";
 	}
 	if (isAbsolute(trimmed)) {
-		return (await isFile(trimmed)) || (await isDir(trimmed)) ? "supported" : "unknown";
+		// Unlike `~` (outside the project, may legitimately be absent on this
+		// host), an absolute witness names a path the checker can test: a
+		// missing absolute witness is refuted exactly like a relative one.
+		return (await isFile(trimmed)) || (await isDir(trimmed)) ? "supported" : "refuted";
 	}
 	const absolute = join(cwd, trimmed);
 	return (await isFile(absolute)) || (await isDir(absolute)) ? "supported" : "refuted";
@@ -230,7 +234,7 @@ export async function admitPropositions(options: AdmitOptions): Promise<{
 				taskId: proposition.id,
 				kind: "adversarial",
 				at,
-				artifactHash: "",
+				artifactHash: hashText(JSON.stringify({ id: proposition.id, claim: proposition.claim, evidence: proposition.evidence })),
 				evidence: proposition.evidence,
 				refuter: final.stage === "model" ? "independent refuter" : "workspace rediscovery",
 				refuted: true,

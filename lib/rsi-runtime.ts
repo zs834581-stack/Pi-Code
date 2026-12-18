@@ -7,8 +7,9 @@ import type { PendingReplayComplete } from "./rsi-maintenance";
  *
  * Extraction replays and judging all need short, cheap completions, so they
  * share this shape instead of each opening the runtime themselves. Returns
- * `undefined` when no model is configured — every caller degrades to a
- * deterministic path rather than failing the whole operation.
+ * `undefined` when no model is available or an explicit configured spec
+ * resolves to none — every caller degrades to a deterministic path rather than
+ * silently running an unrelated model.
  */
 export interface RsiCompletion {
 	runtime: Awaited<ReturnType<typeof createModelRuntimeWithExtensions>>;

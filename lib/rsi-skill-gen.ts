@@ -13,6 +13,7 @@ import { discoverContract, MAX_EPOCH, renderContractBlock, seedItems } from "./r
 import { liveGraduations, readGraduations } from "./rsi-graduation.ts";
 import { blockedInProject, readScope } from "./rsi-scope.ts";
 import { projectScopeCwds } from "./rsi-project-scope.ts";
+import { projectKey } from "./rsi-project-key.ts";
 import { effectiveSkillCwd, readRsiFileConfig } from "./rsi-config.ts";
 import type { Experience, ExperienceKind } from "./pi-rsi/types.ts";
 
@@ -56,6 +57,8 @@ export interface SkillSummary {
 	path: string;
 	description: string;
 	hasBlock: boolean;
+	/** True when the skill is owned by the RSI digest region. */
+	hasDigest: boolean;
 }
 
 export interface SkillGenOptions {
@@ -124,10 +127,13 @@ function frontmatterField(head: string, key: string): string | undefined {
 }
 
 function readFrontmatter(text: string): { name?: string; description?: string } {
-	if (!text.startsWith("---")) return {};
-	const end = text.indexOf("\n---", 3);
+	const lines = text.split(/\r?\n/);
+	if ((lines[0] ?? "").trim() !== "---") return {};
+	// Close on a delimiter line instead of the first `\n---` substring: a body
+	// horizontal rule used to truncate the head at the wrong place.
+	const end = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
 	if (end < 0) return {};
-	const head = text.slice(3, end);
+	const head = lines.slice(1, end).join("\n");
 	return { name: frontmatterField(head, "name"), description: frontmatterField(head, "description") };
 }
 
@@ -149,8 +155,11 @@ export async function listProjectSkills(cwd: string, rootOverride?: string): Pro
 			let text: string;
 			try {
 				text = await readFile(candidate, "utf8");
-			} catch {
-				continue;
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+				// A read failure is not "this skill has no block": hiding it made
+				// callers believe no managed block existed and overwrite one.
+				throw error;
 			}
 			const meta = readFrontmatter(text);
 			found.push({
@@ -158,6 +167,7 @@ export async function listProjectSkills(cwd: string, rootOverride?: string): Pro
 				path: candidate,
 				description: meta.description ?? "",
 				hasBlock: hasManagedBlock(text),
+				hasDigest: hasDigestRegion(text),
 			});
 			break;
 		}
@@ -241,18 +251,24 @@ export async function selectExperiences(options: {
 	const all = await loadExperiences(experienceFilePath(dir));
 	const limit = options.limit !== undefined && options.limit > 0 ? options.limit : 20;
 	const project = options.cwd === undefined ? undefined : resolve(options.cwd);
-	const blocked = project === undefined
-		? new Set<string>()
-		: blockedInProject(await readScope(dir).catch(() => []), project);
+	// Written records use `skillCwd` when configured while lookup uses the
+	// session cwd: query every project alias, exactly like `graduated` below.
+	const scopeAliases = options.cwd === undefined ? [] : projectScopeCwds(dir, options.cwd);
+	const scopeRecords = await readScope(dir).catch(() => []);
+	const blocked = new Set<string>();
+	for (const alias of scopeAliases) {
+		for (const id of blockedInProject(scopeRecords, alias)) blocked.add(id);
+	}
 	// With `skillCwd` every session writes the same project skill, so a lesson
 	// remembered in a session opened in another folder still belongs to this
 	// workspace; without it the origin folder is the project, as before.
 	const config = project === undefined ? undefined : readRsiFileConfig(dir);
+	const targetKey = project === undefined ? undefined : projectKey(project);
 	const sameProject = (originCwd: string): boolean => {
 		const origin = resolve(originCwd);
-		if (project === undefined) return true;
-		if (origin === project) return true;
-		if (config?.skillCwd?.trim()) return resolve(effectiveSkillCwd(origin, config)) === project;
+		if (targetKey === undefined) return true;
+		if (projectKey(origin) === targetKey) return true;
+		if (config?.skillCwd?.trim()) return projectKey(effectiveSkillCwd(origin, config)) === targetKey;
 		return false;
 	};
 	const graduated: ReadonlySet<string> = project === undefined
@@ -338,8 +354,16 @@ function findDigestRegion(text: string): { begin: number; end: number } | undefi
 	let end = -1;
 	for (let index = 0; index < lines.length; index += 1) {
 		const content = (lines[index] ?? "").replace(/\r?\n$/, "").trim();
-		if (content === DIGEST_BEGIN) begin = index;
-		else if (content === DIGEST_END) end = index;
+		if (begin === -1) {
+			if (content === DIGEST_BEGIN) begin = index;
+			continue;
+		}
+		// First complete pair only: taking the last markers left the earlier
+		// begin marker orphaned after a replace.
+		if (content === DIGEST_END) {
+			end = index;
+			break;
+		}
 	}
 	if (begin === -1 || end === -1 || begin > end) return undefined;
 	return { begin, end };
@@ -450,7 +474,8 @@ export async function generateSkill(options: SkillGenOptions): Promise<SkillGenR
  */
 export function deriveSkillName(cwd: string): string {
 	const base = basename(cwd).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-._]+|[-._]+$/g, "");
-	const trimmed = base.slice(0, 60);
+	// Trim again after slicing: the cut can land on a separator (`foo-`).
+	const trimmed = base.slice(0, 60).replace(/^[-._]+|[-._]+$/g, "");
 	return NAME_PATTERN.test(trimmed) ? trimmed : "project-practices";
 }
 
@@ -534,7 +559,17 @@ export async function ensureContractSkill(options: {
 	if (facts.length === 0) return { seeded: false, created: false, facts: 0, epoch };
 
 	const skills = await listProjectSkills(options.cwd, options.skillsRoot);
-	const target = skills.find((skill) => skill.hasBlock) ?? skills[0];
+	// Only a skill the pipeline owns may receive the contract: one with a managed
+	// block, an RSI digest region, or the deterministic project skill name. A
+	// read failure now throws out of `listProjectSkills` instead of hiding a
+	// block, so the single-skill fallback below only covers the legacy
+	// one-skill-workspace migration and never picks "first of several user skills".
+	const derivedName = deriveSkillName(options.cwd);
+	const target =
+		skills.find((skill) => skill.hasBlock)
+		?? skills.find((skill) => skill.hasDigest)
+		?? skills.find((skill) => skill.name === derivedName)
+		?? (skills.length === 1 ? skills[0] : undefined);
 	const block = renderContractBlock(items, epoch);
 
 	if (target === undefined) {
@@ -561,8 +596,13 @@ export async function ensureContractSkill(options: {
 			const marked = Number(/contract-epoch:\s*(\d+)/.exec(body)?.[1] ?? "-1");
 			if (marked >= epoch) return { seeded: false, created: false, path: target.path, facts: facts.length, epoch };
 			const fresh = facts.filter((item) => !body.includes(item.claim));
-			const next = fresh.length === 0 ? body.replace(/contract-epoch:\s*\d+/, `contract-epoch: ${epoch}`) : [
-				body.replace(/contract-epoch:\s*\d+/, `contract-epoch: ${epoch}`),
+			// A hand-written contract block may lack the epoch comment. Add it on
+			// write so the next call sees the epoch instead of appending again.
+			const withEpoch = /contract-epoch:\s*\d+/.test(body)
+				? body.replace(/contract-epoch:\s*\d+/, `contract-epoch: ${epoch}`)
+				: `<!-- contract-epoch: ${epoch} -->\n${body}`;
+			const next = fresh.length === 0 ? withEpoch : [
+				withEpoch,
 				"",
 				`### Contract update (epoch ${epoch})`,
 				"",
@@ -601,16 +641,32 @@ export async function ensureProjectSkill(options: {
 	epoch?: number;
 	skillsRoot?: string;
 }): Promise<{ generated: boolean; reason?: string; source?: "contract" | "empty" }> {
-	const contract = await ensureContractSkill({
-		cwd: options.cwd,
-		...(options.dir === undefined ? {} : { dir: options.dir }),
-		...(options.epoch === undefined ? {} : { epoch: options.epoch }),
-		...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
-	}).catch(() => undefined);
+	let contract: Awaited<ReturnType<typeof ensureContractSkill>> | undefined;
+	let contractError: string | undefined;
+	try {
+		contract = await ensureContractSkill({
+			cwd: options.cwd,
+			...(options.dir === undefined ? {} : { dir: options.dir }),
+			...(options.epoch === undefined ? {} : { epoch: options.epoch }),
+			...(options.skillsRoot === undefined ? {} : { skillsRoot: options.skillsRoot }),
+		});
+	} catch (error) {
+		contractError = error instanceof Error ? error.message : String(error);
+	}
 	if (contract?.seeded === true) return { generated: contract.created, source: "contract" };
 
-	const existing = await listProjectSkills(options.cwd, options.skillsRoot).catch(() => []);
+	let existing: Awaited<ReturnType<typeof listProjectSkills>>;
+	try {
+		existing = await listProjectSkills(options.cwd, options.skillsRoot);
+	} catch (error) {
+		// A listing failure is not "no managed block exists". Writing the
+		// placeholder in that state replaced a seeded `## Project contract` with
+		// "no contract discovered yet" whenever the disk read hiccuped.
+		const message = error instanceof Error ? error.message : String(error);
+		return { generated: false, reason: `skill listing failed: ${message}` };
+	}
 	if (existing.some((skill) => skill.hasBlock)) return { generated: false, source: "contract" };
+	if (contractError !== undefined) return { generated: false, reason: `contract seeding failed: ${contractError}` };
 	if ((contract?.facts ?? 0) > 0) return { generated: false, source: "contract" };
 	const name = options.name ?? deriveSkillName(options.cwd);
 	const block = [

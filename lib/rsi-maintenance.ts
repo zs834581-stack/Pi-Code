@@ -90,7 +90,10 @@ async function replayOne(
     options.config.timeoutMs,
   );
   const inputs = parseExtraction(text, entry.item.errors, options.config.maxPerSession);
-  if (inputs.length === 0) return 0;
+  // Valid JSON with no usable row extracts nothing: treating it as success
+  // deleted the queued session and counted it processed, silently dropping the
+  // failure episode. Keep it queued and report why.
+  if (inputs.length === 0) throw new Error("extraction returned no usable experience");
   await withStoreLock(dir, async () => {
     const file = experienceFilePath(dir);
     let list = await loadExperiences(file);

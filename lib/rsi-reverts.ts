@@ -96,7 +96,9 @@ export function revertWithin(
 		if (record.skill !== input.skill || record.hash !== input.hash) return false;
 		// A project-local rejection is evidence about that project only: the same
 		// bytes in another workspace's own skill/rules were never rejected there.
-		if (record.cwd !== undefined && inputKey !== undefined && projectKey(record.cwd) !== inputKey) return false;
+		// An input without a cwd cannot prove it is that project, so it must not
+		// match a project-scoped record either.
+		if (record.cwd !== undefined && (inputKey === undefined || projectKey(record.cwd) !== inputKey)) return false;
 		const at = Date.parse(record.at);
 		// An unparseable timestamp is treated as fresh: refusing is the safe side.
 		return Number.isNaN(at) || now - at < windowMs;

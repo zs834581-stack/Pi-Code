@@ -108,15 +108,13 @@ function pickContextModel(
   const resolved = resolveModelSpec(available, wanted);
   if (resolved.warning !== undefined) console.warn(resolved.warning);
   if (resolved.model !== undefined) return resolved.model as ExtensionContext["model"];
-  // Keep the ctx.model fallback (a missing model must not kill the session),
-  // but say so: a silent swap made a configured model look like the one used.
-  const fallback = ctx.model ?? available[0];
+  // An explicit configured model that matches nothing is refused rather than
+  // silently replaced by another model (session or first available): the same
+  // rule as `pickRsiModel`.
   const names = available.map((model) => `${model.provider}/${model.id}`);
   const listed = names.length === 0 ? "no models available" : `available: ${names.slice(0, 8).join(", ")}${names.length > 8 ? ", …" : ""}`;
-  console.warn(
-    `[rsi] configured model "${wanted}" is unavailable; falling back to ${fallback === undefined ? "no model" : `${fallback.provider}/${fallback.id}`} (${listed})`,
-  );
-  return fallback;
+  console.warn(`[rsi] configured model "${wanted}" is unavailable; refusing to substitute another model (${listed})`);
+  return undefined;
 }
 
 /**

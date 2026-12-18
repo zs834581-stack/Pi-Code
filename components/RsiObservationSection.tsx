@@ -16,7 +16,7 @@ interface ObservedRow {
 	failed: number;
 	conversion: number;
 	successRate: number | null;
-	ageDays: number;
+	ageDays: number | null;
 }
 
 interface DecayBucket {
@@ -209,7 +209,9 @@ export function RsiObservationSection() {
 											<span className="settings-rsi-muted">
 												{t("rsi.observeInjected", { count: row.injected })}
 											</span>
-											<span className="settings-rsi-muted">{t("rsi.observeAge", { days: row.ageDays })}</span>
+											<span className="settings-rsi-muted">
+												{row.ageDays === null ? "—" : t("rsi.observeAge", { days: row.ageDays })}
+											</span>
 											<ConfigButton
 												variant="secondary"
 												size="small"

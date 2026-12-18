@@ -58,7 +58,7 @@ import { ensureProjectSkill } from "./rsi-skill-gen.ts";
 import { readExperienceBindings, settleExperienceCases } from "./rsi-experience-case.ts";
 import { readRsiFileConfig, skillsRootFor } from "./rsi-config.ts";
 import { loadExperiences, experienceFilePath } from "./pi-rsi/store.ts";
-import { experienceContext, routeExperience } from "./rsi-route.ts";
+import { experienceContext, routeExperience, routedExperiences } from "./rsi-route.ts";
 import { parseExperienceCitations, recordAttribution, skillFolderName, type AttributionTriple } from "./rsi-attribution.ts";
 import { readReverts, recordRevert, revertWithin } from "./rsi-reverts.ts";
 import {
@@ -155,10 +155,10 @@ export interface HarnessImproveDeps {
 	/**
 	 * `provider/id` the deps actually resolved, when they know it.
 	 *
-	 * `model` in the options is a wish (`澜砥/澜砥 N2.6`); when the spec does not
-	 * match anything installed, `openRsiCompletion` silently falls back to the
-	 * first available model. Recording the resolved id keeps a round attributable
-	 * to the brain that really ran it, which a baseline score depends on.
+	 * `model` in the options may be an alias (`澜砥/澜砥 N2.6`). When the spec
+	 * matches nothing installed, `openRsiCompletion` returns undefined instead
+	 * of substituting another model. Recording the resolved id keeps a round
+	 * attributable to the brain that really ran it.
 	 */
 	resolvedModel?: string;
 }
@@ -1201,7 +1201,8 @@ export async function runHarnessImprovement(
 	const round = nextRound(ledger);
 	// Which model this round is attributable to. Seeded from config so even an
 	// early failure is attributable, then tightened to the *resolved* id once the
-	// deps exist (an unresolvable spec silently falls back to available[0]).
+	// deps exist (an unresolvable spec yields no completion instead of running
+	// another model).
 	let modelId: string | undefined = options.deps?.resolvedModel ?? options.model ?? options.config.model;
 	const finish = async (result: Omit<HarnessImproveResult, "improvementId">, entry: Omit<LedgerEntry, "id" | "createdAt" | "round">): Promise<HarnessImproveResult> => {
 		// Any non-writing round (proposal-only / dry-run) is an observation: its
@@ -1325,9 +1326,9 @@ export async function runHarnessImprovement(
 		piBin: options.piBin,
 		noModel: options.proposalOnly === true,
 	});
-	// Prefer what the runtime really resolved over what was asked for: a spec that
-	// matches nothing installed falls back to available[0], and the ledger must
-	// record the brain that produced the score.
+	// Prefer what the runtime really resolved over what was asked for: an alias
+	// resolves to its real model id, and the ledger must record the brain that
+	// produced the score.
 	modelId = deps.resolvedModel ?? modelId;
 	// The vendored single-skill pipeline bounds a run by totalTimeoutMs; this
 	// path did not, so a slow judge could keep maxCalls * timeoutMs (hours) alive
@@ -1373,6 +1374,11 @@ export async function runHarnessImprovement(
 	}
 	const graduations = await readGraduations(options.rsiDir).catch(() => []);
 	const experienceByComponent: Record<string, string> = {};
+	// Code-side record of which lessons each target component was offered. Used
+	// as a citation fallback when the proposer omits `evidence: experience:<id>`:
+	// the vendor path injects the citation from `sourceId`, the harness path must
+	// not depend on the model remembering to write it.
+	const offeredByComponent: Record<string, string[]> = {};
 	for (const id of targets) {
 		const folder = skillNameByComponent.get(id);
 		const settled = folder === undefined
@@ -1383,11 +1389,16 @@ export async function runHarnessImprovement(
 						record.version,
 					]),
 				);
-		const section = experienceContext(recalled, routable, id, {
+		const contextOptions = {
 			limit: 4,
 			...(settled === undefined || settled.size === 0 ? {} : { settled }),
-		});
-		if (section.length > 0) experienceByComponent[id] = section;
+		};
+		const section = experienceContext(recalled, routable, id, contextOptions);
+		if (section.length > 0) {
+			experienceByComponent[id] = section;
+			const offered = routedExperiences(recalled, routable, id, contextOptions).map((experience) => experience.id);
+			if (offered.length > 0) offeredByComponent[id] = offered;
+		}
 	}
 	// Two kinds of negative evidence: directions the ledger falsified, and the
 	// concrete scenarios the loop failed. The second is what a recursive loop
@@ -1437,7 +1448,10 @@ export async function runHarnessImprovement(
 	// expected answer), with sealed ids excluded.
 	const expectations = await readTraceRules(options.rsiDir)
 		.then((rules) => traceExpectations(rules.values(), sealedIds))
-		.catch(() => "");
+		.catch((error: unknown) => {
+			console.warn(`[rsi] trace expectations unavailable: ${error instanceof Error ? error.message : String(error)}`);
+			return "";
+		});
 	const failedScenarios = await failureEvidence(options.rsiDir, { limit: 6, exclude: sealedIds }).catch(() => "");
 	// Directional regret goes first: a case the last edit *broke* is a stronger
 	// instruction than a direction rejected weeks ago. Prompts come from the eval
@@ -1538,7 +1552,10 @@ export async function runHarnessImprovement(
 	let traceRules: ReadonlyMap<string, TraceRule> = new Map();
 	try {
 		traceRules = await readTraceRules(options.rsiDir);
-	} catch {
+	} catch (error) {
+		// A missing rule file is fine; an unreadable one is a broken store and
+		// must not look like "no trace cases" without saying so.
+		console.warn(`[rsi] trace rules unavailable: ${error instanceof Error ? error.message : String(error)}`);
 		traceRules = new Map();
 	}
 	// Only meaningful for a runner that can trace: with the CLI runner those
@@ -1688,9 +1705,19 @@ export async function runHarnessImprovement(
 	const candidatePath = join(root, "candidate.md");
 	await writeFile(baselinePath, baselineBundle, "utf8");
 	await writeFile(candidatePath, candidateBundle, "utf8");
-	// Which stored lessons the proposal claims to have used. Read once: the claim
-	// is what turns "this case flipped" into "this lesson is load-bearing".
+	// Which stored lessons the proposal used. The proposer's explicit citations
+	// are unioned with lessons the code injected into a target component that the
+	// candidate actually changed — an adopted injection does not depend on the
+	// model remembering to write an `evidence:` line. Without the fallback,
+	// attribution, graduation and necessary provenance all stayed empty whenever
+	// the model silently omitted the citation.
 	const cited = new Set(parseExperienceCitations([proposal.hypothesis, ...Object.values(candidate)].join("\n")));
+	for (const id of targets) {
+		const offered = offeredByComponent[id];
+		if (offered === undefined || offered.length === 0) continue;
+		if ((candidate[id] ?? "") === (baseline[id] ?? "")) continue;
+		for (const experienceId of offered) cited.add(experienceId);
+	}
 
 	const best = await readBestScore(options.rsiDir);
 	let calls = 0;

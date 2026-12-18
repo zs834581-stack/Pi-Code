@@ -71,7 +71,14 @@ export function resolveModelSpec<T extends ModelSpecEntry>(
   return {};
 }
 
-/** Resolve `provider/model`, a bare model id, or the first available model. */
+/**
+ * Resolve `provider/model`, a bare model id, or the first available model.
+ *
+ * An empty spec still means the runtime default (`available[0]`). An explicit
+ * spec that matches no available model returns `undefined` instead of silently
+ * running another model: the caller decides whether to surface the configuration
+ * error or degrade to its deterministic path.
+ */
 export async function pickRsiModel(runtime: ModelRuntime, spec?: string): Promise<RsiModel | undefined> {
   const available = await runtime.getAvailable();
   const resolved = resolveModelSpec(available, spec);
@@ -79,16 +86,13 @@ export async function pickRsiModel(runtime: ModelRuntime, spec?: string): Promis
   if (resolved.model !== undefined) return resolved.model as RsiModel;
   const wanted = spec?.replace(/\s+/g, " ").trim() ?? "";
   if (wanted.length > 0) {
-    // Keep the documented fallback (a missing model must not kill every RSI
-    // action) but say so: a silent swap made rounds look like they ran the
-    // configured model when they ran another one.
+    // Do not swap in `available[0]`: a typo or removed provider used to run a
+    // different model silently and ledger it under the wrong brain.
     const names = available.map((model) => `${model.provider}/${model.id}`);
     const listed = names.length === 0 ? "no models available" : `available: ${names.slice(0, 8).join(", ")}${names.length > 8 ? ", …" : ""}`;
-    console.warn(
-      `[rsi] configured model "${wanted}" is unavailable; falling back to ${available[0] === undefined ? "no model" : `${available[0].provider}/${available[0].id}`} (${listed})`,
-    );
+    console.warn(`[rsi] configured model "${wanted}" is unavailable; refusing to substitute another model (${listed})`);
   }
-  return available[0];
+  return undefined;
 }
 
 export async function completeRsiText(

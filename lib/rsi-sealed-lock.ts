@@ -86,30 +86,60 @@ function isValidEntry(value: unknown): value is SealedLockEntry {
 	return typeof raw.id === "string" && raw.id.length > 0 && typeof raw.hash === "string" && raw.hash.length > 0;
 }
 
-/** Read the lock, treating a missing/corrupt file as "no lock" (never throws). */
-export async function readSealedLock(dir: string): Promise<SealedLock | undefined> {
+export type SealedLockRead =
+	| { status: "ok"; lock: SealedLock }
+	| { status: "missing" }
+	| { status: "corrupt"; reason: string };
+
+/**
+ * Read the lock while distinguishing "no lock yet" from "lock exists but is
+ * unreadable". Writers must not treat a corrupt lock as permission to freeze
+ * whatever set happens to be on disk.
+ */
+export async function readSealedLockState(dir: string): Promise<SealedLockRead> {
+	let text: string;
 	try {
-		const raw = JSON.parse(await readFile(sealedLockPath(dir), "utf8")) as Record<string, unknown>;
-		if (
-			raw.version !== 1 ||
-			typeof raw.frozen !== "boolean" ||
-			!Array.isArray(raw.entries) ||
-			!raw.entries.every(isValidEntry) ||
-			typeof raw.checksum !== "string" ||
-			typeof raw.updatedAt !== "string"
-		) {
-			return undefined;
-		}
-		return {
+		text = await readFile(sealedLockPath(dir), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
+		return { status: "corrupt", reason: error instanceof Error ? error.message : String(error) };
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		return { status: "corrupt", reason: "lock file is not valid JSON" };
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+		return { status: "corrupt", reason: "lock file is not an object" };
+	}
+	const raw = parsed as Record<string, unknown>;
+	if (
+		raw.version !== 1 ||
+		typeof raw.frozen !== "boolean" ||
+		!Array.isArray(raw.entries) ||
+		!raw.entries.every(isValidEntry) ||
+		typeof raw.checksum !== "string" ||
+		typeof raw.updatedAt !== "string"
+	) {
+		return { status: "corrupt", reason: "lock file is malformed" };
+	}
+	return {
+		status: "ok",
+		lock: {
 			version: 1,
 			frozen: raw.frozen,
 			entries: raw.entries as SealedLockEntry[],
 			checksum: raw.checksum,
 			updatedAt: raw.updatedAt,
-		};
-	} catch {
-		return undefined;
-	}
+		},
+	};
+}
+
+/** Read the lock, treating a missing/corrupt file as "no lock" (never throws). */
+export async function readSealedLock(dir: string): Promise<SealedLock | undefined> {
+	const state = await readSealedLockState(dir);
+	return state.status === "ok" ? state.lock : undefined;
 }
 
 export async function writeSealedLock(dir: string, lock: SealedLock): Promise<void> {
@@ -203,7 +233,11 @@ export function verifySealed(tasks: readonly EvalTask[], lock: SealedLock | unde
  */
 export async function freezeSealed(dir: string, tasks: readonly EvalTask[]): Promise<SealedLock> {
 	const sealed = tasks.filter((task) => task.split === "sealed");
-	const existing = await readSealedLock(dir);
+	const state = await readSealedLockState(dir);
+	if (state.status === "corrupt") {
+		throw new SealedFrozenError(`cannot freeze: sealed lock is unreadable (${state.reason}); restore or remove it deliberately`);
+	}
+	const existing = state.status === "ok" ? state.lock : undefined;
 	for (const entry of existing?.entries ?? []) {
 		const task = sealed.find((candidate) => candidate.id === entry.id);
 		if (task === undefined) {
@@ -233,7 +267,12 @@ export async function freezeSealed(dir: string, tasks: readonly EvalTask[]): Pro
  * frozen entries is checked first, so an out-of-band tamper cannot be absorbed.
  */
 export async function recordSealedAppend(dir: string, tasks: readonly EvalTask[]): Promise<void> {
-	const existing = await readSealedLock(dir);
+	const state = await readSealedLockState(dir);
+	if (state.status === "corrupt") {
+		// Re-freezing over a corrupt lock would launder any tampered sealed set.
+		throw new SealedFrozenError(`cannot append: sealed lock is unreadable (${state.reason})`);
+	}
+	const existing = state.status === "ok" ? state.lock : undefined;
 	if (existing !== undefined) {
 		for (const entry of existing.entries) {
 			const task = tasks.find((candidate) => candidate.id === entry.id);

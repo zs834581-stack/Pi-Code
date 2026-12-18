@@ -15,9 +15,10 @@ import type { ImproveGatePolicy } from "./pi-rsi/improve/config.ts";
  * - `minCases` may drop to the size of the feedback pool, never below
  *   `GATE_FLOORS.minCases` (5). A pool of 4 keeps the configured value, so the
  *   round is rejected and the automatic solidify rule keeps collecting cases.
- * - `minAbsoluteGain`, `maxRegressions`, `minRuns` and `minWinFraction` are never
- *   relaxed. A 5% absolute gain with zero regressions and three runs stays the
- *   bar even when the pool is small.
+ * - `minAbsoluteGain`, `maxRegressions` and `minRuns` are never relaxed. A 5%
+ *   absolute gain with zero regressions and three runs stays the bar even when
+ *   the pool is small. `minWinFraction` is re-based onto the addressable set by
+ *   `rebaseWinFraction`, which keeps the configured fraction as its intent.
  * - Every adjustment is appended to `gate-calibration.jsonl` (best-effort) and
  *   reported on the run message, so an unattended change is still auditable.
  */
@@ -30,7 +31,6 @@ export const GATE_FLOORS = {
 	minCases: 5,
 	minAbsoluteGain: 0.05,
 	maxRegressions: 0,
-	minWinFraction: 0.3,
 	minRuns: 3,
 } as const;
 
@@ -69,7 +69,15 @@ export function calibrateGate(input: GateCalibrationInput): GateCalibration {
 	const gateTasks = cleanCount(input.gateTasks);
 	if (input.enabled === false) return { policy, adjusted: false, gateTasks };
 	// Enough evidence already: honour the configured policy verbatim.
-	if (gateTasks === 0 || policy.minCases <= gateTasks) return { policy, adjusted: false, gateTasks };
+	if (gateTasks === 0) {
+		return {
+			policy,
+			adjusted: false,
+			gateTasks,
+			reason: `eval pool has 0 case(s); keeping minCases ${policy.minCases}`,
+		};
+	}
+	if (policy.minCases <= gateTasks) return { policy, adjusted: false, gateTasks };
 	// Too small to measure anything meaningful: keep the configured bar and let
 	// the automatic eval-solidify rule grow the pool instead of lowering it.
 	if (gateTasks < GATE_FLOORS.minCases) {

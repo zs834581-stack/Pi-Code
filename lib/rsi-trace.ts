@@ -88,12 +88,18 @@ function argText(value: unknown): string {
  */
 export function summarizeTrajectory(messages: readonly unknown[], durationMs = 0): Trajectory {
 	const failures = new Set<string>();
-	const calls: Array<{ id: string; name: string; args: string; step: number }> = [];
+	const resolved = new Set<string>();
+	const calls: Array<{ id: string; hasId: boolean; name: string; args: string; step: number }> = [];
 	let steps = 0;
 	for (const message of messages) {
 		if (!isRecord(message)) continue;
 		if (message.role === "toolResult") {
-			if (message.isError === true && typeof message.toolCallId === "string") failures.add(message.toolCallId);
+			if (typeof message.toolCallId === "string") {
+				// A result exists only when its id comes back. A call whose result
+				// never arrived (truncated record, runner crash) verified nothing.
+				resolved.add(message.toolCallId);
+				if (message.isError === true) failures.add(message.toolCallId);
+			}
 			continue;
 		}
 		if (message.role !== "assistant") continue;
@@ -102,8 +108,10 @@ export function summarizeTrajectory(messages: readonly unknown[], durationMs = 0
 		for (const block of content) {
 			if (!isRecord(block) || block.type !== "toolCall") continue;
 			if (calls.length >= MAX_CALLS_IN_RECORD) break;
+			const hasId = typeof block.id === "string";
 			calls.push({
-				id: typeof block.id === "string" ? block.id : `call-${calls.length}`,
+				id: hasId ? (block.id as string) : `call-${calls.length}`,
+				hasId,
 				name: typeof block.name === "string" ? block.name : "unknown",
 				args: argText(block.arguments),
 				step: steps,
@@ -112,7 +120,14 @@ export function summarizeTrajectory(messages: readonly unknown[], durationMs = 0
 	}
 	return {
 		steps,
-		toolCalls: calls.map((call) => ({ name: call.name, args: call.args, ok: !failures.has(call.id), step: call.step })),
+		toolCalls: calls.map((call) => ({
+			name: call.name,
+			args: call.args,
+			// Successful means: a result exists, it was matched by id, and it did
+			// not report an error. Missing results are not successes.
+			ok: call.hasId && resolved.has(call.id) && !failures.has(call.id),
+			step: call.step,
+		})),
 		durationMs,
 	};
 }
@@ -165,7 +180,17 @@ export function tracePath(dir: string): string {
 	return join(dir, "contracts", TRACE_FILE);
 }
 
-export async function readTraceRules(dir: string): Promise<Map<string, TraceRule>> {	const text = await readFile(tracePath(dir), "utf8").catch(() => "");
+export async function readTraceRules(dir: string): Promise<Map<string, TraceRule>> {
+	// Only a missing file means "no rules". A permission/IO error is a broken
+	// rule store and must surface, otherwise trace cases silently degrade to
+	// text grading with no diagnostic.
+	let text: string;
+	try {
+		text = await readFile(tracePath(dir), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		text = "";
+	}
 	const rules = new Map<string, TraceRule>();
 	for (const line of text.split(/\r?\n/)) {
 		const trimmed = line.trim();

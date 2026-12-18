@@ -228,8 +228,14 @@ export function latestObservations(rows: readonly SessionObservation[]): Session
 	const bySession = new Map<string, SessionObservation>();
 	const anonymous: SessionObservation[] = [];
 	for (const row of rows) {
-		if (row.sessionId === undefined) anonymous.push(row);
-		else bySession.set(row.sessionId, row);
+		if (row.sessionId === undefined) {
+			anonymous.push(row);
+			continue;
+		}
+		const previous = bySession.get(row.sessionId);
+		// "Latest wins" compares the timestamp, not file order: append order can
+		// put an older backfilled row after a newer live one.
+		if (previous === undefined || row.at >= previous.at) bySession.set(row.sessionId, row);
 	}
 	return [...bySession.values(), ...anonymous];
 }

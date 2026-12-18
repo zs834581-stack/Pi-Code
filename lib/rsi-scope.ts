@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { loadExperiences, experienceFilePath, rewriteExperiences } from "./pi-rsi/store.ts";
 import { withStoreLock } from "./pi-rsi/lock.ts";
 import { readProvenance } from "./rsi-eval-provenance.ts";
+import { projectKey } from "./rsi-project-key.ts";
 import type { Experience } from "./pi-rsi/types.ts";
 
 export const SCOPE_FILE = "scope.jsonl";
@@ -43,14 +44,20 @@ export interface ScopeRecord {
 	reason: string;
 }
 
-export async function appendScope(dir: string, records: readonly ScopeRecord[]): Promise<void> {
-	if (records.length === 0) return;
+async function appendScopeRecords(dir: string, records: readonly ScopeRecord[]): Promise<void> {
 	await mkdir(dir, { recursive: true });
 	await appendFile(
 		join(dir, SCOPE_FILE),
 		`${records.map((record) => JSON.stringify(record)).join("\n")}\n`,
 		"utf8",
 	);
+}
+
+export async function appendScope(dir: string, records: readonly ScopeRecord[]): Promise<void> {
+	if (records.length === 0) return;
+	// Serialise appends with the store lock: a torn line is skipped by readScope,
+	// so an unserialised append quietly lost the decision it recorded.
+	await withStoreLock(dir, () => appendScopeRecords(dir, records));
 }
 
 export async function readScope(dir: string): Promise<ScopeRecord[]> {
@@ -77,8 +84,9 @@ export async function readScope(dir: string): Promise<ScopeRecord[]> {
 	return records;
 }
 
+/** Same canonical key every other per-project record uses (`projectKey`). */
 function normalize(cwd: string): string {
-	return cwd.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+	return projectKey(cwd);
 }
 
 /** Last decision per lesson for one project; an unblock reverses a block. */
@@ -138,17 +146,17 @@ export function promotionCandidates(
 
 export interface PromotionOutcome {
 	promoted: string[];
-	/** Lessons promoted in an earlier round, still global. */
-	already: number;
 }
 
 /**
  * Promote what the evidence supports, then record it.
  *
- * The store rewrite happens under the store lock the feedback path uses, so a
- * promotion cannot race a weight settle and lose an id. The scope line is
- * appended first: a crash between the two leaves a note about a lesson that is
- * still local, which the next round simply re-derives.
+ * Clearing `originCwd` and appending the scope line happen in one store-lock
+ * critical section: a crash between them can no longer leave a lesson both
+ * "recorded global" and still local (which made the next round promote it twice).
+ * The store rewrite goes first because clearing the origin already removes the
+ * lesson from `promotionCandidates`; a crash before the scope append therefore
+ * loses only the audit line, not idempotency.
  */
 export async function promoteFromEvidence(
 	dir: string,
@@ -159,19 +167,9 @@ export async function promoteFromEvidence(
 		loadExperiences(experienceFilePath(dir)).catch(() => [] as Experience[]),
 	]);
 	const candidates = promotionCandidates(provenance, experiences, { cwd: options.cwd });
-	if (candidates.length === 0) return { promoted: [], already: 0 };
+	if (candidates.length === 0) return { promoted: [] };
 	const at = (options.now ?? new Date()).toISOString();
 	const wanted = new Set(candidates);
-	await appendScope(
-		dir,
-		candidates.map((id) => ({
-			at,
-			experienceId: id,
-			cwd: options.cwd,
-			action: "global" as const,
-			reason: `${PROMOTION_FLIPS}+ necessary case(s) in this project; the lesson is not project-specific`,
-		})),
-	);
 	await withStoreLock(dir, async () => {
 		const list = await loadExperiences(experienceFilePath(dir));
 		const next = list.map((experience) => {
@@ -181,8 +179,18 @@ export async function promoteFromEvidence(
 			return { ...rest, updatedAt: at };
 		});
 		await rewriteExperiences(experienceFilePath(dir), next);
+		await appendScopeRecords(
+			dir,
+			candidates.map((id) => ({
+				at,
+				experienceId: id,
+				cwd: options.cwd,
+				action: "global" as const,
+				reason: `${PROMOTION_FLIPS}+ necessary case(s) in this project; the lesson is not project-specific`,
+			})),
+		);
 	});
-	return { promoted: candidates, already: 0 };
+	return { promoted: candidates };
 }
 
 /**
@@ -198,14 +206,16 @@ export async function blockInProject(
 ): Promise<string[]> {
 	const ids = [...new Set(options.experienceIds)].filter((id) => id.trim().length > 0);
 	if (ids.length === 0) return [];
-	const records = await readScope(dir).catch(() => []);
-	const already = blockedInProject(records, options.cwd);
-	const fresh = ids.filter((id) => !already.has(id));
-	if (fresh.length === 0) return [];
-	const at = (options.now ?? new Date()).toISOString();
-	await appendScope(
-		dir,
-		fresh.map((id) => ({ at, experienceId: id, cwd: options.cwd, action: "blocked" as const, reason: options.reason })),
-	);
-	return fresh;
+	return withStoreLock(dir, async () => {
+		const records = await readScope(dir).catch(() => []);
+		const already = blockedInProject(records, options.cwd);
+		const fresh = ids.filter((id) => !already.has(id));
+		if (fresh.length === 0) return [];
+		const at = (options.now ?? new Date()).toISOString();
+		await appendScopeRecords(
+			dir,
+			fresh.map((id) => ({ at, experienceId: id, cwd: options.cwd, action: "blocked" as const, reason: options.reason })),
+		);
+		return fresh;
+	});
 }

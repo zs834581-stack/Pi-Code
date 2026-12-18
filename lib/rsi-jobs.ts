@@ -153,8 +153,9 @@ export function startRsiJob(
   now: () => number = Date.now,
 ): RsiJobInfo {
   pruneRsiJobs(now());
+  const key = cwdKey(cwd);
   for (const job of jobs.values()) {
-    if (job.status === "running" && job.cwd === cwd) return toInfo(job, now());
+    if (job.status === "running" && cwdKey(job.cwd) === key) return toInfo(job, now());
   }
 
   const startedMs = now();

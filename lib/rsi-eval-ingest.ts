@@ -649,6 +649,23 @@ export function extractDecidableChecks(answer: string): Check[] | undefined {
 	return anchors.map((anchor) => ({ type: "assert", contains: [anchor] }));
 }
 
+/**
+ * The existing case a solidify for this prompt/split would collide with.
+ * A decidable row anywhere among the matches wins over a rubric row: picking
+ * only the first match let a rubric ahead of an existing decidable row trigger
+ * another append on every solidify.
+ */
+export function findDuplicateEvalTask(
+	existing: readonly EvalTask[],
+	prompt: string,
+	split: string,
+): EvalTask | undefined {
+	const target = prompt.trim();
+	if (target.length === 0) return undefined;
+	const matches = existing.filter((task) => task.prompt.trim() === target && (task.split ?? "train") === split);
+	return matches.find((task) => task.check.type !== "model_rubric") ?? matches[0];
+}
+
 export async function solidifySessionIntoEvalDetailed(dir: string, opts: SolidifyOptions): Promise<SolidifyResult> {
 	const filePath = await resolveSessionPath(opts.sessionId);
 	if (filePath === null) throw new Error(`session not found: ${opts.sessionId}`);
@@ -695,9 +712,7 @@ export async function solidifySessionIntoEvalDetailed(dir: string, opts: Solidif
 	// and inflate the eval set until maxTasks tripped. One prompt is one case per
 	// split; a held-out twin is still allowed, and an empty prompt is never
 	// treated as a match.
-	const duplicate = prompt.trim().length === 0
-		? undefined
-		: existing.find((task) => task.prompt.trim() === prompt.trim() && (task.split ?? "train") === split);
+	const duplicate = findDuplicateEvalTask(existing, prompt, split);
 	if (duplicate !== undefined) {
 		// A decidable check is strictly better for the same prompt: keep the old
 		// line for provenance, but write the decidable version so the round can
