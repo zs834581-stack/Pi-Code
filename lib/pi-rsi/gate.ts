@@ -8,13 +8,13 @@ export interface EvalResult {
 export interface GatePolicy {
 	minCases: number;
 	minAbsoluteGain: number;
-	maxRegression: number;
+	maxRegressions: number;
 }
 
 export const DEFAULT_GATE_POLICY: GatePolicy = {
 	minCases: 10,
 	minAbsoluteGain: 0,
-	maxRegression: 0.02,
+	maxRegressions: 0.02,
 };
 
 export interface GateDecision {
@@ -32,10 +32,10 @@ export function decidePromotion(result: EvalResult, policy: GatePolicy = DEFAULT
 		return { promote: false, reason: `only ${result.cases} cases; need ${policy.minCases}` };
 	}
 	const delta = result.candidatePassRate - result.baselinePassRate;
-	if (delta < -policy.maxRegression) {
+	if (delta < -policy.maxRegressions) {
 		return {
 			promote: false,
-			reason: `regression ${formatPct(delta)} exceeds ${formatPct(policy.maxRegression)}`,
+			reason: `regression ${formatPct(delta)} exceeds ${formatPct(policy.maxRegressions)}`,
 		};
 	}
 	if (delta <= policy.minAbsoluteGain) {

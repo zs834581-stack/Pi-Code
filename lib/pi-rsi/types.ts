@@ -1,5 +1,12 @@
 export type ExperienceKind = "procedure" | "failure" | "fact";
 
+/**
+ * Upper bound of an experience's weight. Starting at 1 leaves headroom for
+ * evidence-driven feedback to move weight both up and down; a ceiling of 1
+ * clamped every starting lesson at its maximum and made feedback a no-op.
+ */
+export const MAX_EXPERIENCE_WEIGHT = 2;
+
 export interface ExperienceStats {
 	injected: number;
 	adopted: number;
@@ -21,7 +28,7 @@ export interface Experience {
 	createdAt: string;
 	updatedAt: string;
 	stats: ExperienceStats;
-	maxWeight: 1;
+	maxWeight: number;
 	weight: number;
 }
 

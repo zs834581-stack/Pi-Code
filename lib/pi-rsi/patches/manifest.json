@@ -34,7 +34,7 @@
     },
     {
       "file": "types.ts.patch",
-      "description": "Adds the optional `fallback` flag to `ExperienceQuery` so only automatic recall rotates; an explicit `rsi_recall` search stays exact. Intended for upstream sync."
+      "description": "Adds the optional `fallback` flag to `ExperienceQuery` so only automatic recall rotates; an explicit `rsi_recall` search stays exact, and adds `MAX_EXPERIENCE_WEIGHT` (2) plus a numeric `Experience.maxWeight` so feedback can move weight away from its starting value. Intended for upstream sync."
     },
     {
       "file": "lock.ts.patch",
@@ -42,7 +42,19 @@
     },
     {
       "file": "improve/proposal.ts.patch",
-      "description": "Emits an `evidence: experience:<id>` citation for every lesson the deterministic proposer renders into the managed block, so the no-model path can be attributed like the model path. Intended for upstream sync."
+      "description": "Emits an `evidence: experience:<id>` citation for every lesson the deterministic proposer renders into the managed block (sanitised to the citation id alphabet so `|`, backticks or newlines cannot reshape the line), so the no-model path can be attributed like the model path. Intended for upstream sync."
+    },
+    {
+      "file": "gate.ts.patch",
+      "description": "Renames the legacy fraction-based `GatePolicy.maxRegression` field to `maxRegressions`, matching the count-based `improve/gate.ts` policy so one name means one thing. Intended for upstream sync."
+    },
+    {
+      "file": "merge.ts.patch",
+      "description": "Uses the shared `MAX_EXPERIENCE_WEIGHT` ceiling when merging experiences instead of resetting `maxWeight` to 1, so feedback headroom survives consolidation. Intended for upstream sync."
+    },
+    {
+      "file": "store.ts.patch",
+      "description": "Creates and normalizes experiences with `MAX_EXPERIENCE_WEIGHT` (2) while starting weight at 1, giving evidence-driven feedback room to move both up and down; previously every record was born at `maxWeight: 1` and clamped at its start value. Intended for upstream sync."
     }
   ]
 }

@@ -1,0 +1,20 @@
+diff --git a/merge.ts b/merge.ts
+index 1760acf..5ee53d2 100644
+--- a/merge.ts
++++ b/merge.ts
+@@ -1,5 +1,5 @@
+ import { createExperience } from "./store.ts";
+-import type { Experience, ExperienceInput } from "./types.ts";
++import { MAX_EXPERIENCE_WEIGHT, type Experience, type ExperienceInput } from "./types.ts";
+ 
+ export const DEFAULT_MERGE_THRESHOLD = 0.65;
+ 
+@@ -84,7 +84,7 @@ export function mergeExperience(left: Experience, right: Experience, now: Date =
+ 			failed: older.stats.failed + newer.stats.failed,
+ 		},
+ 		weight: Math.max(older.weight, newer.weight),
+-		maxWeight: 1,
++		maxWeight: MAX_EXPERIENCE_WEIGHT,
+ 	};
+ }
+ 

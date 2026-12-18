@@ -1160,6 +1160,9 @@ export async function runHarnessImprovement(
 	}
 	const now = options.deps?.now ?? (() => new Date());
 	const id = newImprovementId(now());
+	// Round-wide bookkeeping failures stay visible on the report instead of
+	// vanishing in an empty catch (scoring evidence, attribution, promotion).
+	const bookkeepingErrors: string[] = [];
 
 	// Clear the debris of interrupted rounds before adding another one, so the
 	// list cannot accumulate permanent "in progress" entries. Housekeeping only:
@@ -1892,35 +1895,40 @@ export async function runHarnessImprovement(
 	// not leave this evidence behind. The in-memory `admission` summary is still
 	// reported — only the store writes are gated.
 	if (options.proposalOnly !== true && options.dryRun !== true) {
-		try {
-			await recordMeasuredFailures(options.rsiDir, {
-				tasks: scored,
-				baselinePasses: Object.fromEntries(scored.map((task) => [task.id, baselinePasses[task.id] ?? 0])),
-				attempted: baselineScore.attempted,
-				runs: runCount,
-				improvementId: id,
-			});
-			await appendAdmissionLog(options.rsiDir, {
-				admitted: admission.admitted.length,
-				demoted: admission.demoted,
-				promoted: admission.promoted,
-			});
-			// An experience-derived case earns its claim only here: the lesson had to
-			// pass this round *and* a different case had to pass alongside it. Doing
-			// this before the verdict means the next round sees the record; doing it
-			// after a rejection would credit a lesson that did not survive scoring.
-			await settleExperienceCases({
-				dir: options.rsiDir,
-				tasks: scored,
-				passes: candidatePasses,
-				baseline: baselinePasses,
-				cited,
-				improvementId: id,
-				runs: runCount,
-			});
-		} catch {
-			// Recording evidence is never worth failing a measured round.
-		}
+		const recordEvidence = async (label: string, write: () => Promise<unknown>): Promise<void> => {
+			try {
+				await write();
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				bookkeepingErrors.push(`${label}: ${message}`);
+				console.warn(`[rsi] evidence bookkeeping failed (${label}) in ${id}: ${message}`);
+			}
+		};
+		await recordEvidence("measured-failures", () => recordMeasuredFailures(options.rsiDir, {
+			tasks: scored,
+			baselinePasses: Object.fromEntries(scored.map((task) => [task.id, baselinePasses[task.id] ?? 0])),
+			attempted: baselineScore.attempted,
+			runs: runCount,
+			improvementId: id,
+		}));
+		await recordEvidence("admission", () => appendAdmissionLog(options.rsiDir, {
+			admitted: admission.admitted.length,
+			demoted: admission.demoted,
+			promoted: admission.promoted,
+		}));
+		// An experience-derived case earns its claim only here: the lesson had to
+		// pass this round *and* a different case had to pass alongside it. Doing
+		// this before the verdict means the next round sees the record; doing it
+		// after a rejection would credit a lesson that did not survive scoring.
+		await recordEvidence("experience-cases", () => settleExperienceCases({
+			dir: options.rsiDir,
+			tasks: scored,
+			passes: candidatePasses,
+			baseline: baselinePasses,
+			cited,
+			improvementId: id,
+			runs: runCount,
+		}));
 	}
 	// ② capture the task-free behavioral contrast for this measured round.
 	const contrast: BehavioralContrast = behavioralContrast(details);
@@ -2083,6 +2091,7 @@ export async function runHarnessImprovement(
 		components: order,
 		targets,
 		pruned,
+		...(bookkeepingErrors.length === 0 ? {} : { bookkeepingErrors: [...bookkeepingErrors] }),
 		identity: roundIdentity(deduped, options.config, settings, modelId),
 		baselineScore: summary.baselinePassRate,
 		score,
@@ -2305,7 +2314,6 @@ export async function runHarnessImprovement(
 	// The promotion is already live. Each bookkeeping write keeps its own
 	// boundary so one failed log cannot silently swallow the next two, and any
 	// failure stays visible on the report instead of vanishing in an empty catch.
-	const bookkeepingErrors: string[] = [];
 	let lineage: Awaited<ReturnType<typeof recordLineage>> | undefined;
 	try {
 		lineage = await recordLineage(options.rsiDir, {
@@ -2322,6 +2330,11 @@ export async function runHarnessImprovement(
 	// change. Unknown ids are dropped, not recorded — the store is the witness.
 	const version = lineage?.nodes.find((node) => node.id === id)?.version;
 	const known = new Map(recalled.map((experience) => [experience.id, experience]));
+	const unknownCited = [...cited].filter((experienceId) => !known.has(experienceId));
+	if (unknownCited.length > 0) {
+		bookkeepingErrors.push(`attribution: dropped citation(s) naming unknown experience(s): ${unknownCited.join(", ")}`);
+		console.warn(`[rsi] attribution dropped unknown citation(s) in ${id}: ${unknownCited.join(", ")}`);
+	}
 	// The case a lesson flipped, read back from the provenance this round just
 	// wrote. Only a `necessary` record carries that claim, and only the first
 	// such case is kept: one line per (lesson, version) stays readable, and the

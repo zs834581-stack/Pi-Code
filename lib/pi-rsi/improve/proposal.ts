@@ -118,8 +118,13 @@ export function renderBlockBody(items: ProposalItem[]): string {
 		lines.push(`### ${TYPE_LABEL[type]}`, "");
 		for (const item of group) {
 			const bounds = item.bounds.length > 0 ? `; bounds: \`${inline(item.bounds)}\`` : "";
+			// The citation token is parsed with /experience:([A-Za-z0-9][A-Za-z0-9._-]*)/,
+			// so keep the rendered id inside that alphabet: a stray `|`, backtick or
+			// newline must not be able to reshape the line or inject a second field.
+			const citation = item.sourceId.replace(/[^A-Za-z0-9._-]/g, "").replace(/^[^A-Za-z0-9]+/, "");
+			const evidence = citation.length > 0 ? ` | evidence: experience:${citation}` : "";
 			lines.push(
-				`- **${inline(item.action)}** | trigger: \`${inline(item.trigger)}\`${bounds} | confidence: ${item.confidence.toFixed(2)} | evidence: experience:${inline(item.sourceId)}`,
+				`- **${inline(item.action)}** | trigger: \`${inline(item.trigger)}\`${bounds} | confidence: ${item.confidence.toFixed(2)}${evidence}`,
 			);
 		}
 		lines.push("");

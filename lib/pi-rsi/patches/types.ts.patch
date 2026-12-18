@@ -1,8 +1,30 @@
 diff --git a/types.ts b/types.ts
-index d14366a9..7d52a935 100644
+index d14366a..2ea5123 100644
 --- a/types.ts
 +++ b/types.ts
-@@ -42,4 +42,10 @@ export interface ExperienceQuery {
+@@ -1,5 +1,12 @@
+ export type ExperienceKind = "procedure" | "failure" | "fact";
+ 
++/**
++ * Upper bound of an experience's weight. Starting at 1 leaves headroom for
++ * evidence-driven feedback to move weight both up and down; a ceiling of 1
++ * clamped every starting lesson at its maximum and made feedback a no-op.
++ */
++export const MAX_EXPERIENCE_WEIGHT = 2;
++
+ export interface ExperienceStats {
+ 	injected: number;
+ 	adopted: number;
+@@ -21,7 +28,7 @@ export interface Experience {
+ 	createdAt: string;
+ 	updatedAt: string;
+ 	stats: ExperienceStats;
+-	maxWeight: 1;
++	maxWeight: number;
+ 	weight: number;
+ }
+ 
+@@ -42,4 +49,10 @@ export interface ExperienceQuery {
  	tags?: string[];
  	cwd?: string;
  	limit?: number;

@@ -120,7 +120,7 @@ export function nextRound(entries: readonly LedgerEntry[]): number {
  * empty hypothesis alone leaves them in the prompt as falsified directions.
  */
 const UNMEASURED_REASON =
-	/^(?:eval set load failed|total timeout|proposer unavailable|judge unavailable|sealed eval integrity|no writable harness components|authority denied|dry run|proposal only|preflight:|scoring budget infeasible|only \d+ (?:cases|runs); need|eval id already exists|session not found|session outcome is)/i;
+	/^(?:eval set load failed|total timeout|proposer unavailable|judge unavailable|sealed eval integrity|no writable harness components|dry run|proposal only|preflight:|scoring budget infeasible|only \d+ (?:cases|runs); need|eval id already exists|session not found|session outcome is)/i;
 
 /**
  * True when a ledger row carries no measurement of the proposal: the round

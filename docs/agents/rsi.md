@@ -386,8 +386,11 @@ layer; none of them touches the vendored tree.
   0 vs 0 forever. An explicit absolute path is returned untouched, so a genuinely stale path still
   fails loudly instead of silently switching runtimes.
 - `lib/rsi-completion.ts` / `lib/rsi-runtime.ts`: `pickRsiModel` accepts `provider/model`, a bare id,
-  or falls back to the first available model; `completeRsiText` is the one completion helper the
-  proposer, the verifier and the refuter share.
+  or falls back to the first available model. The provider segment of a `provider/model` spec must
+  match a provider name in `models.json` exactly (stray whitespace is normalised; a non-matching
+  provider is still resolved when its model id is unique across providers, with a warning, and an
+  ambiguous id is never guessed). `completeRsiText` is the one completion helper the proposer, the
+  verifier and the refuter share.
 
 ## Verification, maintenance and durable retries
 
@@ -1097,6 +1100,11 @@ the snapshot.
 - **A network outage no longer reads as a measured rejection** — *closed*: `completeRsiText` retried only 429, so DNS/connect/socket failures killed the proposer (and the judge probe) before replay and still extended `rejectedStreak`. Transient transport errors now share the bounded retry; `proposer unavailable` rows are classified unmeasured and skipped by the streak and negative-evidence prompts; an abort during proposal or judge probing propagates as `aborted` instead of being recorded as a rejected round.
 - **Deterministic proposals cited nothing** — *closed*: `renderBlockBody` omitted `item.sourceId`, so the offline/legacy path could never emit `evidence: experience:<id>` and `recordAttribution` returned early on an empty triple set. Patch 11 (`proposal.ts.patch`) renders the citation on every bullet, matching the model path that already carried citations through the hypothesis.
 - **Scheduled improve decisions and model specs** — *closed*: a gate rejection, authority denial or claim skip is a completed scheduled improve run (`isImproveDecisionStatus`), not five retryable failures; `pickRsiModel` normalises whitespace around configured `provider/model` specs and warns when it must fall back; the guardrail candidate id filter accepts the same `harness-<stamp>-<4..8 lowercase suffix>` shape as genealogy.
+- **Model selection no longer lands on an unreachable provider** — *closed*: `improve.model = "澜砥/澜砥 N2.6"` did not match the `models.json` provider `澜砥大模型`, so `pickRsiModel` fell back to `available[0]` (`Agnes`, timing out on `apihub.agnes-ai.com`) and rounds 22–33 never reached replay. A slash-separated spec whose provider segment does not match now resolves by its model id when that id is unique across providers (with a warning naming the resolved model); ambiguous ids are never guessed, and every fallback logs the available models. The docs above state the exact-provider rule.
+- **Feedback had no weight headroom** — *closed*: every experience was created and normalised with `maxWeight: 1` while starting at weight 1, so `settleFeedback` clamps made every weight move a no-op. Vendored `MAX_EXPERIENCE_WEIGHT = 2` (patches `types.ts`, `store.ts`, `merge.ts`) starts weight at 1 under a ceiling of 2 and migrates legacy `maxWeight: 1` records on load; necessary/landed/reuse moves now change weight and `feedback.jsonl` records them.
+- **Authority refusals count as measured rejections** — *closed*: `authority denied` was filtered as "unmeasured", hiding post-gate refusals from `rejectedStreak` and the falsified-direction prompt; it is removed from the unmeasured reasons.
+- **Evidence bookkeeping and dropped citations are visible** — *closed*: scoring evidence writes (measured failures, admission log, `settleExperienceCases`) each log a warning and push to `report.bookkeepingErrors` on failure instead of one empty catch; citations naming unknown experience ids are reported as bookkeeping errors rather than silently dropped.
+- **Rendered citations cannot reshape a line** — *closed*: the deterministic proposer sanitises `sourceId` to the citation-id alphabet before emitting `evidence: experience:<id>` (patch `improve/proposal.ts`), so pipes, backticks or newlines cannot inject fields or break the bullet. The legacy `gate.ts` policy field `maxRegression` is renamed `maxRegressions` (patch `gate.ts`) to match `improve/gate.ts`.
 Still open, deliberately: real-session recall is vendored and graduation does not silence it (the
 `score.ts` patch now covers reach, but the "already graduated" filter still lives only in the digest
 path); a project cannot auto-rollback before its first graduation; the re-promotion cooldown matches

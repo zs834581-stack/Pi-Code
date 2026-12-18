@@ -1,0 +1,31 @@
+diff --git a/store.ts b/store.ts
+index 18d29ca..a0da750 100644
+--- a/store.ts
++++ b/store.ts
+@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
+ import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+ import { homedir } from "node:os";
+ import { dirname, join } from "node:path";
+-import type { Experience, ExperienceInput } from "./types.ts";
++import { MAX_EXPERIENCE_WEIGHT, type Experience, type ExperienceInput } from "./types.ts";
+ 
+ export const EXPERIENCE_FILE = "experience.jsonl";
+ 
+@@ -70,7 +70,7 @@ export function createExperience(input: ExperienceInput, now: Date = new Date())
+ 		createdAt: now.toISOString(),
+ 		updatedAt: now.toISOString(),
+ 		stats: { injected: 0, adopted: 0, succeeded: 0, failed: 0 },
+-		maxWeight: 1,
++		maxWeight: MAX_EXPERIENCE_WEIGHT,
+ 		weight: 1,
+ 	};
+ }
+@@ -105,7 +105,7 @@ export function normalizeExperience(experience: Experience): Experience {
+ 			succeeded: stats.succeeded ?? 0,
+ 			failed: stats.failed ?? 0,
+ 		},
+-		maxWeight: 1,
++		maxWeight: MAX_EXPERIENCE_WEIGHT,
+ 	};
+ }
+ 

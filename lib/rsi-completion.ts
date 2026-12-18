@@ -27,10 +27,33 @@ export async function pickRsiModel(runtime: ModelRuntime, spec?: string): Promis
         (model.id === id || `${model.provider}/${model.id}` === wanted),
     );
     if (found !== undefined) return found;
+    // A slash-separated spec with a stale/aliased provider segment ("澜砥/澜砥 N2.6"
+    // while models.json calls the provider "澜砥大模型") used to fall through to
+    // available[0] — an unrelated model that may not even be reachable. When the
+    // model id itself is unique across providers, resolve it and say what happened.
+    if (provider !== undefined) {
+      const byId = available.filter((model) => model.id === id);
+      if (byId.length === 1) {
+        const matched = byId[0] as RsiModel;
+        console.warn(
+          `[rsi] provider segment "${provider}" of configured model "${wanted}" does not match; using the unique model id "${matched.provider}/${matched.id}"`,
+        );
+        return matched;
+      }
+      if (byId.length > 1) {
+        console.warn(
+          `[rsi] configured model "${wanted}" is ambiguous by id across providers (${byId.map((model) => `${model.provider}/${model.id}`).join(", ")}); configure a provider name that matches models.json`,
+        );
+      }
+    }
     // Keep the documented fallback (a missing model must not kill every RSI
     // action) but say so: a silent swap made rounds look like they ran the
     // configured model when they ran another one.
-    console.warn(`[rsi] configured model "${wanted}" is unavailable; falling back to ${available[0] === undefined ? "no model" : `${available[0].provider}/${available[0].id}`}`);
+    const names = available.map((model) => `${model.provider}/${model.id}`);
+    const listed = names.length === 0 ? "no models available" : `available: ${names.slice(0, 8).join(", ")}${names.length > 8 ? ", …" : ""}`;
+    console.warn(
+      `[rsi] configured model "${wanted}" is unavailable; falling back to ${available[0] === undefined ? "no model" : `${available[0].provider}/${available[0].id}`} (${listed})`,
+    );
   }
   return available[0];
 }
