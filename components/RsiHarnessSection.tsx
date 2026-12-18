@@ -376,6 +376,11 @@ export function RsiHarnessSection({
               verifications={status.evidence.verificationEntries}
               {status.evidence.bestScore !== undefined ? ` best=${status.evidence.bestScore.score.toFixed(3)}` : ""}
             </p>
+            {status.refuter?.error !== undefined && (
+              <p role="status" className="settings-rsi-muted">
+                {t("rsi.harnessStatusRefuterError", { error: status.refuter.error })}
+              </p>
+            )}
             {status.retryQueue.total > 0 && (
               <div className="settings-rsi-block">
                 <p className="settings-rsi-muted">

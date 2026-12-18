@@ -41,7 +41,8 @@ import { runImproveForProject } from "./rsi-improve-service.ts";
 import { formatRsiStatus, readRsiStatus } from "./rsi-status.ts";
 import { applyCredit } from "./pi-rsi/credit.ts";
 import { adoptedIds, appendRecallEvent, applyAdoption, readRecallEvents, type RecallOutcome } from "./rsi-recall-log.ts";
-import { appendReuse, detectSkillUse, readReuse } from "./rsi-reuse.ts";
+import { appendExperienceReuse, appendReuse, detectSkillUse, readExperienceReuse, readReuse } from "./rsi-reuse.ts";
+import { detectExperienceUse } from "./rsi-experience-usage.ts";
 import {
   injectedPromptFor,
   noteInjectedPrompt,
@@ -452,6 +453,31 @@ function registerRecallAttribution(pi: ExtensionAPI, dataDir: string): void {
               ...(rawSessionId.length === 0 ? {} : { sessionId: rawSessionId }),
               skill,
               signal: "read" as const,
+            })),
+        );
+      }
+      // Lesson-level reuse signal: a transcript mentioning the lesson's action
+      // clause is advisory evidence that the lesson was used, not merely that
+      // its skill was read. It never moves weights or gates.
+      const experiences = await loadExperiences(experienceFilePath(dataDir)).catch(() => []);
+      const usedExperiences = experiences.length === 0 ? [] : detectExperienceUse(window, experiences);
+      if (usedExperiences.length > 0) {
+        const existing = await readExperienceReuse(dataDir);
+        const known = new Set(
+          existing
+            .filter((entry) => rawSessionId.length > 0 && entry.sessionId === rawSessionId)
+            .map((entry) => entry.experienceId),
+        );
+        const at = new Date().toISOString();
+        await appendExperienceReuse(
+          dataDir,
+          usedExperiences
+            .filter((experienceId) => !known.has(experienceId))
+            .map((experienceId) => ({
+              at,
+              ...(rawSessionId.length === 0 ? {} : { sessionId: rawSessionId }),
+              experienceId,
+              signal: "transcript" as const,
             })),
         );
       }

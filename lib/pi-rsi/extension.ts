@@ -180,13 +180,12 @@ function pickModel(ctx: ExtensionContext, modelSpec: string | undefined): Extens
 				`[rsi] configured model "${wanted}" is ambiguous by id across providers (${byId.map((model) => `${model.provider}/${model.id}`).join(", ")}); configure a provider name that matches models.json`,
 			);
 		}
-		const fallback = ctx.model ?? available[0];
 		const names = available.map((model) => `${model.provider}/${model.id}`);
 		const listed = names.length === 0 ? "no models available" : `available: ${names.slice(0, 8).join(", ")}${names.length > 8 ? ", …" : ""}`;
 		console.warn(
-			`[rsi] configured model "${wanted}" is unavailable; falling back to ${fallback === undefined ? "no model" : `${fallback.provider}/${fallback.id}`} (${listed})`,
+			`[rsi] configured model "${wanted}" is unavailable; refusing to substitute another model (${listed})`,
 		);
-		return fallback;
+		return undefined;
 	}
 	return ctx.model ?? ctx.modelRegistry.getAvailable()[0];
 }

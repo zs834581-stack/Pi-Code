@@ -155,6 +155,7 @@ export const enLocale: LocalePlugin = {
     "rsi.harnessStatusRan": "The multi-component pipeline has run (ledger or audit entries exist).",
     "rsi.harnessStatusNotRan": "The multi-component pipeline has not run yet: no ledger or audit entries. An improve action is triggered by session end, a scheduled task or a manual button, and is bounded by a cooldown.",
     "rsi.harnessStatusEvidence": "Evidence artifacts",
+    "rsi.harnessStatusRefuterError": "Contract refuter skipped: {error}",
     "rsi.retryQueueStatus": "Durable retry queue: {pending} pending ({due} due) · {running} running · {dead} exhausted · next {next}",
     "rsi.retryQueueRetryNow": "Re-queue exhausted",
     "rsi.retryQueueClear": "Clear queue",

@@ -177,7 +177,7 @@ const FORBIDDEN = /(?:^|[\\/])(evals|improvements|lineage\.json|rsi-config\.json
  * config could point at `approvals/x.approved` (self-granting review) or at the
  * evidence files a later round reads. Neither is a mutable surface.
  */
-const FORBIDDEN_RSI = /(?:^|[\\/])(approvals|contracts|backups?|improvements-archive|meta|experience\.jsonl|scope\.jsonl|reverts\.jsonl|provenance\.jsonl|feedback\.jsonl|recall\.jsonl|reuse\.jsonl|graduation\.jsonl|attribution\.jsonl|session-observations\.jsonl|trace(?:-probes)?\.jsonl|gate-calibration\.jsonl|admission\.jsonl|probes\.jsonl|contract-probes\.jsonl|experience-cases\.jsonl|solidified\.jsonl|recall-state\.json|refuter-state\.json|retired\.json|rsi-pending-report\.json|(?:skill|prompt|component)-watch-state\.json|auto-learn-retry-queue(?:\.lock)?\.json|auto-learn-retry-revivals\.json|auto-learn-state\.json|auto-learn-events\.jsonl|\.sealed\.lock\.json)(?:[\\/]|$)/i;
+const FORBIDDEN_RSI = /(?:^|[\\/])(approvals|contracts|backups?|improvements-archive|meta|experience\.jsonl|scope\.jsonl|reverts\.jsonl|provenance\.jsonl|feedback\.jsonl|recall\.jsonl|reuse\.jsonl|experience-reuse\.jsonl|graduation\.jsonl|attribution\.jsonl|session-observations\.jsonl|trace(?:-probes)?\.jsonl|gate-calibration\.jsonl|admission\.jsonl|probes\.jsonl|contract-probes\.jsonl|experience-cases\.jsonl|solidified\.jsonl|recall-state\.json|refuter-state\.json|retired\.json|rsi-pending-report\.json|(?:skill|prompt|component)-watch-state\.json|auto-learn-retry-queue(?:\.lock)?\.json|auto-learn-retry-revivals\.json|auto-learn-state\.json|auto-learn-events\.jsonl|\.sealed\.lock\.json)(?:[\\/]|$)/i;
 const SAFE_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 /** Files pi itself loads as project context from the session cwd, in order. */

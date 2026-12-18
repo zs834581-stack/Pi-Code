@@ -52,6 +52,13 @@ export interface Provenance {
 	 */
 	necessary?: boolean;
 	/**
+	 * For `experience`: whether the winning proposal named the lesson itself
+	 * (`explicit`) or the citation came from the code-side fallback for lessons
+	 * injected into a changed component (`fallback`). Kept separate so the
+	 * advisory fallback can be measured before deciding whether it should gate.
+	 */
+	necessarySource?: "explicit" | "fallback";
+	/**
 	 * The workspace refuted this claim. Sticky on purpose: a case whose premise
 	 * the repository contradicts must not become a fitness signal again just
 	 * because a later round re-discovered it.
@@ -525,6 +532,8 @@ export interface ExperienceClaim {
 	baselinePasses?: number;
 	/** The improvement whose candidate cited this lesson. */
 	improvementId?: string;
+	/** Where a necessary claim's citation came from (`explicit` vs `fallback`). */
+	necessarySource?: "explicit" | "fallback";
 }
 
 /**
@@ -609,6 +618,7 @@ export async function recordExperienceProvenance(
 				experienceId: claim.experienceId,
 				verifiedOn: [],
 				necessary: true,
+				...(claim.necessarySource === undefined ? {} : { necessarySource: claim.necessarySource }),
 				baselinePasses: 0,
 				prompt: task.prompt,
 			});

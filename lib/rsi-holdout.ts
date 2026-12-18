@@ -13,9 +13,10 @@
  *   - decidable check only — a rubric case cannot be frozen meaningfully and
  *     cannot differ between arms in this environment;
  *   - provenance present and current, of a kind the workspace can vouch for
- *     (`contract-policy`, `adversarial`, `trace-policy`). `experience` cases are
- *     the loop's own regression guards and `measured-failure` prompts are shown
- *     to the proposer, so neither is exam material. `trace-policy` is derived
+ *     (`contract-policy`, `trace-policy`). `experience` cases are
+ *     the loop's own regression guards, `adversarial` records are refutations,
+ *     and `measured-failure` prompts are shown to the proposer, so none of them
+ *     is exam material. `trace-policy` is derived
  *     from an observed project trajectory (its `evidence` names the project, not
  *     the loop), so it is vouched for exactly like a contract policy — leaving it
  *     out was an oversight that kept a store with ten derivation rules at a
@@ -28,7 +29,7 @@
  */
 import { readEvalStore } from "./rsi-eval-ingest.ts";
 import { artifactHash, readProvenance } from "./rsi-eval-provenance.ts";
-import { recordSealedAppend, verifySealed, readSealedLock } from "./rsi-sealed-lock.ts";
+import { recordSealedAppend, verifySealed, readSealedLockState } from "./rsi-sealed-lock.ts";
 import { GATE_FLOORS } from "./rsi-gate-auto.ts";
 import { listEvalTasksSafe } from "./rsi-eval-ingest.ts";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
@@ -87,8 +88,10 @@ export async function ensureSealedFloor(
 			// The exam comes from the workspace, not from the loop's own lessons.
 			// An `experience` case is a regression guard for one specific lesson;
 			// sealing it would remove that guard and, worse, let the loop grade
-			// itself on material it produced.
-			if (record.kind !== "contract-policy" && record.kind !== "adversarial" && record.kind !== "trace-policy") return false;
+			// itself on material it produced. `adversarial` records are refutations
+			// (`refuted: true`), so they can never justify a sealed case either.
+			if (record.refuted === true) return false;
+			if (record.kind !== "contract-policy" && record.kind !== "trace-policy") return false;
 			if (record.retractedAt !== undefined) return false;
 			return true;
 		})
@@ -124,7 +127,18 @@ export async function ensureSealedFloor(
 	// Refuse to rewrite the split when a locked sealed case has already been
 	// modified or removed: writing first and discovering the tamper at freeze time
 	// would leave the files changed while the lock still describes the old set.
-	const lock = await readSealedLock(dir);
+	// A corrupt lock is not "no lock": fail closed before touching the split.
+	const lockState = await readSealedLockState(dir);
+	if (lockState.status === "corrupt") {
+		return {
+			promoted: [],
+			sealed: sealed.length,
+			eligible: eligible.length,
+			shortfall: `sealed lock is unreadable (${lockState.reason}); refusing to grow the exam`,
+			decisive: false,
+		};
+	}
+	const lock = lockState.status === "ok" ? lockState.lock : undefined;
 	if (lock !== undefined) {
 		const existing = verifySealed(store.tasks, lock);
 		if (existing.violations.length > 0) {

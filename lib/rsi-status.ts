@@ -13,7 +13,7 @@
 import { appendFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readRecallEvents } from "./rsi-recall-log.ts";
-import { readReuse, summarizeReuse } from "./rsi-reuse.ts";
+import { readExperienceReuse, readReuse, summarizeReuse } from "./rsi-reuse.ts";
 import { readAttribution } from "./rsi-attribution.ts";
 import { liveGraduations, readGraduations } from "./rsi-graduation.ts";
 import { readFeedback } from "./rsi-feedback.ts";
@@ -64,6 +64,25 @@ async function dirCount(path: string): Promise<number> {
 		return (await readdir(path)).length;
 	} catch {
 		return 0;
+	}
+}
+
+async function readRefuterState(
+	dir: string,
+): Promise<{ at?: string; checked?: number; refuted?: number; error?: string } | undefined> {
+	try {
+		const parsed = JSON.parse(
+			await readFile(join(dir, "contracts", "refuter-state.json"), "utf8"),
+		) as Record<string, unknown>;
+		if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+		return {
+			...(typeof parsed.at === "string" ? { at: parsed.at } : {}),
+			...(typeof parsed.checked === "number" ? { checked: parsed.checked } : {}),
+			...(typeof parsed.refuted === "number" ? { refuted: parsed.refuted } : {}),
+			...(typeof parsed.error === "string" && parsed.error.length > 0 ? { error: parsed.error } : {}),
+		};
+	} catch {
+		return undefined;
 	}
 }
 
@@ -149,11 +168,15 @@ export interface RsiStatus {
 	pendingApprovals: string[];
 	/** Durable auto-learn retry queue — failures survive a restart. */
 	retryQueue: RetryQueueSummary;
+	/** Last independent contract-refuter state; `error` explains a skipped pass. */
+	refuter?: { at?: string; checked?: number; refuted?: number; error?: string };
 	/** Cross-step attribution the round counters cannot express. */
 	edges: {
 		recallRuns: number;
 		recallAdopted: number;
 		skillsReused: number;
+		/** Distinct lessons whose action/trigger clause appeared in a transcript (advisory). */
+		experienceReused: number;
 		attributions: number;
 		creditedExperiences: number;
 		/** Lessons with causal evidence: the candidate arm flipped their case. */
@@ -270,11 +293,13 @@ export async function readRsiStatus(options: {
 		evalStore,
 		recallEvents,
 		reuseEvents,
+		experienceUses,
 		attributions,
 		provenanceRecords,
 		feedbackMoves,
 		graduations,
 		bindings,
+		refuterState,
 	] = await Promise.all([
 		lineCount(join(dir, VERIFICATION_FILE)),
 		lineCount(join(dir, EXPERIENCE_FILE)),
@@ -285,11 +310,13 @@ export async function readRsiStatus(options: {
 		readEvalStore(dir),
 		readRecallEvents(dir).catch(() => []),
 		readReuse(dir).catch(() => []),
+		readExperienceReuse(dir).catch(() => []),
 		readAttribution(dir).catch(() => []),
 		readProvenance(dir).catch(() => new Map()),
 		readFeedback(dir).catch(() => []),
 		readGraduations(dir).catch(() => []),
 		readExperienceBindings(dir).catch(() => []),
+		readRefuterState(dir),
 	]);
 	// Status counts stored lines; the round scores one case per (split, prompt).
 	// Report both so a set with duplicated prompts cannot look bigger than what
@@ -337,6 +364,7 @@ export async function readRsiStatus(options: {
 	).size;
 	const reusedSkills = new Set(reuseEvents.map((use) => use.skill));
 	const reused = [...live.values()].filter((record) => reusedSkills.has(record.skill)).length;
+	const experienceReused = new Set(experienceUses.map((use) => use.experienceId)).size;
 	const funnelSteps: Array<{ hop: string; count: number; rate?: number }> = [
 		{ hop: "injected", count: injected },
 		{ hop: "adopted", count: adopted },
@@ -449,6 +477,7 @@ export async function readRsiStatus(options: {
 			recallRuns: recallEvents.length,
 			recallAdopted: recallEvents.reduce((sum, event) => sum + event.adopted.length, 0),
 			skillsReused: Object.keys(summarizeReuse(reuseEvents)).length,
+			experienceReused,
 			attributions: attributions.length,
 			creditedExperiences: new Set(attributions.map((triple) => triple.experienceId)).size,
 			necessaryLessons: necessary,
@@ -478,6 +507,7 @@ export async function readRsiStatus(options: {
 		}),
 		autoLearn: rules,
 		surface,
+		...(refuterState === undefined ? {} : { refuter: refuterState }),
 		pendingApprovals: pendingApprovalIds(audit, approvalFiles),
 		retryQueue: retryQueueSummary(loadRetryQueue(dir), new Date(), {
 			isHealable: (job) => HEALED_AUTOLEARN_FAULT.test(job.lastError),
@@ -505,10 +535,17 @@ export function formatRsiStatus(status: RsiStatus): string {
 				: `cli (${status.replay.configuredBin})`}`,
 		`Evidence artifacts: ledger=${status.evidence.ledgerEntries} audit=${status.evidence.auditEntries} improvements=${status.evidence.improvementRuns} approvals=${status.evidence.approvals} experiences=${status.evidence.experiences} evals=${status.evidence.evalTasks} verifications=${status.evidence.verificationEntries}` +
 			(status.evidence.bestScore === undefined ? "" : ` best=${status.evidence.bestScore.score.toFixed(3)}`),
-		`Loop edges: recall runs=${status.edges.recallRuns} adopted=${status.edges.recallAdopted} skills reused=${status.edges.skillsReused} attributions=${status.edges.attributions} (${status.edges.creditedExperiences} lesson(s) credited with a version) necessary=${status.edges.necessaryLessons} cases=${status.edges.creditedCases} graduated=${status.edges.graduated} weight moves=${status.edges.weightMoves} rollbacks=${status.edges.rollbacks} revoked=${status.edges.revokedEvidence}` +
+		`Loop edges: recall runs=${status.edges.recallRuns} adopted=${status.edges.recallAdopted} skills reused=${status.edges.skillsReused} experience-level reuse=${status.edges.experienceReused} (advisory) attributions=${status.edges.attributions} (${status.edges.creditedExperiences} lesson(s) credited with a version) necessary=${status.edges.necessaryLessons} cases=${status.edges.creditedCases} graduated=${status.edges.graduated} weight moves=${status.edges.weightMoves} rollbacks=${status.edges.rollbacks} revoked=${status.edges.revokedEvidence}` +
 			(status.edges.recallRuns === 0 && status.edges.attributions === 0
 				? " — no injection, reuse or citation has been observed yet; these appear only after real sessions, not from tests or proposal-only runs"
 				: ""),
+		...(status.refuter === undefined
+			? []
+			: [
+				`Contract refuter: ${status.refuter.error === undefined
+					? `${status.refuter.checked ?? 0} checked, ${status.refuter.refuted ?? 0} refuted${status.refuter.at === undefined ? "" : ` at ${status.refuter.at}`}`
+					: `unavailable — ${status.refuter.error}`}`,
+			]),
 		// The counters above say how much happened; this line says where it stopped.
 		`Funnel: ${status.funnel.steps
 			.map((step, index) =>

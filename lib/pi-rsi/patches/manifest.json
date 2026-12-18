@@ -2,7 +2,7 @@
   "patches": [
     {
       "file": "extension.ts.patch",
-      "description": "Redacts `trigger`/`action`/`evidence`/`bounds`/`tags` before `rsi_remember` and `/rsi-remember` write, adds the `rsi_recall` tool, resolves a configured `/rsi-improve` model spec through a unique model id when its provider segment is stale or renamed (never guessing an ambiguous id) and warns instead of silently falling back, and lets automatic recall opt into the rotation fallback (`fallback: true`). Intended for upstream sync."
+      "description": "Redacts `trigger`/`action`/`evidence`/`bounds`/`tags` before `rsi_remember` and `/rsi-remember` write, adds the `rsi_recall` tool, resolves a configured `/rsi-improve` model spec through a unique model id when its provider segment is stale or renamed (never guessing an ambiguous id) and refuses to substitute another model for an explicit spec that matches nothing (warning with the available list), and lets automatic recall opt into the rotation fallback (`fallback: true`). Intended for upstream sync."
     },
     {
       "file": "improve/replay.ts.patch",

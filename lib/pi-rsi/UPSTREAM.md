@@ -28,7 +28,7 @@ machinery. Never run `biome format --write` (or `biome check --write`) on
 Each patch is a unified diff against the upstream file. Keep it small enough
 to replay on the next pi release; fork-only behavior belongs in `lib/rsi-*.ts`.
 
-- `patches/extension.ts.patch` - Redacts `trigger`/`action`/`evidence`/`bounds`/`tags` before `rsi_remember` and `/rsi-remember` write, adds the `rsi_recall` tool, resolves a configured `/rsi-improve` model spec through a unique model id when its provider segment is stale or renamed (never guessing an ambiguous id) and warns instead of silently falling back, and lets automatic recall opt into the rotation fallback (`fallback: true`) so a prompt that shares no token with any lesson still injects the least-exposed ones. Intended for upstream sync.
+- `patches/extension.ts.patch` - Redacts `trigger`/`action`/`evidence`/`bounds`/`tags` before `rsi_remember` and `/rsi-remember` write, adds the `rsi_recall` tool, resolves a configured `/rsi-improve` model spec through a unique model id when its provider segment is stale or renamed (never guessing an ambiguous id) and refuses to substitute another model for an explicit spec that matches nothing (warning with the available list), and lets automatic recall opt into the rotation fallback (`fallback: true`) so a prompt that shares no token with any lesson still injects the least-exposed ones. Intended for upstream sync.
 - `patches/improve/replay.ts.patch` - Types the replay environment as `NodeJS.ProcessEnv` for `@types/node` 25. Runtime behavior is unchanged.
 - `patches/improve/evalset.ts.patch` - Exports `validateTask` so fork glue (`lib/rsi-eval-ingest.ts`) can re-validate a solidified eval case through the same path the pipeline uses, and threads the `split` provenance field through task validation so train/gate/sealed cases survive a solidify→reload round-trip. Intended for upstream sync.
 - `patches/improve/types.ts.patch` - Adds the `EvalSplit` (`train`/`gate`/`sealed`) provenance division to eval tasks/results, plus `ImprovementIdentity`, `ImprovementControl`, and the `sealedSummary`/`sealedDetail`/`identity`/`control` report fields for the R8/R9/R10 credible-gain work. Intended for upstream sync.
@@ -50,7 +50,7 @@ c15abd59d70240274bdb22f1923679f3ff6c2b02c1b1a9df2a355397f9d00bda  config.ts
 da51359e2d1c4183b6d94f644b26a07b4bf8524c159980f9d8ebfa730f0d29d5  consolidate.ts
 55fefde4af78568febf08a7a9ce3c9e287b6ed193006d8e6cb8e0627bc879e15  credit.ts
 0363984ab4ed3f1d978ae69439fc6b2ec6c6e05b95dbc8a3b682edbdd78811ef  episode.ts
-4e541dd9afde9155a2aa25e2b39baff587d6c0e1421bcd06243a451ad83cbfde  extension.ts
+91d74ac4a04e5d2e0340f17fb3e10533e7c0d334d58d68661ed10bada0c4bb67  extension.ts
 7065426c74e199cd6927ef9a510870c18469432a1f2d2748ecc7fb23d9b756b6  extract.ts
 bffa08c07612ea55f114ca9a1ddef3249d34d11e9aabe5e538c8a19ea7ed505b  format.ts
 1b50b4b7753552768eb3a299b41f648c16020c4fcc3e17fdf1e1736a45c5ac4a  gate-cli.ts

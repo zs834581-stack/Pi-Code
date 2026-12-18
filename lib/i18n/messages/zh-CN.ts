@@ -155,6 +155,7 @@ export const zhCNLocale: LocalePlugin = {
     "rsi.harnessStatusRan": "多组件改进管线已有运行记录（账本或审计日志）。",
     "rsi.harnessStatusNotRan": "多组件改进管线尚未运行：没有账本或审计记录。改进动作由会话结束 / 定时任务 / 手动按钮触发，并受冷却时间限制。",
     "rsi.harnessStatusEvidence": "证据产物",
+    "rsi.harnessStatusRefuterError": "契约反驳器已跳过：{error}",
     "rsi.retryQueueStatus": "持久化重试队列：{pending} 待重试（{due} 已到期）· {running} 执行中 · {dead} 已放弃 · 下次 {next}",
     "rsi.retryQueueRetryNow": "重新排队放弃项",
     "rsi.retryQueueClear": "清空队列",

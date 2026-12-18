@@ -10,7 +10,7 @@ import { deriveExperienceCases, readExperienceBindings } from "./rsi-experience-
 import { experienceFilePath, loadExperiences } from "./pi-rsi/store.ts";
 import { contractEpoch, discoverContract, ensureContractEvals, MAX_EPOCH, setContractEpoch } from "./rsi-eval-contract.ts";
 import { checkCannotFail } from "./rsi-eval-provenance.ts";
-import { admitPropositions, propositionsFromItems } from "./rsi-adversarial.ts";
+import { admitPropositions, propositionsFromItems, type RefuterSummary } from "./rsi-adversarial.ts";
 import { createCompletionRefuter } from "./rsi-refuter.ts";
 import { readParentBaseline, recordLineage } from "./rsi-genealogy";
 import { claimImproveLock } from "./rsi-improve-lock";
@@ -88,6 +88,8 @@ export interface ImproveRunResult {
 	report?: ImprovementReport;
 	/** RRSI multi-component pipeline report (present instead of `report`). */
 	harnessReport?: HarnessImproveReport;
+	/** Contract refutation result for this run (includes a missing-model error). */
+	refuter?: RefuterSummary;
 }
 
 const REFUTER_STATE_FILE = "refuter-state.json";
@@ -110,10 +112,19 @@ const REFUTER_LIMIT = 4;
  * workspace. A refutation is stored as `adversarial` provenance; the next
  * `admitGateTasks` demotes the case from `gate` by itself.
  */
+async function writeRefuterState(
+	dir: string,
+	state: { at?: string; epoch: number; checked?: number; refuted?: number; error?: string },
+): Promise<void> {
+	const statePath = join(dir, "contracts", REFUTER_STATE_FILE);
+	await mkdir(join(dir, "contracts"), { recursive: true }).catch(() => undefined);
+	await writeFile(statePath, `${JSON.stringify(state)}\n`, "utf8").catch(() => undefined);
+}
+
 async function refuteContractClaims(
 	dir: string,
 	options: { cwd: string; model?: string; skillsRoot?: string },
-): Promise<{ checked: number; refuted: number }> {
+): Promise<RefuterSummary> {
 	const statePath = join(dir, "contracts", REFUTER_STATE_FILE);
 	const epoch = await contractEpoch(dir);
 	const previous = await readFile(statePath, "utf8")
@@ -131,11 +142,26 @@ async function refuteContractClaims(
 	const propositions = propositionsFromItems(items);
 	if (propositions.length === 0) return { checked: 0, refuted: 0 };
 	const completion = await openRsiCompletion(options.model);
-	if (completion === undefined) return { checked: 0, refuted: 0 };
+	if (completion === undefined) {
+		const error = `no model available${options.model === undefined ? "" : ` for configured model "${options.model}"`}`;
+		// Keep any existing `at` so a missing model is visible without resetting
+		// the cooldown that throttles successful passes.
+		await writeRefuterState(dir, {
+			...(typeof previous?.at === "string" ? { at: previous.at } : {}),
+			epoch,
+			error,
+		});
+		return { checked: 0, refuted: 0, error };
+	}
 	const refute = createCompletionRefuter({ completion, cwd: options.cwd, limit: REFUTER_LIMIT });
-	const admission = await admitPropositions({ dir, items, propositions, refute });
-	await mkdir(join(dir, "contracts"), { recursive: true }).catch(() => undefined);
-	await writeFile(statePath, `${JSON.stringify({ at: new Date().toISOString(), epoch })}\n`, "utf8").catch(() => undefined);
+	const tasks = await listEvalTasksSafe(dir).catch(() => []);
+	const admission = await admitPropositions({ dir, items, propositions, tasks, refute });
+	await writeRefuterState(dir, {
+		at: new Date().toISOString(),
+		epoch,
+		checked: propositions.length,
+		refuted: admission.refuted.length,
+	});
 	return { checked: propositions.length, refuted: admission.refuted.length };
 }
 
@@ -557,13 +583,19 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	// Refutation runs before anything is scored, because `admitGateTasks` reads
 	// the resulting `adversarial` provenance when it loads the store. Writes are
 	// skipped for a proposal-only or dry round: both promise not to change state.
-	if (options.proposalOnly !== true && options.dryRun !== true) {
-		await refuteContractClaims(options.dir, {
+	let refuter: RefuterSummary | undefined;
+	if (writing) {
+		refuter = await refuteContractClaims(options.dir, {
 			cwd: options.cwd,
 			model: modelSpec,
 			...(skillsRoot === undefined ? {} : { skillsRoot }),
-		}).catch(() => ({ checked: 0, refuted: 0 }));
+		}).catch((error: unknown): RefuterSummary => ({
+			checked: 0,
+			refuted: 0,
+			error: error instanceof Error ? error.message : String(error),
+		}));
 	}
+	const refuterNote = refuter?.error === undefined ? "" : `; contract refuter skipped: ${refuter.error}`;
 	// Automatic gate calibration: the sample-size requirement follows the eval
 	// pool that actually exists. A small project no longer needs a human to edit
 	// thresholds before anything can be promoted; a too-small pool (< 5) still
@@ -685,6 +717,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 				...(settings.sealedFloor === undefined ? {} : { sealedFloor: settings.sealedFloor }),
 				skillsRoot,
 				guardrail: guardrailConfig,
+				...(refuter === undefined ? {} : { refuter }),
 				proposalOnly: options.proposalOnly,
 				dryRun: options.dryRun,
 				force: options.force,
@@ -741,9 +774,10 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 			// previews into ok:false even when they measured both cases.
 			ok: last?.ok === true,
 			status: last?.status ?? "rejected",
-			message: `recursive harness run: ${reports.filter((report) => report.promoted).length}/${reports.length} step(s) promoted (anonymous best: ${anonymousIndex + 1})${gateNote}${scopeNote}${epochNote}${metaNote}${regressionNote}`,
+			message: `recursive harness run: ${reports.filter((report) => report.promoted).length}/${reports.length} step(s) promoted (anonymous best: ${anonymousIndex + 1})${gateNote}${scopeNote}${epochNote}${metaNote}${regressionNote}${refuterNote}`,
 			improvementId: last?.improvementId,
 			...(last?.report === undefined ? {} : { harnessReport: last.report }),
+			...(refuter === undefined ? {} : { refuter }),
 		};
 	}
 
@@ -868,8 +902,9 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	return {
 		ok: outcome.ok,
 		status: outcome.status,
-		message: `${outcome.message}${gateNote}${regressionNote}${scopeNote}`,
+		message: `${outcome.message}${gateNote}${regressionNote}${scopeNote}${refuterNote}`,
 		...(outcome.improvementId === undefined ? {} : { improvementId: outcome.improvementId }),
 		...(outcome.report === undefined ? {} : { report: outcome.report }),
+		...(refuter === undefined ? {} : { refuter }),
 	};
 }

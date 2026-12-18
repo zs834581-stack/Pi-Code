@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { recordProvenance, type Provenance } from "./rsi-eval-provenance.ts";
+import { artifactHash, recordProvenance, type Provenance } from "./rsi-eval-provenance.ts";
 import { hashText } from "./pi-rsi/improve/skill-block.ts";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
 
@@ -191,11 +191,23 @@ export function refuteByDiscovery(
 	return { id: proposition.id, refuted: false, stage: "survived", reason: "rediscovered unchanged" };
 }
 
+export interface RefuterSummary {
+	checked: number;
+	refuted: number;
+	error?: string;
+}
+
 export interface AdmitOptions {
 	dir: string;
 	propositions: readonly Proposition[];
 	/** Freshly discovered items, the only authority on whether a claim still holds. */
 	items: readonly { id: string; expect: string }[];
+	/**
+	 * Current eval tasks. A refutation is stored against the case's real
+	 * `artifactHash(task)` (id + prompt + check + cwd) so provenance joins use
+	 * one hash口径; without a matching task the legacy proposition hash is kept.
+	 */
+	tasks?: readonly EvalTask[];
 	/** Optional independent veto: it may refute, it may never grant. */
 	refute?: (proposition: Proposition) => Promise<{ refuted: boolean; reason: string } | undefined>;
 	at?: string;
@@ -230,11 +242,14 @@ export async function admitPropositions(options: AdmitOptions): Promise<{
 			// the stale record on its own; persisting it would make a temporary
 			// absence permanent.
 			if (final.stage !== "model") continue;
+			const task = options.tasks?.find((entry) => entry.id === proposition.id);
 			records.push({
 				taskId: proposition.id,
 				kind: "adversarial",
 				at,
-				artifactHash: hashText(JSON.stringify({ id: proposition.id, claim: proposition.claim, evidence: proposition.evidence })),
+				artifactHash: task === undefined
+					? hashText(JSON.stringify({ id: proposition.id, claim: proposition.claim, evidence: proposition.evidence }))
+					: artifactHash(task),
 				evidence: proposition.evidence,
 				refuter: final.stage === "model" ? "independent refuter" : "workspace rediscovery",
 				refuted: true,

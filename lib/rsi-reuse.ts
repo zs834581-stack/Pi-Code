@@ -19,6 +19,15 @@ import { join } from "node:path";
 import { withStoreLock } from "./pi-rsi/lock.ts";
 
 export const REUSE_FILE = "reuse.jsonl";
+export const EXPERIENCE_REUSE_FILE = "experience-reuse.jsonl";
+
+export interface ExperienceUse {
+	at: string;
+	sessionId?: string;
+	experienceId: string;
+	/** Advisory: a normalized lesson clause appeared in the session transcript. */
+	signal: "transcript";
+}
 
 export interface SkillUse {
 	at: string;
@@ -72,6 +81,47 @@ export async function appendReuse(dir: string, uses: readonly SkillUse[]): Promi
 		await mkdir(dir, { recursive: true });
 		await appendFile(join(dir, REUSE_FILE), `${uses.map((use) => JSON.stringify(use)).join("\n")}\n`, "utf8");
 	});
+}
+
+/** Lesson-level reuse telemetry; advisory only, never used by gates or weights. */
+export async function appendExperienceReuse(dir: string, uses: readonly ExperienceUse[]): Promise<void> {
+	if (uses.length === 0) return;
+	await withStoreLock(dir, async () => {
+		await mkdir(dir, { recursive: true });
+		await appendFile(
+			join(dir, EXPERIENCE_REUSE_FILE),
+			`${uses.map((use) => JSON.stringify(use)).join("\n")}\n`,
+			"utf8",
+		);
+	});
+}
+
+export async function readExperienceReuse(dir: string): Promise<ExperienceUse[]> {
+	let text: string;
+	try {
+		text = await readFile(join(dir, EXPERIENCE_REUSE_FILE), "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+	const uses: ExperienceUse[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (trimmed.length === 0) continue;
+		try {
+			const value = JSON.parse(trimmed) as Partial<ExperienceUse>;
+			if (typeof value.experienceId !== "string" || value.experienceId.length === 0) continue;
+			uses.push({
+				at: typeof value.at === "string" ? value.at : "",
+				...(typeof value.sessionId === "string" ? { sessionId: value.sessionId } : {}),
+				experienceId: value.experienceId,
+				signal: "transcript",
+			});
+		} catch {
+			// Torn line: keep the rest of the history readable.
+		}
+	}
+	return uses;
 }
 
 export async function readReuse(dir: string): Promise<SkillUse[]> {

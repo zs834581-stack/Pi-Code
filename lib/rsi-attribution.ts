@@ -50,6 +50,12 @@ export interface AttributionTriple {
 	skill?: string;
 	/** The lesson routed to one component but the round changed another. */
 	misrouted?: boolean;
+	/**
+	 * Advisory: a normalized clause of the lesson's action/trigger appears in
+	 * the changed component's candidate body. Distinguishes "offered" from
+	 * "shows signs of being reused"; never changes attribution or gates.
+	 */
+	adoptionSignal?: boolean;
 }
 
 /** `experience:exp_abc`, tolerating backticks and punctuation around it. */
@@ -117,6 +123,7 @@ export async function readAttribution(dir: string): Promise<AttributionTriple[]>
 				...(typeof value.component === "string" ? { component: value.component } : {}),
 				...(typeof value.skill === "string" && value.skill.length > 0 ? { skill: value.skill } : {}),
 				...(value.misrouted === true ? { misrouted: true } : {}),
+				...(value.adoptionSignal === true ? { adoptionSignal: true } : {}),
 			});
 		} catch {
 			// Torn line: keep the rest.

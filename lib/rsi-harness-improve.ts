@@ -44,6 +44,8 @@ import { contractEpoch, discoverContract } from "./rsi-eval-contract.ts";
 import { ensureSealedFloor, SEALED_FLOOR, type HoldoutResult } from "./rsi-holdout.ts";
 import { REVERT_MARGIN } from "./rsi-meta.ts";
 import { blockedInProject, readScope } from "./rsi-scope.ts";
+import { projectScopeCwds } from "./rsi-project-scope.ts";
+import { textAdoptsExperience } from "./rsi-experience-usage.ts";
 import {
 	admitGateTasks,
 	appendAdmissionLog,
@@ -197,6 +199,8 @@ export interface HarnessImproveOptions {
 	sealedFloor?: number;
 	/** R12 guardrail, resolved once by the service and shared with the legacy path. */
 	guardrail?: ResolvedGuardrailConfig;
+	/** Contract refuter result from this invocation, surfaced in the report. */
+	refuter?: { checked: number; refuted: number; error?: string };
 	/** Cancellation from a scheduler time limit; checked between costly steps. */
 	signal?: AbortSignal;
 	deps?: HarnessImproveDeps;
@@ -291,6 +295,20 @@ export interface HarnessImproveReport {
 	 * `sealedScore` off an indecisive exam must never move the policy.
 	 */
 	holdout?: { sealed: number; floor: number; eligible?: number; shortfall?: string; decisive?: boolean };
+	/**
+	 * How this round's attribution was sourced. `explicitCited` are citations the
+	 * proposer wrote; `fallbackCited` are lessons offered to a changed component
+	 * and credited by code. When `citedTotal` is 0 `reason` says which edge was
+	 * empty instead of leaving the zero unexplained.
+	 */
+	attribution?: {
+		explicitCited: number;
+		fallbackCited: number;
+		citedTotal: number;
+		reason?: string;
+	};
+	/** Contract refuter outcome, including a missing-model error when skipped. */
+	refuter?: { checked: number; refuted: number; error?: string };
 	/** Bookkeeping writes that failed after the promotion itself was live. */
 	bookkeepingErrors?: string[];
 }
@@ -1359,7 +1377,11 @@ export async function runHarnessImprovement(
 	// A lesson blocked in this project was implicated in repeated failures here;
 	// offering it to the proposer would be re-litigating a settled question. It
 	// stays in the store for other projects (see `rsi-scope`).
-	const blockedHere = blockedInProject(await readScope(options.rsiDir).catch(() => []), options.cwd);
+	const scopeRecords = await readScope(options.rsiDir).catch(() => []);
+	const blockedHere = new Set<string>();
+	for (const alias of projectScopeCwds(options.rsiDir, options.cwd)) {
+		for (const id of blockedInProject(scopeRecords, alias)) blockedHere.add(id);
+	}
 	const recalled = recalledRaw.filter((experience) => !blockedHere.has(experience.id));
 	const routable = specs.map((spec) => ({ id: spec.id, kind: spec.kind }));
 	// A skill component is identified by config id (`skill`) but observed in real
@@ -1705,19 +1727,42 @@ export async function runHarnessImprovement(
 	const candidatePath = join(root, "candidate.md");
 	await writeFile(baselinePath, baselineBundle, "utf8");
 	await writeFile(candidatePath, candidateBundle, "utf8");
-	// Which stored lessons the proposal used. The proposer's explicit citations
-	// are unioned with lessons the code injected into a target component that the
-	// candidate actually changed — an adopted injection does not depend on the
-	// model remembering to write an `evidence:` line. Without the fallback,
-	// attribution, graduation and necessary provenance all stayed empty whenever
-	// the model silently omitted the citation.
-	const cited = new Set(parseExperienceCitations([proposal.hypothesis, ...Object.values(candidate)].join("\n")));
+	// Which stored lessons the proposal used. Explicit citations stay separate
+	// from the code-side fallback (lessons injected into a target component the
+	// candidate changed), so provenance can tell "the model cited it" from
+	// "the code offered it and the component moved". The fallback records the
+	// adoption signal when an action/trigger clause actually appears in the
+	// changed text; it stays advisory and never changes the citation set.
+	const explicitCited = new Set(parseExperienceCitations([proposal.hypothesis, ...Object.values(candidate)].join("\n")));
+	const cited = new Set(explicitCited);
+	const fallbackCited = new Set<string>();
+	const adoptionByExperience = new Map<string, boolean>();
+	const recalledById = new Map(recalled.map((experience) => [experience.id, experience]));
 	for (const id of targets) {
 		const offered = offeredByComponent[id];
 		if (offered === undefined || offered.length === 0) continue;
-		if ((candidate[id] ?? "") === (baseline[id] ?? "")) continue;
-		for (const experienceId of offered) cited.add(experienceId);
+		const text = candidate[id] ?? "";
+		if (text === (baseline[id] ?? "")) continue;
+		for (const experienceId of offered) {
+			if (!cited.has(experienceId)) {
+				cited.add(experienceId);
+				fallbackCited.add(experienceId);
+			}
+			if (adoptionByExperience.get(experienceId) !== true) {
+				const experience = recalledById.get(experienceId);
+				if (experience !== undefined && textAdoptsExperience(text, experience)) {
+					adoptionByExperience.set(experienceId, true);
+				}
+			}
+		}
 	}
+	const attributionReason = cited.size > 0
+		? undefined
+		: Object.keys(offeredByComponent).length === 0
+			? "no stored lesson was routed to a target component"
+			: targets.every((id) => (candidate[id] ?? "") === (baseline[id] ?? ""))
+				? "the candidate changed no target component"
+				: "the proposal cited no lesson and no offered lesson landed";
 
 	const best = await readBestScore(options.rsiDir);
 	let calls = 0;
@@ -1968,6 +2013,7 @@ export async function runHarnessImprovement(
 			passes: candidatePasses,
 			baseline: baselinePasses,
 			cited,
+			explicitCited,
 			improvementId: id,
 			runs: runCount,
 		}));
@@ -2158,6 +2204,13 @@ export async function runHarnessImprovement(
 				...(holdout.decisive ? {} : { decisive: false }),
 			},
 		}),
+		attribution: {
+			explicitCited: explicitCited.size,
+			fallbackCited: fallbackCited.size,
+			citedTotal: cited.size,
+			...(attributionReason === undefined ? {} : { reason: attributionReason }),
+		},
+		...(options.refuter === undefined ? {} : { refuter: options.refuter }),
 		...(evalLoadError === undefined ? {} : { evalLoadError }),
 		...(evalTruncated === undefined ? {} : { evalTruncated }),
 		...(scoringPlan.budgetLimited === false ? {} : {
@@ -2413,6 +2466,7 @@ export async function runHarnessImprovement(
 			...(routed === undefined ? {} : { component: routed }),
 			...(skill === undefined ? {} : { skill }),
 			...(routed !== undefined && !targets.includes(routed) ? { misrouted: true } : {}),
+			...(adoptionByExperience.get(experienceId) === true ? { adoptionSignal: true } : {}),
 		});
 	}
 	try {

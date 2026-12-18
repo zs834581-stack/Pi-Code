@@ -76,6 +76,7 @@ const admission = await adversarial.admitPropositions({
 	dir: rsiDir,
 	items: report.items,
 	propositions,
+	tasks: report.probes,
 	...(refute === undefined ? {} : { refute }),
 });
 

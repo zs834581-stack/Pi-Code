@@ -449,8 +449,15 @@ export async function settleExperienceCases(options: {
 	passes: Readonly<Record<string, number>>;
 	/** Baseline passes per case. Required: without a baseline no flip can be claimed. */
 	baseline: Readonly<Record<string, number>>;
-	/** The lessons the winning proposal cited, from `parseExperienceCitations`. Required for the same reason. */
+	/** The lessons the winning proposal cited (explicit citations plus code fallback). Required for the same reason. */
 	cited: ReadonlySet<string>;
+	/**
+	 * The subset of `cited` the proposal named itself (`evidence: experience:<id>`).
+	 * Any necessary claim whose lesson only entered through `cited` is recorded
+	 * with `necessarySource: "fallback"`, so the advisory fallback can be measured
+	 * without changing the gate.
+	 */
+	explicitCited?: ReadonlySet<string>;
 	improvementId?: string;
 	runs: number;
 	at?: string;
@@ -487,6 +494,9 @@ export async function settleExperienceCases(options: {
 				passes,
 				runs: options.runs,
 				necessary: true,
+				...(options.explicitCited === undefined
+					? {}
+					: { necessarySource: options.explicitCited.has(binding.experienceId) ? ("explicit" as const) : ("fallback" as const) }),
 				baselinePasses: 0,
 				...(options.improvementId === undefined ? {} : { improvementId: options.improvementId }),
 			});
