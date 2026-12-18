@@ -1105,13 +1105,15 @@ the snapshot.
 - **Authority refusals count as measured rejections** — *closed*: `authority denied` was filtered as "unmeasured", hiding post-gate refusals from `rejectedStreak` and the falsified-direction prompt; it is removed from the unmeasured reasons.
 - **Evidence bookkeeping and dropped citations are visible** — *closed*: scoring evidence writes (measured failures, admission log, `settleExperienceCases`) each log a warning and push to `report.bookkeepingErrors` on failure instead of one empty catch; citations naming unknown experience ids are reported as bookkeeping errors rather than silently dropped.
 - **Rendered citations cannot reshape a line** — *closed*: the deterministic proposer sanitises `sourceId` to the citation-id alphabet before emitting `evidence: experience:<id>` (patch `improve/proposal.ts`), so pipes, backticks or newlines cannot inject fields or break the bullet. The legacy `gate.ts` policy field `maxRegression` is renamed `maxRegressions` (patch `gate.ts`) to match `improve/gate.ts`.
+- **Necessity and feedback can close on derived cases** — *closed*: derived experience cases usually carry a `model_rubric` check, which `checkIsSpecific` excluded from `necessary` claims, so even a scored flipping round could never produce provenance or feedback. `checkCarriesNecessity` admits a substantive rubric (≥16 chars) for causal evidence while gate promotion still excludes rubrics, and `isStableFlip` is shared by `settleExperienceCases` and `recordExperienceProvenance` so the majority bar cannot disagree (a 1/3 cited flip is no longer offered and then rejected as noise). `settleExperienceCases` now requires `baseline` and `cited`, so a caller cannot silently disable the necessary branch.
+- **Queue, lineage and attribution bookkeeping no longer drift** — *closed*: `upsertRetryFailure` keeps a dead entry's `attempts` at `maxAttempts` instead of counting past its budget on every later failure; a promotion whose lineage write fails names the ungraduated lessons in `report.bookkeepingErrors`; attribution resolves cited ids against the full experience store, so a real lesson blocked in this project is credited rather than dropped as unknown; unique-id model resolution no longer depends on the spec having a provider segment.
 Still open, deliberately: real-session recall is vendored and graduation does not silence it (the
 `score.ts` patch now covers reach, but the "already graduated" filter still lives only in the digest
 path); a project cannot auto-rollback before its first graduation; the re-promotion cooldown matches
 whole-file bytes, so a manual edit outside the managed block makes the same block eligible again; and
 the rotation fallback deliberately injects cross-project lessons, so `stats.succeeded` on a
-cross-project row means "this turn worked", not "that lesson helped here" — the weight ceiling of
-`maxWeight = 1` is what keeps that ambiguity from being read as proof.
+cross-project row means "this turn worked", not "that lesson helped here" — the
+`MAX_EXPERIENCE_WEIGHT = 2` ceiling and per-run gain cap bound what that ambiguity can earn.
 
 ## Pitfalls
 

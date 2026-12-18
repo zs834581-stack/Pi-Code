@@ -2329,7 +2329,10 @@ export async function runHarnessImprovement(
 	// Attribution: a citation is the only way a lesson can claim a promoted
 	// change. Unknown ids are dropped, not recorded — the store is the witness.
 	const version = lineage?.nodes.find((node) => node.id === id)?.version;
-	const known = new Map(recalled.map((experience) => [experience.id, experience]));
+	// Attribute against the whole store, not only the lessons offered to this
+	// project: a citation naming a real lesson blocked by scope is still a
+	// citation of that lesson. Only truly unknown ids are reported as dropped.
+	const known = new Map(recalledRaw.map((experience) => [experience.id, experience]));
 	const unknownCited = [...cited].filter((experienceId) => !known.has(experienceId));
 	if (unknownCited.length > 0) {
 		bookkeepingErrors.push(`attribution: dropped citation(s) naming unknown experience(s): ${unknownCited.join(", ")}`);
@@ -2376,19 +2379,25 @@ export async function runHarnessImprovement(
 	// round should stop offering it first and the digest should stop repeating
 	// it. A misrouted citation did not land in the skill it names, so it
 	// graduates nothing.
-	try {
-		await recordGraduations(
-			options.rsiDir,
-			triples
-				.filter((triple) => triple.misrouted !== true && triple.skill !== undefined && triple.skillVersion !== undefined)
-				.map((triple) => ({
-					experienceId: triple.experienceId,
-					cwd: options.cwd,
-					skill: triple.skill as string,
-					version: triple.skillVersion as number,
-					improvementId: id,
-				})),
+	const graduationInputs = triples
+		.filter((triple) => triple.misrouted !== true && triple.skill !== undefined && triple.skillVersion !== undefined)
+		.map((triple) => ({
+			experienceId: triple.experienceId,
+			cwd: options.cwd,
+			skill: triple.skill as string,
+			version: triple.skillVersion as number,
+			improvementId: id,
+		}));
+	// A missing lineage version silently emptied the graduation list; say why
+	// the lessons landed in the text but no graduation record was written.
+	const ungraduated = triples.filter((triple) => triple.misrouted !== true && triple.skill !== undefined && triple.skillVersion === undefined);
+	if (ungraduated.length > 0) {
+		bookkeepingErrors.push(
+			`graduation: ${ungraduated.length} landed lesson(s) not recorded (${lineage === undefined ? "lineage bookkeeping failed" : "lineage has no version"}): ${ungraduated.map((triple) => triple.experienceId).join(", ")}`,
 		);
+	}
+	try {
+		await recordGraduations(options.rsiDir, graduationInputs);
 	} catch (error) {
 		bookkeepingErrors.push(`graduation: ${error instanceof Error ? error.message : String(error)}`);
 	}

@@ -27,24 +27,23 @@ export async function pickRsiModel(runtime: ModelRuntime, spec?: string): Promis
         (model.id === id || `${model.provider}/${model.id}` === wanted),
     );
     if (found !== undefined) return found;
-    // A slash-separated spec with a stale/aliased provider segment ("澜砥/澜砥 N2.6"
-    // while models.json calls the provider "澜砥大模型") used to fall through to
-    // available[0] — an unrelated model that may not even be reachable. When the
-    // model id itself is unique across providers, resolve it and say what happened.
-    if (provider !== undefined) {
-      const byId = available.filter((model) => model.id === id);
-      if (byId.length === 1) {
-        const matched = byId[0] as RsiModel;
-        console.warn(
-          `[rsi] provider segment "${provider}" of configured model "${wanted}" does not match; using the unique model id "${matched.provider}/${matched.id}"`,
-        );
-        return matched;
-      }
-      if (byId.length > 1) {
-        console.warn(
-          `[rsi] configured model "${wanted}" is ambiguous by id across providers (${byId.map((model) => `${model.provider}/${model.id}`).join(", ")}); configure a provider name that matches models.json`,
-        );
-      }
+    // A spec whose provider segment is stale/aliased ("澜砥/澜砥 N2.6" while
+    // models.json calls the provider "澜砥大模型") used to fall through to
+    // available[0] — an unrelated model that may not even be reachable. Resolve
+    // by the model id when it is unique across providers, whether or not the
+    // spec carried a provider segment, and say what happened.
+    const byId = available.filter((model) => model.id === id);
+    if (byId.length === 1) {
+      const matched = byId[0] as RsiModel;
+      console.warn(
+        `[rsi] model spec "${wanted}" does not match as written; using the unique model id "${matched.provider}/${matched.id}"`,
+      );
+      return matched;
+    }
+    if (byId.length > 1) {
+      console.warn(
+        `[rsi] configured model "${wanted}" is ambiguous by id across providers (${byId.map((model) => `${model.provider}/${model.id}`).join(", ")}); configure a provider name that matches models.json`,
+      );
     }
     // Keep the documented fallback (a missing model must not kill every RSI
     // action) but say so: a silent swap made rounds look like they ran the

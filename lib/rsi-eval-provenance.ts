@@ -432,6 +432,35 @@ export function checkIsSpecific(check: EvalTask["check"]): boolean {
 }
 
 /**
+ * Does this pass count as a stable flip over `runs` replays?
+ *
+ * Shared by `settleExperienceCases` (which decides whether to make the claim)
+ * and `recordExperienceProvenance` (which decides whether to accept it). When
+ * the two carried separate bars, a 1/3 cited flip was offered as `necessary`
+ * and then rejected as noisy, so the mismatch looked like a closed door.
+ */
+export function isStableFlip(passes: number, runs: number): boolean {
+	if (passes < 1) return false;
+	return runs <= 1 || passes * 2 > runs;
+}
+
+/**
+ * May a clean flip on this check carry a `necessary` experience claim?
+ *
+ * Gate guards still require `checkIsSpecific`: a weak check must not decide a
+ * promotion. A causal claim only needs a check that actually discriminated the
+ * two arms, and a derived experience case usually carries a `model_rubric`
+ * (there is no literal anchor to assert). Refusing rubrics here left those
+ * cases unable to record provenance or move weight at all; a substantive
+ * rubric is graded and can fail, while a weak literal assertion stays out.
+ * Model rubrics remain excluded from gate promotion separately.
+ */
+export function checkCarriesNecessity(check: EvalTask["check"]): boolean {
+	if (checkIsSpecific(check)) return true;
+	return check.type === "model_rubric" && check.rubric.trim().length >= 16;
+}
+
+/**
  * Does this check pass for any answer at all?
  *
  * Different question from `checkIsSpecific`, and a much lower bar: `contains:
@@ -550,17 +579,17 @@ export async function recordExperienceProvenance(
 		// lucky run, and a case that flips by chance would earn a lesson weight and
 		// a gate seat on noise. Majority is the weakest bar that excludes it while
 		// still allowing a genuinely non-deterministic behaviour to qualify.
-		if (claim.runs > 1 && claim.passes * 2 <= claim.runs) {
+		if (!isStableFlip(claim.passes, claim.runs)) {
 			rejected.push({
 				taskId: claim.taskId,
 				reason: `not a stable flip: candidate passed ${claim.passes}/${claim.runs} (needs a majority)`,
 			});
 			continue;
 		}
-			if (!checkIsSpecific(task.check)) {
-				rejected.push({ taskId: claim.taskId, reason: "check cannot fail, so a flip would mean nothing" });
-				continue;
-			}
+		if (!checkCarriesNecessity(task.check)) {
+			rejected.push({ taskId: claim.taskId, reason: "check cannot fail, so a flip would mean nothing" });
+			continue;
+		}
 			records.push({
 				taskId: claim.taskId,
 				kind: "experience",

@@ -358,9 +358,16 @@ export function upsertRetryFailure(
 	const existing = queue.jobs.find((job) => job.key === key);
 	// A permanent fault is recorded once as exhausted: replaying the identical
 	// round cannot heal a data/config problem, and six identical failures only
-	// hide the real cause behind a drained queue.
-	const attempts = spec.permanent === true ? options.maxAttempts : (existing?.attempts ?? 0) + 1;
-	const dead = spec.permanent === true || attempts >= options.maxAttempts;
+	// hide the real cause behind a drained queue. A job already marked dead has
+	// also spent its budget; a later failure updates the diagnosis but must not
+	// keep incrementing `attempts` past `maxAttempts`.
+	const alreadyDead = existing?.status === "dead";
+	const attempts = spec.permanent === true
+		? options.maxAttempts
+		: alreadyDead
+			? Math.min(existing?.attempts ?? options.maxAttempts, options.maxAttempts)
+			: (existing?.attempts ?? 0) + 1;
+	const dead = spec.permanent === true || alreadyDead || attempts >= options.maxAttempts;
 	const job: RetryJob = {
 		key,
 		rule: spec.rule,

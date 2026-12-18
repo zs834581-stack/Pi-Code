@@ -5,7 +5,7 @@ import type { Experience } from "./pi-rsi/types.ts";
 import { listAllSessions, openSessionManager } from "./session-reader.ts";
 import type { SessionInfo } from "./types.ts";
 import { readEvalStore, solidifySessionIntoEvalDetailed } from "./rsi-eval-ingest.ts";
-import { checkIsSpecific, recordExperienceProvenance } from "./rsi-eval-provenance.ts";
+import { checkIsSpecific, isStableFlip, recordExperienceProvenance } from "./rsi-eval-provenance.ts";
 import { readExperienceSources, type ExperienceSource } from "./rsi-experience-source.ts";
 import { readRecallEvents, type RecallEvent } from "./rsi-recall-log.ts";
 
@@ -441,10 +441,10 @@ export async function settleExperienceCases(options: {
 	dir: string;
 	tasks: readonly EvalTask[];
 	passes: Readonly<Record<string, number>>;
-	/** Baseline passes per case. Absent means the round could not measure a flip. */
-	baseline?: Readonly<Record<string, number>>;
-	/** The lessons the winning proposal cited, from `parseExperienceCitations`. */
-	cited?: ReadonlySet<string>;
+	/** Baseline passes per case. Required: without a baseline no flip can be claimed. */
+	baseline: Readonly<Record<string, number>>;
+	/** The lessons the winning proposal cited, from `parseExperienceCitations`. Required for the same reason. */
+	cited: ReadonlySet<string>;
 	improvementId?: string;
 	runs: number;
 	at?: string;
@@ -462,12 +462,13 @@ export async function settleExperienceCases(options: {
 		const binding = byTask.get(task.id);
 		if (binding === undefined) continue;
 		const passes = options.passes[task.id] ?? 0;
-		const baseline = options.baseline?.[task.id];
+		const baseline = options.baseline[task.id];
 		// Necessity first: it is the only claim that says the lesson did work
-		// rather than merely coexisting with a passing case. Both conditions are
-		// required — a flip the proposal did not attribute to the lesson belongs to
-		// the round, and crediting it here would inflate every lesson in the store.
-		if (baseline === 0 && passes > 0 && options.cited?.has(binding.experienceId) === true) {
+		// rather than merely coexisting with a passing case. All conditions are
+		// required — a flip the proposal did not attribute to the lesson belongs
+		// to the round, and a flip that did not survive repetition (the same
+		// majority bar `recordExperienceProvenance` enforces) is noise.
+		if (baseline === 0 && isStableFlip(passes, options.runs) && options.cited.has(binding.experienceId)) {
 			claims.push({
 				taskId: task.id,
 				experienceId: binding.experienceId,
