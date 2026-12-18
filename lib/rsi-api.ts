@@ -217,7 +217,13 @@ export interface RsiConsolidateResult {
   /** Set when `runRetire` ran: experiences archived for being stale/outdated. */
   retired?: { count: number; ids: string[] };
   /** Set when `runVerify` ran: model re-judgement outcome. */
-  verified?: { checked: number; verified: string[]; retired: string[]; inconclusive: number };
+  verified?: {
+    checked: number;
+    verified: string[];
+    retired: string[];
+    inconclusive: number;
+    failures?: Array<{ id: string; error: string }>;
+  };
 }
 
 function summarizePlan(plan: { merges: unknown[]; revived: string[]; archivedIds: string[]; active: unknown[] }): RsiConsolidateSummary {

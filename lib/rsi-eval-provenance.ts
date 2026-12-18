@@ -580,25 +580,25 @@ export async function recordExperienceProvenance(
 				rejected.push({ taskId: claim.taskId, reason: `not a flip: baseline passed ${claim.baselinePasses ?? "?"}/${claim.runs}` });
 				continue;
 			}
-		if (claim.passes < 1) {
-			rejected.push({ taskId: claim.taskId, reason: `not a flip: candidate passed ${claim.passes}/${claim.runs}` });
-			continue;
-		}
-		// A flip must survive repetition. Baseline 0/3 with candidate 1/3 is one
-		// lucky run, and a case that flips by chance would earn a lesson weight and
-		// a gate seat on noise. Majority is the weakest bar that excludes it while
-		// still allowing a genuinely non-deterministic behaviour to qualify.
-		if (!isStableFlip(claim.passes, claim.runs)) {
-			rejected.push({
-				taskId: claim.taskId,
-				reason: `not a stable flip: candidate passed ${claim.passes}/${claim.runs} (needs a majority)`,
-			});
-			continue;
-		}
-		if (!checkCarriesNecessity(task.check)) {
-			rejected.push({ taskId: claim.taskId, reason: "check cannot fail, so a flip would mean nothing" });
-			continue;
-		}
+			if (claim.passes < 1) {
+				rejected.push({ taskId: claim.taskId, reason: `not a flip: candidate passed ${claim.passes}/${claim.runs}` });
+				continue;
+			}
+			// A flip must survive repetition. Baseline 0/3 with candidate 1/3 is one
+			// lucky run, and a case that flips by chance would earn a lesson weight and
+			// a gate seat on noise. Majority is the weakest bar that excludes it while
+			// still allowing a genuinely non-deterministic behaviour to qualify.
+			if (!isStableFlip(claim.passes, claim.runs)) {
+				rejected.push({
+					taskId: claim.taskId,
+					reason: `not a stable flip: candidate passed ${claim.passes}/${claim.runs} (needs a majority)`,
+				});
+				continue;
+			}
+			if (!checkCarriesNecessity(task.check)) {
+				rejected.push({ taskId: claim.taskId, reason: "check cannot fail, so a flip would mean nothing" });
+				continue;
+			}
 			records.push({
 				taskId: claim.taskId,
 				kind: "experience",

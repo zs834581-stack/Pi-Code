@@ -746,6 +746,12 @@ function registerRsiAgentTools(
           lines.push(
             `verified ${result.verified.checked} (${result.verified.verified.length} valid, ${result.verified.retired.length} invalid, ${result.verified.inconclusive} inconclusive)`,
           );
+          for (const failure of result.verified.failures?.slice(0, 5) ?? []) {
+            lines.push(`  inconclusive ${failure.id}: ${failure.error}`);
+          }
+          if ((result.verified.failures?.length ?? 0) > 5) {
+            lines.push(`  … ${(result.verified.failures?.length ?? 0) - 5} more inconclusive`);
+          }
         } else {
           lines.push("verification skipped (no model configured)");
         }
@@ -819,7 +825,11 @@ function registerRsiAgentTools(
         lines.push(
           `consolidate: ${consolidated.plan.merges} merged, ${consolidated.plan.archivedIds.length} archived, ${consolidated.plan.active} active` +
             (consolidated.verified
-              ? `; verify ${consolidated.verified.checked} (${consolidated.verified.retired.length} invalid)`
+              ? `; verify ${consolidated.verified.checked} (${consolidated.verified.retired.length} invalid` +
+                (consolidated.verified.inconclusive > 0
+                  ? `, ${consolidated.verified.inconclusive} inconclusive${consolidated.verified.failures?.[0] ? `: ${consolidated.verified.failures[0].error}` : ""}`
+                  : "") +
+                ")"
               : "; verify skipped (no model)") +
             (consolidated.retired ? `; retire ${consolidated.retired.count} stale` : ""),
         );

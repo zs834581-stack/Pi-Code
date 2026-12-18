@@ -422,10 +422,21 @@ export function effectiveRsiSettings(
 	env: Record<string, string | undefined> = process.env,
 ): EffectiveRsiSettings {
 	const file = readRsiFileConfig(dir);
+	const improve = mergeImproveConfig(loadImproveConfig(env), file.improve ?? {});
+	const config = { ...loadConfig(env), ...(file.config ?? {}) };
+	// Maintenance paths (verify, pending replay, scheduled extract, extension
+	// tools) read `config.model`. A panel that only configured `improve.model`
+	// left it undefined, so those completions silently fell back to the first
+	// available model — often an unreachable provider. Use the configured
+	// improve model as the fallback; an explicit `config.model` still wins.
+	const resolvedConfig =
+		config.model === undefined && improve.model !== undefined
+			? { ...config, model: improve.model }
+			: config;
 	return {
 		file,
-		config: { ...loadConfig(env), ...(file.config ?? {}) },
-		improve: mergeImproveConfig(loadImproveConfig(env), file.improve ?? {}),
+		config: resolvedConfig,
+		improve,
 		maintenance: { ...DEFAULT_RSI_MAINTENANCE, ...(file.maintenance ?? {}) },
 		// Presets are product defaults: a stored block only overrides the ids it
 		// actually contains, so a rule added in a later version still runs without

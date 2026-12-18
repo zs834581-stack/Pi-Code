@@ -40,6 +40,13 @@ export interface PendingRetryOptions {
   now?: () => Date;
 }
 
+export interface PendingReplayFailure {
+  /** Creation stamp of the pending entry, so a failure can be matched to it. */
+  createdAt: string;
+  /** Why the replay failed (model/parse/store error), bounded for the report. */
+  error: string;
+}
+
 export interface PendingRetryResult {
   attempted: number;
   processed: number;
@@ -48,6 +55,8 @@ export interface PendingRetryResult {
   /** Number of experiences merged or created by the successful replays. */
   experiences: number;
   error?: string;
+  /** Per-entry failure reasons; kept entries were not dropped, only diagnosed. */
+  failures?: PendingReplayFailure[];
 }
 
 export interface PendingReplayReport extends PendingRetryResult {
@@ -131,8 +140,13 @@ export async function retryPendingExperiences(
       result.experiences += await replayOne(dir, entry, options, complete, now);
       await removePending(entry.path);
       result.processed += 1;
-    } catch {
+    } catch (error) {
       result.kept += 1;
+      const message = error instanceof Error ? error.message : String(error);
+      (result.failures ??= []).push({
+        createdAt: entry.item.createdAt,
+        error: message.slice(0, 300),
+      });
     }
   }
 
@@ -146,6 +160,18 @@ export async function readPendingReport(dir: string = defaultRsiDir()): Promise<
     const raw = parsed as Record<string, unknown>;
     const number = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
     if (typeof raw.at !== "string") return undefined;
+    const failures = Array.isArray(raw.failures)
+      ? raw.failures
+          .filter(
+            (entry): entry is { createdAt: string; error: string } =>
+              typeof entry === "object" &&
+              entry !== null &&
+              typeof (entry as Record<string, unknown>).createdAt === "string" &&
+              typeof (entry as Record<string, unknown>).error === "string",
+          )
+          .slice(0, 20)
+          .map((entry) => ({ createdAt: entry.createdAt, error: entry.error.slice(0, 300) }))
+      : [];
     return {
       at: raw.at,
       attempted: number(raw.attempted),
@@ -154,6 +180,7 @@ export async function readPendingReport(dir: string = defaultRsiDir()): Promise<
       skipped: number(raw.skipped),
       experiences: number(raw.experiences),
       ...(typeof raw.error === "string" ? { error: raw.error } : {}),
+      ...(failures.length === 0 ? {} : { failures }),
     };
   } catch {
     return undefined;

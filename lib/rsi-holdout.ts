@@ -112,13 +112,36 @@ export async function ensureSealedFloor(
 		return {
 			promoted: [],
 			sealed: sealed.length,
-			eligible: 0,
-			shortfall: `no eligible train case (need ${need}; measured-failure prompts are training material, not holdout)`,
+			eligible: eligible.length,
+			shortfall:
+				eligible.length === 0
+					? `no eligible train case (need ${need}; measured-failure prompts are training material, not holdout)`
+					: `no room to grow the sealed split (need ${need}; ${eligible.length} eligible; gate reserve leaves cap ${cap})`,
 			decisive: false,
 		};
 	}
 
-	const written = await writeEvalSplit(dir, new Set(chosen.map((task) => task.id)), "sealed");
+	// Refuse to rewrite the split when a locked sealed case has already been
+	// modified or removed: writing first and discovering the tamper at freeze time
+	// would leave the files changed while the lock still describes the old set.
+	const lock = await readSealedLock(dir);
+	if (lock !== undefined) {
+		const existing = verifySealed(store.tasks, lock);
+		if (existing.violations.length > 0) {
+			return {
+				promoted: [],
+				sealed: sealed.length,
+				eligible: eligible.length,
+				shortfall: `sealed split failed integrity check (${existing.violations
+					.map((violation) => `${violation.type} ${violation.id}`)
+					.join(", ")}); refusing to grow the exam`,
+				decisive: false,
+			};
+		}
+	}
+
+	const chosenIds = new Set(chosen.map((task) => task.id));
+	const written = await writeEvalSplit(dir, chosenIds, "sealed");
 	if (written === 0) {
 		return {
 			promoted: [],
@@ -131,11 +154,36 @@ export async function ensureSealedFloor(
 
 	// Freeze immediately: an unfrozen sealed case makes `readSealedIntegrity`
 	// refuse the next round, so promoting without freezing would convert a
-	// shortfall into a hard stop.
+	// shortfall into a hard stop. A tamper racing this write rolls the split back
+	// so the files and the lock never disagree.
 	const after = await listEvalTasksSafe(dir);
-	const integrity = verifySealed(after, await readSealedLock(dir));
-	if (!integrity.ok && integrity.violations.length === 0) {
-		await recordSealedAppend(dir, after);
+	const integrity = verifySealed(after, lock);
+	if (integrity.violations.length > 0) {
+		const rolledBack = await writeEvalSplit(dir, chosenIds, "train").catch(() => 0);
+		return {
+			promoted: [],
+			sealed: sealed.length,
+			eligible: eligible.length,
+			shortfall: `sealed split failed integrity check while freezing (${integrity.violations
+				.map((violation) => `${violation.type} ${violation.id}`)
+				.join(", ")})${rolledBack === chosen.length ? "; split change rolled back" : "; split change may remain"}`,
+			decisive: false,
+		};
+	}
+	if (!integrity.ok) {
+		try {
+			await recordSealedAppend(dir, after);
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			const rolledBack = await writeEvalSplit(dir, chosenIds, "train").catch(() => 0);
+			return {
+				promoted: [],
+				sealed: sealed.length,
+				eligible: eligible.length,
+				shortfall: `could not freeze the grown holdout: ${reason}${rolledBack === chosen.length ? " (split change rolled back)" : " (split change may remain)"}`,
+				decisive: false,
+			};
+		}
 	}
 	const frozen = await listEvalTasksSafe(dir).catch(() => after);
 	const sealedAfter = frozen.filter((task) => task.split === "sealed").length;

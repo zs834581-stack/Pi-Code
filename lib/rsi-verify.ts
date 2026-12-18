@@ -58,6 +58,12 @@ export interface AutoVerifyOptions {
 	floor?: number;
 }
 
+/** Why a candidate ended as inconclusive instead of getting a verdict. */
+export interface VerifyFailure {
+	id: string;
+	error: string;
+}
+
 /**
  * The automatic, model-free verification status. An experience is verified once it
  * has proven out in practice (>= VERIFY_SUCCESSES successes, no failures) and keeps
@@ -244,7 +250,13 @@ function priority(experience: Experience, verdict: VerificationEntry | undefined
 export async function runRsiVerify(
 	dir: string,
 	options: VerifyOptions,
-): Promise<{ checked: number; verified: string[]; retired: string[]; inconclusive: number }> {
+): Promise<{
+	checked: number;
+	verified: string[];
+	retired: string[];
+	inconclusive: number;
+	failures?: VerifyFailure[];
+}> {
 	return withStoreLock(dir, async () => {
 		const now = options.now ?? new Date();
 		const verification = await loadVerification(dir);
@@ -261,11 +273,13 @@ export async function runRsiVerify(
 
 		const retiredIds: string[] = [];
 		const verifiedIds: string[] = [];
+		const failures: VerifyFailure[] = [];
 		let inconclusive = 0;
 
 		for (const experience of candidates) {
 			const signal = AbortSignal.timeout(30_000);
 			let verdict: { valid: boolean; reason: string } | undefined;
+			let failure: string | undefined;
 			try {
 				const text = await options.complete({
 					systemPrompt: VERIFY_SYSTEM_PROMPT,
@@ -273,11 +287,13 @@ export async function runRsiVerify(
 					signal,
 				});
 				verdict = parseVerifyVerdict(text);
-			} catch {
-				verdict = undefined;
+				if (verdict === undefined) failure = "model reply did not contain a valid verdict";
+			} catch (error) {
+				failure = error instanceof Error ? error.message : String(error);
 			}
 			if (verdict === undefined) {
 				inconclusive += 1;
+				failures.push({ id: experience.id, error: (failure ?? "model reply did not contain a valid verdict").slice(0, 300) });
 				continue;
 			}
 			verification.set(experience.id, {
@@ -311,6 +327,7 @@ export async function runRsiVerify(
 			verified: verifiedIds,
 			retired: retiredIds,
 			inconclusive: inconclusive,
+			...(failures.length === 0 ? {} : { failures }),
 		};
 	});
 }
