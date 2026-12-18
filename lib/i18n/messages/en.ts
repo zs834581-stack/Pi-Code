@@ -185,7 +185,7 @@ export const enLocale: LocalePlugin = {
     "rsi.autoExtractSignal": "On signal",
     "rsi.autoExtractAlways": "Always",
     "rsi.model": "Extraction model",
-    "rsi.modelHint": "provider/model; empty uses the session model",
+    "rsi.modelHint": "Model for RSI/RRSI extraction and validation; empty follows the session model, background jobs stay unrestricted",
     "rsi.modelDefault": "Use the session model",
     "rsi.modelUnknown": "Not in the current list: {model}",
     "rsi.maxActive": "Active experience cap",

@@ -219,12 +219,13 @@ export function RsiSettingsSection({ cwd }: { cwd?: string | null }) {
     void load();
   }, [load]);
 
-  // The model list is the same one a chat can pick from: it honors the enabled
-  // models setting and project trust. A failed load leaves the stored value
-  // selectable on its own instead of clearing it.
+  // The RSI/RRSI model picker is deliberately unrestricted by the chat model
+  // scope (`all=1`): validation may use any configured model. It keeps project
+  // trust. A failed load leaves the stored value selectable on its own instead
+  // of clearing it.
   useEffect(() => {
     let cancelled = false;
-    fetch(`/api/models?cwd=${encodeURIComponent(cwd ?? "")}`, { cache: "no-store" })
+    fetch(`/api/models?cwd=${encodeURIComponent(cwd ?? "")}&all=1`, { cache: "no-store" })
       .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
       .then((data: { modelList?: ModelOption[] }) => {
         if (!cancelled) setModels(data.modelList ?? []);

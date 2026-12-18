@@ -22,7 +22,7 @@ import { cwdMissingBody } from "@/lib/missing-cwd";
 
 export const dynamic = "force-dynamic";
 
-async function loadModels(cwd: string): Promise<ModelsData> {
+async function loadModels(cwd: string, options: { unrestricted?: boolean } = {}): Promise<ModelsData> {
   const nameMap = new Map<string, string>();
   let modelList: { id: string; name: string; provider: string; providerName: string }[] = [];
   let defaultModel: { provider: string; modelId: string } | null = null;
@@ -46,9 +46,11 @@ async function loadModels(cwd: string): Promise<ModelsData> {
   await rememberProviderModels(services.modelRuntime);
   // `enabledModels` supports globs and fuzzy patterns, so resolve it the same
   // way the CLI does instead of comparing pattern strings literally (#307).
+  // `unrestricted` (RSI/RRSI model picker) skips the chat scope on purpose:
+  // validation is not limited to the models a chat is allowed to start on.
   const scope = await resolveVisibleModels(
     withDeferredProviderModels(services.modelRuntime),
-    settings.getEnabledModels(),
+    options.unrestricted === true ? undefined : settings.getEnabledModels(),
   );
   const { visible, thinkingLevelPins, warnings } = scope;
   const providerNames = providerDisplayNames(services.modelRuntime);
@@ -118,7 +120,9 @@ const EMPTY_MODELS: ModelsData = {
 };
 
 export async function GET(req: Request) {
-  const requestedCwd = resolve(new URL(req.url).searchParams.get("cwd") || process.cwd());
+  const url = new URL(req.url);
+  const requestedCwd = resolve(url.searchParams.get("cwd") || process.cwd());
+  const unrestricted = url.searchParams.get("all") === "1";
   // A subagent run isolated in a worktree has that worktree removed when the run
   // finishes, yet its session file still records the worktree as its cwd. Fall back
   // to the main repo it branched from, so opening a finished subagent resolves the
@@ -146,9 +150,11 @@ export async function GET(req: Request) {
 
   try {
     // Every chat folder gets the same list (same chat policy, no project config), so they
-    // share the chat root's entry instead of a cold load for each chat opened.
-    const cacheKey = isChatFolderPath(cwd) ? chatWorkspaceDir() : cwd;
-    return Response.json(await loadModelsWithCache(cacheKey, () => loadModels(cwd)));
+    // share the chat root's entry instead of a cold load for each chat opened. An
+    // unrestricted request gets its own entry so it cannot leak into the chat list.
+    const baseKey = isChatFolderPath(cwd) ? chatWorkspaceDir() : cwd;
+    const cacheKey = unrestricted ? `${baseKey}\0all` : baseKey;
+    return Response.json(await loadModelsWithCache(cacheKey, () => loadModels(cwd, { unrestricted })));
   } catch {
     return Response.json(withSafeModelLoadFailure(EMPTY_MODELS));
   }

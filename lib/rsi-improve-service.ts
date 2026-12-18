@@ -1,7 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { completeRsiText } from "./rsi-completion";
-import { effectiveRsiSettings, effectiveSkillCwd, readRsiFileConfig, skillsRootFor } from "./rsi-config";
+import { effectiveRsiSettings, effectiveSkillCwd, readRsiFileConfig, resolveRsiModelSpec, skillsRootFor } from "./rsi-config";
 import { dedupeEvalTasks, listEvalTasksSafe, readSealedIntegrity, withEvalStoreLock } from "./rsi-eval-ingest";
 import { seedDecidableEvals } from "./rsi-eval-seeds";
 import { backfillEvalFixtures, repairSealedCwdDrift } from "./rsi-eval-fixtures.ts";
@@ -70,6 +70,12 @@ export interface ImproveRunOptions {
 	parentImprovementId?: string;
 	/** ③ — recursive harness rounds (1 = unchanged single round); clamped to 5. */
 	recursionDepth?: number;
+	/**
+	 * The calling session's model (`provider/id`). Used only when the user has
+	 * not configured a model; web jobs and scheduled tasks have no session and
+	 * leave this unset, so the runtime resolves its default model.
+	 */
+	model?: string;
 	/** Scheduler cancellation; cooperative, checked between costly steps. */
 	signal?: AbortSignal;
 }
@@ -444,14 +450,14 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		// daemon counts the round but the UI reports "never ran".
 		let improvementId: string | undefined;
 		try {
-			// Failure path only: read the configured model so the refusal is still
-			// attributable to the model that was about to run.
+			// Failure path only: read the configured/session model so the refusal
+			// is still attributable to the model that was about to run.
 			const spec = effectiveRsiSettings(options.dir);
 			improvementId = await recordHarnessPreflightFailure(
 				options.dir,
 				message,
 				undefined,
-				spec.improve.model ?? spec.config.model,
+				resolveRsiModelSpec(spec, options.model),
 				!writing,
 			);
 		} catch {
@@ -466,6 +472,10 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	}
 
 	const settings = effectiveRsiSettings(options.dir);
+	// One model spec for the whole round: the user's configured model wins,
+	// otherwise the calling session's model; undefined leaves the runtime
+	// unrestricted instead of forcing a hard-coded default.
+	const modelSpec = resolveRsiModelSpec(settings, options.model);
 	// One skills root for the whole round: generation, contract discovery,
 	// harness discovery and the legacy improver must all target the same place.
 	// `skillScope: global` moves the entire loop to the user-level skills dir so
@@ -550,7 +560,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	if (options.proposalOnly !== true && options.dryRun !== true) {
 		await refuteContractClaims(options.dir, {
 			cwd: options.cwd,
-			model: settings.improve.model ?? settings.config.model,
+			model: modelSpec,
 			...(skillsRoot === undefined ? {} : { skillsRoot }),
 		}).catch(() => ({ checked: 0, refuted: 0 }));
 	}
@@ -665,10 +675,11 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 				rsiDir: options.dir,
 				config: {
 					...improve,
+					...(modelSpec === undefined ? {} : { model: modelSpec }),
 					...(options.runs === undefined ? {} : { runs: options.runs }),
 				},
 				harness: settings.harness,
-				model: settings.improve.model,
+				model: modelSpec,
 				piBin: replayBin,
 				envSkill: options.skill,
 				...(settings.sealedFloor === undefined ? {} : { sealedFloor: settings.sealedFloor }),
@@ -739,7 +750,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	const proposalOnly = options.proposalOnly === true;
 	const completion = proposalOnly
 		? undefined
-		: await openRsiCompletion(settings.improve.model ?? settings.config.model);
+		: await openRsiCompletion(modelSpec);
 	const replay = chooseReplayStrategy({
 		env: process.env,
 		dataDir: options.dir,
@@ -752,7 +763,7 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 					return { pass: false, reason: "no judge model available", error: "network" as const };
 				},
 			}
-		: judgeFor(completion, settings.improve.model, settings.improve.timeoutMs);
+		: judgeFor(completion, modelSpec, settings.improve.timeoutMs);
 
 	// R11 — resolve the selected parent version's full skill text. The engine
 	// uses it as the proposal's baseline skeleton while `baseHash` still guards
@@ -811,7 +822,11 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 		// a rejection even though nothing had been measured. Keep the per-round
 		// budget but lift the loader cap to the configuration maximum: the engine
 		// still stops itself on `totalTimeoutMs`, so this cannot hang a job.
-		config: { ...improve, maxTasks: Math.max(improve.maxTasks, 100) },
+		config: {
+			...improve,
+			...(modelSpec === undefined ? {} : { model: modelSpec }),
+			maxTasks: Math.max(improve.maxTasks, 100),
+		},
 		deps: {
 			runner,
 			judge,

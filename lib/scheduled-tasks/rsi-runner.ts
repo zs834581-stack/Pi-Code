@@ -1,6 +1,6 @@
 import { resolvePiRsiDataDir } from "../rsi-extension";
 import { rsiRunConsolidate } from "../rsi-api";
-import { effectiveRsiSettings } from "../rsi-config";
+import { effectiveRsiSettings, resolveRsiModelSpec } from "../rsi-config";
 import { runImproveForProject } from "../rsi-improve-service";
 import { retryPendingExperiences, writePendingReport } from "../rsi-maintenance";
 import { openRsiCompletion } from "../rsi-runtime";
@@ -22,10 +22,10 @@ export interface RsiRunResult {
 	/** Structured numbers, shown in the run detail. */
 	detail: Record<string, unknown>;
 }
-async function consolidate(dir: string, signal?: AbortSignal): Promise<RsiRunResult> {
+async function consolidate(dir: string, signal?: AbortSignal, sessionModel?: string): Promise<RsiRunResult> {
 	if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("RSI consolidate aborted");
 	const settings = effectiveRsiSettings(dir);
-	const completion = await openRsiCompletion(settings.config.model);
+	const completion = await openRsiCompletion(resolveRsiModelSpec(settings, sessionModel));
 	const result = await rsiRunConsolidate(dir, {
 		config: settings.config,
 		...(completion === undefined ? {} : { complete: completion.complete }),
@@ -57,10 +57,10 @@ async function consolidate(dir: string, signal?: AbortSignal): Promise<RsiRunRes
 	};
 }
 
-async function extract(dir: string, signal?: AbortSignal): Promise<RsiRunResult> {
+async function extract(dir: string, signal?: AbortSignal, sessionModel?: string): Promise<RsiRunResult> {
 	if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("RSI extract aborted");
 	const settings = effectiveRsiSettings(dir);
-	const completion = await openRsiCompletion(settings.config.model);
+	const completion = await openRsiCompletion(resolveRsiModelSpec(settings, sessionModel));
 	const result = await retryPendingExperiences(dir, {
 		...(completion === undefined ? {} : { complete: completion.complete }),
 		config: settings.config,
@@ -94,12 +94,13 @@ export function isImproveDecisionStatus(status: string): boolean {
 	);
 }
 
-async function improve(task: ScheduledTask, dir: string, signal?: AbortSignal): Promise<RsiRunResult> {
+async function improve(task: ScheduledTask, dir: string, signal?: AbortSignal, sessionModel?: string): Promise<RsiRunResult> {
 	if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("RSI improve aborted");
 	const outcome = await runImproveForProject({
 		dir,
 		cwd: task.cwd,
 		...(task.rsiSkill === undefined || task.rsiSkill.length === 0 ? {} : { skill: task.rsiSkill }),
+		...(sessionModel === undefined ? {} : { model: sessionModel }),
 		...(signal === undefined ? {} : { signal }),
 	});
 	// A completed decision is a successful run for the scheduler: "rejected"
@@ -129,14 +130,15 @@ export async function runRsiTask(
 	task: ScheduledTask,
 	dataDir = resolvePiRsiDataDir({ env: process.env }),
 	signal?: AbortSignal,
+	sessionModel?: string,
 ): Promise<RsiRunResult> {
 	switch (task.rsiIntent) {
 		case "consolidate":
-			return consolidate(dataDir, signal);
+			return consolidate(dataDir, signal, sessionModel);
 		case "extract":
-			return extract(dataDir, signal);
+			return extract(dataDir, signal, sessionModel);
 		case "improve":
-			return improve(task, dataDir, signal);
+			return improve(task, dataDir, signal, sessionModel);
 		default:
 			throw new Error(`not an RSI task: ${String(task.rsiIntent)}`);
 	}

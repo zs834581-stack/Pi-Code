@@ -42,7 +42,7 @@ test("shows per-experience stats, the top list, editing, and the improve form", 
 });
 
 test("picks the extraction model from /api/models and browses for the pi executable", () => {
-  assert.match(source, /fetch\(`\/api\/models\?cwd=\$\{encodeURIComponent\(cwd \?\? ""\)\}`/);
+  assert.match(source, /fetch\(`\/api\/models\?cwd=\$\{encodeURIComponent\(cwd \?\? ""\)\}&all=1`/);
   assert.match(source, /options=\{modelOptions\}/);
   assert.match(source, /t\("rsi\.modelUnknown", \{ model: wanted \}\)/);
   assert.match(source, /<AppCombobox/);

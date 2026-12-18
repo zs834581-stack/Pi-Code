@@ -1798,7 +1798,7 @@ export async function runHarnessImprovement(
 					// the raw spec made a stale provider alias fail replay even after
 					// the proposer resolved it, and made a fallback round score one
 					// model while reporting another.
-					const replayModel = deps.resolvedModel ?? options.config.model;
+					const replayModel = deps.resolvedModel ?? options.model ?? options.config.model;
 					const outcome = await abortable(deps.runner.run({
 						prompt: task.prompt,
 						skillPath: arm === "baseline" ? baselinePath : candidatePath,
@@ -2103,7 +2103,9 @@ export async function runHarnessImprovement(
 		id,
 		round,
 		...(modelId === undefined ? {} : { model: modelId }),
-		...(options.config.model === undefined ? {} : { requestedModel: options.config.model }),
+		...(options.model ?? options.config.model) === undefined
+			? {}
+			: { requestedModel: (options.model ?? options.config.model) as string },
 		components: order,
 		targets,
 		pruned,

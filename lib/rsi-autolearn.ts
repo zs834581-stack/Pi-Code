@@ -162,6 +162,11 @@ export interface RuleContext {
 	skillCwd?: string;
 	/** Resolved skills root (global dir when skillScope=global). */
 	skillsRoot?: string;
+	/**
+	 * The live session's model (`provider/id`), when an action fires from a
+	 * session. Used only when no model is configured in the settings panel.
+	 */
+	model?: string;
 }
 
 /** Pure guardrail decision — exported so the UI and tests can preview behaviour. */
@@ -463,6 +468,7 @@ export async function executeAutoLearnAction(
 			cwd: skillCwd,
 			...(ctx.skillsRoot === undefined ? {} : { skillsRoot: ctx.skillsRoot }),
 			...(rule.rsiSkill ? { skill: rule.rsiSkill } : {}),
+			...(ctx.model === undefined ? {} : { model: ctx.model }),
 			proposalOnly: rule.proposalOnly === true,
 		});
 	}
@@ -493,7 +499,7 @@ export async function executeAutoLearnAction(
 		}
 		return { ok: true, status: "skipped", summary: `no skill generated: ${generated.message}` };
 	}
-	return deps.runRsiTask(buildAutoLearnTask(rule, ctx, ctx.now.toISOString()), ctx.dir);
+	return deps.runRsiTask(buildAutoLearnTask(rule, ctx, ctx.now.toISOString()), ctx.dir, undefined, ctx.model);
 }
 
 /**

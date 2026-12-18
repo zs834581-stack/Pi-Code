@@ -12,7 +12,7 @@ import { Type } from "typebox";
 import rsiExtension, { type RsiOptions } from "./pi-rsi/extension.ts";
 import { consolidateStore } from "./pi-rsi/consolidate.ts";
 import { EXTRACTION_SYSTEM_PROMPT } from "./pi-rsi/extract.ts";
-import { effectiveRsiSettings, skillsRootFor } from "./rsi-config.ts";
+import { configuredModelSpec, effectiveRsiSettings, sessionModelSpec, skillsRootFor } from "./rsi-config.ts";
 import type { PiRsiResolverOptions } from "./rsi-pi-bin.ts";
 import { chooseReplayStrategy, createReplayRunnerFor } from "./rsi-replay.ts";
 import { retryPendingExperiences, writePendingReport } from "./rsi-maintenance.ts";
@@ -34,7 +34,6 @@ import {
   resetRevivalCountsForRules,
   retryQueueSummary,
 } from "./rsi-retry-queue.ts";
-import { openRsiCompletion } from "./rsi-runtime.ts";
 import { resolveModelSpec } from "./rsi-completion.ts";
 import { rsiRunConsolidate } from "./rsi-api.ts";
 import { runRsiVerify, retireStaleExperiences } from "./rsi-verify.ts";
@@ -121,6 +120,35 @@ function pickContextModel(
 }
 
 /**
+ * Completion backed by the live session's model registry so `rsi_verify` /
+ * `rsi_self_correct` follow the configured model, or the session model when
+ * none is configured. Returns undefined when the context has no usable model.
+ */
+export function contextCompletion(
+  ctx: ExtensionContext | undefined,
+  settings: ReturnType<typeof effectiveRsiSettings>,
+): ((request: { systemPrompt: string; prompt: string; signal: AbortSignal }) => Promise<string>) | undefined {
+  const registry = ctx?.modelRegistry;
+  if (ctx === undefined || registry === undefined) return undefined;
+  const model = pickContextModel(ctx, configuredModelSpec(settings));
+  if (model === undefined || !registry.hasConfiguredAuth(model)) return undefined;
+  return async (request) => {
+    const completion = await registry.complete(
+      model,
+      {
+        systemPrompt: request.systemPrompt,
+        messages: [{ role: "user", content: request.prompt, timestamp: Date.now() }],
+      },
+      { maxTokens: 800, signal: request.signal },
+    );
+    if (completion.stopReason === "error" || completion.stopReason === "aborted") {
+      throw new Error(completion.errorMessage ?? `model stopped with ${completion.stopReason}`);
+    }
+    return completion.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
+  };
+}
+
+/**
  * M4: replay queued extractions once per session when the config opts in.
  * Runs before the first prompt so the model sees the recovered experiences in
  * the same turn; the report lets the panel explain what happened.
@@ -177,7 +205,7 @@ function registerPendingReplay(
     if (replayed || !maintenance.autoRetryPending) return;
     replayed = true;
     try {
-      const model = pickContextModel(ctx, settings.config.model);
+      const model = pickContextModel(ctx, configuredModelSpec(settings));
       const usable = model !== undefined && ctx.modelRegistry.hasConfiguredAuth(model);
       const result = await retryPendingExperiences(dataDir, {
         ...(usable
@@ -624,12 +652,14 @@ function registerAutoLearn(
       } catch {
         // Unreadable config just falls back to the session cwd defaults.
       }
+      const sessionModel = sessionModelSpec(ctx.model);
       const ruleCtx = {
         dir: dataDir,
         cwd,
         sessionId,
         hasEvals,
         now,
+        ...(sessionModel === undefined ? {} : { model: sessionModel }),
         ...(skillCwd === undefined ? {} : { skillCwd }),
         ...(skillsRoot === undefined ? {} : { skillsRoot }),
       };
@@ -729,12 +759,12 @@ function registerRsiAgentTools(
     parameters: Type.Object({
       max: Type.Optional(Type.Number({ description: "Upper bound on experiences re-judged this run." })),
     }),
-    async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       try {
-        const completion = await openRsiCompletion(settings.config.model);
+        const complete = contextCompletion(ctx, settings);
         const result = await rsiRunConsolidate(dataDir, {
           config: settings.config,
-          ...(completion === undefined ? {} : { complete: completion.complete }),
+          ...(complete === undefined ? {} : { complete }),
           runRetire: true,
           runVerify: true,
           ...(params.max === undefined ? {} : { maxPending: params.max }),
@@ -815,10 +845,10 @@ function registerRsiAgentTools(
     async execute(_toolCallId, _params, _signal, _onUpdate, ctx) {
       const lines: string[] = [];
       try {
-        const completion = await openRsiCompletion(settings.config.model);
+        const complete = contextCompletion(ctx, settings);
         const consolidated = await rsiRunConsolidate(dataDir, {
           config: settings.config,
-          ...(completion === undefined ? {} : { complete: completion.complete }),
+          ...(complete === undefined ? {} : { complete }),
           runRetire: true,
           runVerify: true,
         });
@@ -837,7 +867,12 @@ function registerRsiAgentTools(
         lines.push(`consolidate failed: ${error instanceof Error ? error.message : String(error)}`);
       }
       try {
-        const improved = await runImproveForProject({ dir: dataDir, cwd: ctx.cwd ?? "" });
+        const sessionModel = sessionModelSpec(ctx?.model);
+        const improved = await runImproveForProject({
+          dir: dataDir,
+          cwd: ctx.cwd ?? "",
+          ...(sessionModel === undefined ? {} : { model: sessionModel }),
+        });
         lines.push(`improve: ${improved.status} — ${improved.message}`);
       } catch (error) {
         lines.push(`improve skipped: ${error instanceof Error ? error.message : String(error)}`);

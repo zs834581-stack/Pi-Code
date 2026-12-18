@@ -148,7 +148,11 @@ const result = await runHarnessImprovement({
 		timeoutMs: replayTimeout,
 		totalTimeoutMs: minutes * 60_000,
 	},
-	...(model === undefined ? { model: settings.improve.model } : { model }),
+	...(model === undefined
+		? (settings.config.model ?? settings.improve.model) === undefined
+			? {}
+			: { model: settings.config.model ?? settings.improve.model }
+		: { model }),
 	guardrail: guardrailConfig,
 	force,
 });

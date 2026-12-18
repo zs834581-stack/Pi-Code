@@ -31,8 +31,17 @@ await writeFile(join(agentDir, "models.json"), JSON.stringify({
       api: "openai-completions",
       models: [{ id: "one", name: "Acme One" }],
     },
+    beta: {
+      baseUrl: "https://example.invalid/v1",
+      apiKey: "sk-test",
+      api: "openai-completions",
+      models: [{ id: "two", name: "Beta Two" }],
+    },
   },
 }, null, 2));
+// The chat model scope is narrowed to acme; RSI/RRSI asks for `all=1` so its
+// validation model picker is not restricted by the chat scope.
+await writeFile(join(agentDir, "settings.json"), JSON.stringify({ enabledModels: ["acme/*"] }));
 
 // A worktree folder is `<repoRoot>-worktrees/<dir>` (what `addWorktree()` makes), and the
 // sibling holding `.git` is the repo its removal is inferred back to.
@@ -75,6 +84,22 @@ test("a removed worktree is listed from the repo it branched from", async () => 
   // without worktree isolation gets.
   assert.deepEqual(fromRemoved.body, fromRepo.body);
   assert.deepEqual(fromRemoved.body.modelList.map((m) => `${m.provider}:${m.id}`), ["acme:one"], "an empty list would make the comparison say nothing");
+});
+
+test("all=1 lists models outside the chat enabledModels scope for the RSI picker", async () => {
+  const scoped = await models(repo);
+  assert.deepEqual(scoped.body.modelList.map((m) => `${m.provider}:${m.id}`), ["acme:one"]);
+  const response = await GET(new Request(
+    `http://localhost/api/models?cwd=${encodeURIComponent(repo)}&all=1`,
+    { headers: { host: "localhost" } },
+  ));
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.deepEqual(
+    body.modelList.map((m) => `${m.provider}:${m.id}`),
+    ["acme:one", "beta:two"],
+    "the RSI/RRSI validation model must not be restricted to the chat scope",
+  );
 });
 
 test("the repo a removed worktree falls back to is authorized as any other cwd", async () => {

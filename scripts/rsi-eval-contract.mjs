@@ -62,7 +62,10 @@ let refuterNote = "off";
 if (withRefute) {
 	const { openRsiCompletion } = await jiti.import("../lib/rsi-runtime.ts");
 	const { createCompletionRefuter } = await jiti.import("../lib/rsi-refuter.ts");
-	const completion = await openRsiCompletion(valueOf("--model")).catch(() => undefined);
+	const { effectiveRsiSettings } = await jiti.import("../lib/rsi-config.ts");
+	// Explicit --model wins; otherwise use the model configured in the settings
+	// panel (empty = no restriction, the runtime resolves its default).
+	const completion = await openRsiCompletion(valueOf("--model") ?? effectiveRsiSettings(rsiDir).config.model).catch(() => undefined);
 	if (completion === undefined) refuterNote = "degraded: no model available";
 	else {
 		refute = createCompletionRefuter({ completion, cwd, limit: 6 });

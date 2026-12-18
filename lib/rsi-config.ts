@@ -451,6 +451,42 @@ export function effectiveRsiSettings(
 	};
 }
 
+/**
+ * The model the user configured for RSI/RRSI. `config.model` is the settings
+ * panel's model (empty there means "follow the session model"); `improve.model`
+ * is the older env/file key and only serves as a fallback.
+ */
+export function configuredModelSpec(
+	settings: Pick<EffectiveRsiSettings, "config" | "improve">,
+): string | undefined {
+	const direct = settings.config.model?.trim();
+	if (direct !== undefined && direct.length > 0) return direct;
+	const improve = settings.improve.model?.trim();
+	return improve !== undefined && improve.length > 0 ? improve : undefined;
+}
+
+/**
+ * Model spec for one RSI/RRSI validation or extraction call.
+ *
+ * The user's configured model always wins; without one the calling session's
+ * own model is used; `undefined` means no restriction — the runtime resolves
+ * its default available model (web jobs and scheduled tasks have no session).
+ */
+export function resolveRsiModelSpec(
+	settings: Pick<EffectiveRsiSettings, "config" | "improve">,
+	sessionModel?: string,
+): string | undefined {
+	const configured = configuredModelSpec(settings);
+	if (configured !== undefined) return configured;
+	const live = sessionModel?.trim();
+	return live !== undefined && live.length > 0 ? live : undefined;
+}
+
+/** `provider/id` for a live session's model, when the context has one. */
+export function sessionModelSpec(model: { provider: string; id: string } | undefined): string | undefined {
+	return model === undefined ? undefined : `${model.provider}/${model.id}`;
+}
+
 /** Replace the file with a sanitized payload (missing fields fall back to env/defaults). */
 export function writeRsiFileConfig(dir: string, value: unknown): RsiFileConfig {
   const payload = sanitizeRsiFileConfig(value);

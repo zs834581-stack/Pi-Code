@@ -185,7 +185,7 @@ export const zhTWLocale: LocalePlugin = {
     "rsi.autoExtractSignal": "有訊號時",
     "rsi.autoExtractAlways": "總是",
     "rsi.model": "擷取模型",
-    "rsi.modelHint": "provider/model；留空則使用工作階段模型",
+    "rsi.modelHint": "用於 RSI/RRSI 擷取與驗證；留空則跟隨工作階段模型，背景工作不限制模型",
     "rsi.modelDefault": "跟隨工作階段模型",
     "rsi.modelUnknown": "不在目前清單中：{model}",
     "rsi.maxActive": "生效經驗上限",
