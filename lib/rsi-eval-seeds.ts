@@ -25,6 +25,7 @@
  */
 
 import { appendEvalTask, dedupeEvalTasks, listEvalTasksSafe, readEvalStore } from "./rsi-eval-ingest.ts";
+import { readExperienceBindings } from "./rsi-experience-case.ts";
 import type { EvalTask } from "./pi-rsi/improve/types.ts";
 import { GATE_FLOORS } from "./rsi-gate-auto.ts";
 
@@ -152,7 +153,12 @@ export async function seedDecidableEvals(dir: string): Promise<{
 	const existing = store.tasks;
 	// The round scores one case per (split, prompt), so the share must be
 	// measured on the de-duplicated set: 22 stored lines can be 12 real cases.
-	const unique = dedupeEvalTasks(existing);
+	// Bound cases win the same-prompt collision (see dedupeEvalTasks), so count
+	// the set the round will actually score.
+	const boundIds = new Set(
+		(await readExperienceBindings(dir).catch(() => [])).map((binding) => binding.taskId),
+	);
+	const unique = dedupeEvalTasks(existing, boundIds);
 	const before = evalSetQuality(unique);
 	const decidableRatio = before.total === 0 ? 0 : before.decidable / before.total;
 	// A store that only holds an older, smaller seed set is still a cold start:
@@ -181,6 +187,6 @@ export async function seedDecidableEvals(dir: string): Promise<{
 			// seed is already present or the store is locked. Try the next one.
 		}
 	}
-	const after = dedupeEvalTasks(await listEvalTasksSafe(dir));
+	const after = dedupeEvalTasks(await listEvalTasksSafe(dir), boundIds);
 	return { added, quality: evalSetQuality(after) };
 }

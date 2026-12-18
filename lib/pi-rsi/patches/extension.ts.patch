@@ -1,5 +1,5 @@
 diff --git a/extension.ts b/extension.ts
-index 75452431..e5440a16 100644
+index 7545243..10cc025 100644
 --- a/extension.ts
 +++ b/extension.ts
 @@ -33,6 +33,7 @@ import { runImprovement } from "./improve/run.ts";
@@ -90,7 +90,58 @@ index 75452431..e5440a16 100644
  class NoModelError extends Error {}
  
  interface RunState {
-@@ -266,7 +340,12 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
+@@ -73,12 +147,46 @@ interface RunState {
+ }
+ 
+ function pickModel(ctx: ExtensionContext, modelSpec: string | undefined): ExtensionContext["model"] {
+-	if (modelSpec !== undefined) {
+-		const slash = modelSpec.indexOf("/");
+-		if (slash > 0) {
+-			const found = ctx.modelRegistry.find(modelSpec.slice(0, slash), modelSpec.slice(slash + 1));
++	const wanted = modelSpec?.replace(/\s+/g, " ").trim() ?? "";
++	if (wanted.length > 0) {
++		const slash = wanted.indexOf("/");
++		const provider = slash > 0 ? wanted.slice(0, slash).trim() : undefined;
++		const id = (slash > 0 ? wanted.slice(slash + 1) : wanted).trim();
++		if (provider !== undefined) {
++			const found = ctx.modelRegistry.find(provider, id);
+ 			if (found !== undefined) return found;
+ 		}
++		const available = ctx.modelRegistry.getAvailable();
++		const exact = available.find(
++			(model) =>
++				(provider === undefined || model.provider === provider) &&
++				(model.id === id || `${model.provider}/${model.id}` === wanted),
++		);
++		if (exact !== undefined) return exact;
++		// A provider segment renamed in models.json ("澜砥/澜砥 N2.6" while the
++		// provider is "澜砥大模型") used to fall through to an unrelated model
++		// silently. Resolve by the model id when it is unique across providers;
++		// an ambiguous id is never guessed.
++		const byId = available.filter((model) => model.id === id);
++		if (byId.length === 1) {
++			const matched = byId[0] as NonNullable<ExtensionContext["model"]>;
++			console.warn(
++				`[rsi] model spec "${wanted}" does not match as written; using the unique model id "${matched.provider}/${matched.id}"`,
++			);
++			return matched;
++		}
++		if (byId.length > 1) {
++			console.warn(
++				`[rsi] configured model "${wanted}" is ambiguous by id across providers (${byId.map((model) => `${model.provider}/${model.id}`).join(", ")}); configure a provider name that matches models.json`,
++			);
++		}
++		const fallback = ctx.model ?? available[0];
++		const names = available.map((model) => `${model.provider}/${model.id}`);
++		const listed = names.length === 0 ? "no models available" : `available: ${names.slice(0, 8).join(", ")}${names.length > 8 ? ", …" : ""}`;
++		console.warn(
++			`[rsi] configured model "${wanted}" is unavailable; falling back to ${fallback === undefined ? "no model" : `${fallback.provider}/${fallback.id}`} (${listed})`,
++		);
++		return fallback;
+ 	}
+ 	return ctx.model ?? ctx.modelRegistry.getAvailable()[0];
+ }
+@@ -266,7 +374,12 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
  	pi.on("before_agent_start", async (event, ctx) => {
  		if (event.messageType !== "user") return;
  		const list = await loadExperiences(file);
@@ -104,7 +155,7 @@ index 75452431..e5440a16 100644
  		const section = formatExperienceSection(selected);
  		if (section === undefined) delete event.systemPromptOptions.sections[EXPERIENCE_SECTION];
  		else event.systemPromptOptions.sections[EXPERIENCE_SECTION] = section;
-@@ -341,11 +420,11 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
+@@ -341,11 +454,11 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
  		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
  			const experience = createExperience({
  				kind: params.kind,
@@ -121,7 +172,7 @@ index 75452431..e5440a16 100644
  				originCwd: ctx.cwd,
  			});
  			await withStoreLock(dir, () => appendExperience(file, experience));
-@@ -353,6 +432,34 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
+@@ -353,6 +466,34 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
  		},
  	});
  
@@ -156,7 +207,7 @@ index 75452431..e5440a16 100644
  	pi.registerCommand(options.saveCommand ?? "rsi-remember", {
  		description: "Store an experience: kind | when | do | why | valid-only",
  		handler: async (args, ctx) => {
-@@ -364,10 +471,10 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
+@@ -364,10 +505,10 @@ export default function rsiExtension(pi: ExtensionAPI, options: RsiOptions = {})
  			const experience = createExperience({
  				kind: parts[0] as ExperienceKind,
  				tags: [],

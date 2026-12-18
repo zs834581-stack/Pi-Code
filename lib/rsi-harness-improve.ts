@@ -585,7 +585,7 @@ export function selectEvalTasks(
 	// Re-solidifying the same prompt used to append -1, -2, ... and give that
 	// one question ten times the weight of every other case. Keep the first case
 	// per (split, prompt); a held-out twin is a different split and survives.
-	const unique = dedupeEvalTasks(tasks);
+	const unique = dedupeEvalTasks(tasks, priority);
 	if (unique.length <= maxTasks) {
 		return { tasks: unique, truncated: unique.length !== tasks.length };
 	}
@@ -1557,7 +1557,13 @@ export async function runHarnessImprovement(
 		const store = await readEvalStore(options.rsiDir);
 		if (store.error !== undefined) throw new Error(store.error);
 		const loaded = store.tasks;
-		deduped = dedupeEvalTasks(loaded);
+		// Experience-bound cases must be known before de-duplication: a same-prompt
+		// decidable case otherwise replaces the bound rubric and drops the binding
+		// before the scoring plan ever sees it.
+		boundIds = new Set(
+			(await readExperienceBindings(options.rsiDir).catch(() => [])).map((binding) => binding.taskId),
+		);
+		deduped = dedupeEvalTasks(loaded, boundIds);
 		// A trace case that cannot be traced would fail every arm and look like a
 		// regression, so it is excluded instead of scored blind. Excluded, not
 		// demoted: it is a real measurement, this runner just cannot take it.
@@ -1577,9 +1583,6 @@ export async function runHarnessImprovement(
 		// of cases the round is able to score.
 		// Experience-bound cases must survive the budget: they are the only
 		// cases that can turn a flip into `necessary` provenance for a lesson.
-		boundIds = new Set(
-			(await readExperienceBindings(options.rsiDir).catch(() => [])).map((binding) => binding.taskId),
-		);
 		const selected = selectEvalTasks(deduped, options.config.maxTasks, tracedIds, boundIds);
 		if (selected.truncated) evalTruncated = { loaded: loaded.length, used: selected.tasks.length };
 	} catch (error) {

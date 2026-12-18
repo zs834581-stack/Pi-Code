@@ -294,7 +294,8 @@ export async function readRsiStatus(options: {
 	// Status counts stored lines; the round scores one case per (split, prompt).
 	// Report both so a set with duplicated prompts cannot look bigger than what
 	// actually runs.
-	const uniqueTasks = dedupeEvalTasks(evalStore.tasks);
+	const boundIds = new Set(bindings.map((binding) => binding.taskId));
+	const uniqueTasks = dedupeEvalTasks(evalStore.tasks, boundIds);
 	const evalQuality = evalSetQuality(uniqueTasks);
 
 	// The status panel's "last round" is the last *measured* round. A

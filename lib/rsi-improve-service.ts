@@ -6,7 +6,7 @@ import { dedupeEvalTasks, listEvalTasksSafe, readSealedIntegrity, withEvalStoreL
 import { seedDecidableEvals } from "./rsi-eval-seeds";
 import { backfillEvalFixtures, repairSealedCwdDrift } from "./rsi-eval-fixtures.ts";
 import { ensureProbeEvals } from "./rsi-eval-probes.ts";
-import { deriveExperienceCases } from "./rsi-experience-case.ts";
+import { deriveExperienceCases, readExperienceBindings } from "./rsi-experience-case.ts";
 import { experienceFilePath, loadExperiences } from "./pi-rsi/store.ts";
 import { contractEpoch, discoverContract, ensureContractEvals, MAX_EPOCH, setContractEpoch } from "./rsi-eval-contract.ts";
 import { checkCannotFail } from "./rsi-eval-provenance.ts";
@@ -574,7 +574,10 @@ async function runImproveForProjectInner(options: ImproveRunOptions): Promise<Im
 	// judge: an inert or rubric case is not part of the win denominator.
 	let addressable = 0;
 	try {
-		const tasks = dedupeEvalTasks(await listEvalTasksSafe(options.dir));
+		const boundIds = new Set(
+			(await readExperienceBindings(options.dir).catch(() => [])).map((binding) => binding.taskId),
+		);
+		const tasks = dedupeEvalTasks(await listEvalTasksSafe(options.dir), boundIds);
 		addressable = tasks.filter(
 			(task) => task.split !== "sealed" && task.check.type !== "model_rubric" && !checkCannotFail(task.check),
 		).length;

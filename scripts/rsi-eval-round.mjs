@@ -95,10 +95,11 @@ if (!dry) {
 }
 
 const store = await readEvalStore(rsiDir);
-const unique = dedupeEvalTasks(store.tasks);
+const bindings = await readExperienceBindings(rsiDir);
+const boundIds = new Set(bindings.map((binding) => binding.taskId));
+const unique = dedupeEvalTasks(store.tasks, boundIds);
 const gate = unique.filter((task) => task.split === "gate");
 const train = unique.filter((task) => task.split !== "gate" && task.split !== "sealed");
-const bindings = await readExperienceBindings(rsiDir);
 
 console.log(`cwd: ${cwd}`);
 console.log(`dir: ${rsiDir}`);
@@ -123,6 +124,7 @@ if (dry) {
 		maxCalls: calls,
 		maxCasesCap: tasks,
 		traced,
+		priority: boundIds,
 		gate: settings.improve.gate,
 	});
 	for (const task of plan.feedback) console.log(`  would score ${task.id} [${task.split ?? "train"}] ${task.check.type}`);

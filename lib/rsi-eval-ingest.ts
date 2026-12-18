@@ -151,7 +151,10 @@ export async function listEvalTasksSafe(dir: string, maxTasks = Number.MAX_SAFE_
  * now trims to one case per (split, prompt). Shared by the round selection and
  * the status report so "stored" and "scored" cannot disagree.
  */
-export function dedupeEvalTasks(tasks: readonly EvalTask[]): EvalTask[] {
+export function dedupeEvalTasks(
+	tasks: readonly EvalTask[],
+	protectedIds?: ReadonlySet<string>,
+): EvalTask[] {
 	const seen = new Map<string, number>();
 	const unique: EvalTask[] = [];
 	for (const task of tasks) {
@@ -167,9 +170,21 @@ export function dedupeEvalTasks(tasks: readonly EvalTask[]): EvalTask[] {
 			unique.push(task);
 			continue;
 		}
+		const kept = unique[index] as EvalTask;
+		const keptProtected = protectedIds?.has(kept.id) === true;
+		const incomingProtected = protectedIds?.has(task.id) === true;
+		// An experience-bound case is the only kind that can turn a measured
+		// flip into `necessary` provenance. Letting a same-prompt decidable case
+		// replace it dropped the binding before scoring, so the loop's evidence
+		// edge could never close. Bound cases win the collision in either order.
+		if (incomingProtected && !keptProtected) {
+			unique[index] = task;
+			continue;
+		}
+		if (keptProtected) continue;
 		// A decidable check is more trustworthy than a rubric for the same prompt,
 		// so an upgraded case replaces the earlier one instead of being dropped.
-		if (unique[index].check.type === "model_rubric" && task.check.type !== "model_rubric") {
+		if (kept.check.type === "model_rubric" && task.check.type !== "model_rubric") {
 			unique[index] = task;
 		}
 	}

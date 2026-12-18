@@ -35,6 +35,7 @@ import {
   retryQueueSummary,
 } from "./rsi-retry-queue.ts";
 import { openRsiCompletion } from "./rsi-runtime.ts";
+import { resolveModelSpec } from "./rsi-completion.ts";
 import { rsiRunConsolidate } from "./rsi-api.ts";
 import { runRsiVerify, retireStaleExperiences } from "./rsi-verify.ts";
 import { runImproveForProject } from "./rsi-improve-service.ts";
@@ -97,14 +98,26 @@ function pickContextModel(
   ctx: ExtensionContext,
   spec: string | undefined,
 ): ExtensionContext["model"] | undefined {
-  if (spec !== undefined) {
-    const slash = spec.indexOf("/");
-    if (slash > 0) {
-      const found = ctx.modelRegistry.find(spec.slice(0, slash), spec.slice(slash + 1));
-      if (found !== undefined) return found;
-    }
+  const wanted = spec?.replace(/\s+/g, " ").trim() ?? "";
+  if (wanted.length === 0) return ctx.model ?? ctx.modelRegistry.getAvailable()[0];
+  const slash = wanted.indexOf("/");
+  if (slash > 0) {
+    const exact = ctx.modelRegistry.find(wanted.slice(0, slash).trim(), wanted.slice(slash + 1).trim());
+    if (exact !== undefined) return exact;
   }
-  return ctx.model ?? ctx.modelRegistry.getAvailable()[0];
+  const available = ctx.modelRegistry.getAvailable();
+  const resolved = resolveModelSpec(available, wanted);
+  if (resolved.warning !== undefined) console.warn(resolved.warning);
+  if (resolved.model !== undefined) return resolved.model as ExtensionContext["model"];
+  // Keep the ctx.model fallback (a missing model must not kill the session),
+  // but say so: a silent swap made a configured model look like the one used.
+  const fallback = ctx.model ?? available[0];
+  const names = available.map((model) => `${model.provider}/${model.id}`);
+  const listed = names.length === 0 ? "no models available" : `available: ${names.slice(0, 8).join(", ")}${names.length > 8 ? ", …" : ""}`;
+  console.warn(
+    `[rsi] configured model "${wanted}" is unavailable; falling back to ${fallback === undefined ? "no model" : `${fallback.provider}/${fallback.id}`} (${listed})`,
+  );
+  return fallback;
 }
 
 /**

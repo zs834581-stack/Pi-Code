@@ -147,12 +147,46 @@ interface RunState {
 }
 
 function pickModel(ctx: ExtensionContext, modelSpec: string | undefined): ExtensionContext["model"] {
-	if (modelSpec !== undefined) {
-		const slash = modelSpec.indexOf("/");
-		if (slash > 0) {
-			const found = ctx.modelRegistry.find(modelSpec.slice(0, slash), modelSpec.slice(slash + 1));
+	const wanted = modelSpec?.replace(/\s+/g, " ").trim() ?? "";
+	if (wanted.length > 0) {
+		const slash = wanted.indexOf("/");
+		const provider = slash > 0 ? wanted.slice(0, slash).trim() : undefined;
+		const id = (slash > 0 ? wanted.slice(slash + 1) : wanted).trim();
+		if (provider !== undefined) {
+			const found = ctx.modelRegistry.find(provider, id);
 			if (found !== undefined) return found;
 		}
+		const available = ctx.modelRegistry.getAvailable();
+		const exact = available.find(
+			(model) =>
+				(provider === undefined || model.provider === provider) &&
+				(model.id === id || `${model.provider}/${model.id}` === wanted),
+		);
+		if (exact !== undefined) return exact;
+		// A provider segment renamed in models.json ("澜砥/澜砥 N2.6" while the
+		// provider is "澜砥大模型") used to fall through to an unrelated model
+		// silently. Resolve by the model id when it is unique across providers;
+		// an ambiguous id is never guessed.
+		const byId = available.filter((model) => model.id === id);
+		if (byId.length === 1) {
+			const matched = byId[0] as NonNullable<ExtensionContext["model"]>;
+			console.warn(
+				`[rsi] model spec "${wanted}" does not match as written; using the unique model id "${matched.provider}/${matched.id}"`,
+			);
+			return matched;
+		}
+		if (byId.length > 1) {
+			console.warn(
+				`[rsi] configured model "${wanted}" is ambiguous by id across providers (${byId.map((model) => `${model.provider}/${model.id}`).join(", ")}); configure a provider name that matches models.json`,
+			);
+		}
+		const fallback = ctx.model ?? available[0];
+		const names = available.map((model) => `${model.provider}/${model.id}`);
+		const listed = names.length === 0 ? "no models available" : `available: ${names.slice(0, 8).join(", ")}${names.length > 8 ? ", …" : ""}`;
+		console.warn(
+			`[rsi] configured model "${wanted}" is unavailable; falling back to ${fallback === undefined ? "no model" : `${fallback.provider}/${fallback.id}`} (${listed})`,
+		);
+		return fallback;
 	}
 	return ctx.model ?? ctx.modelRegistry.getAvailable()[0];
 }
