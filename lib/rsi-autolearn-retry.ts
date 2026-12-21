@@ -64,9 +64,14 @@ export interface AutoLearnRetryDeps {
  * Resource faults are included deliberately: with the one-shot revival of the
  * first version, an install that spent its single chance on eval overflow was
  * stranded the next time a (different) healed fault exhausted the queue.
+ *   - wrapper mislabelling: older builds reported a completed, gate-rejected
+ *     round as `error: recursive harness run: 0/N step(s) promoted`. The
+ *     wrapper now carries the real `last.status`, and the eval store is
+ *     healthy, so a dead entry with this shape is a leftover, not a broken
+ *     dataset. A genuinely unmeasurable set is caught by the eval-health probe.
  */
 export const HEALED_AUTOLEARN_FAULT =
-	/eval task count exceeds maximum|total timeout after \d+ms|EBUSY: resource busy or locked, (?:rmdir|unlink|open) [^\n]*rsi-eval-/i;
+	/eval task count exceeds maximum|total timeout after \d+ms|EBUSY: resource busy or locked, (?:rmdir|unlink|open) [^\n]*rsi-eval-|recursive harness run: \d+\/\d+ step\(s\) promoted/i;
 
 async function defaultEvalHealthy(dir: string): Promise<boolean> {
 	try {

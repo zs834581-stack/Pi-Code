@@ -396,6 +396,13 @@ export function summarizeAutoLearnOutcome(detail: unknown): AutoLearnOutcome {
  */
 export function isAutoLearnFailure(detail: unknown): boolean {
 	if (!isRecord(detail)) return true;
+	// A scored round that ended in a gate/authority rejection is negative
+	// evidence, not a transport fault. Older wrappers labelled such a round
+	// `status:"error"` with `message:"recursive harness run: 0/N ..."`; the
+	// harnessReport still carries the decisive gate reason. Retrying it only
+	// burns replay budget and ends in a dead entry, so classify by the real
+	// verdict when a report is present.
+	if (isCompletedGateRejection(detail)) return false;
 	if (typeof detail.error === "string") return true;
 	if (detail.status === "error") return true;
 	// A skip is not a failed round. `runImproveForProject` returns `ok:false,
@@ -435,6 +442,29 @@ export function isRetryableAutoLearnFailure(detail: unknown): boolean {
 			: "",
 	];
 	return !isPermanentAutoLearnMessage(parts.join(" "));
+}
+
+/**
+ * True when a wrapper reported `error` but the underlying harness round
+ * actually scored and was rejected by a gate/authority decision, not by a
+ * load/transport fault. Those are legitimate completed observations.
+ */
+function isCompletedGateRejection(detail: Record<string, unknown>): boolean {
+	if (!isRecord(detail.harnessReport)) return false;
+	const report = detail.harnessReport;
+	// A load fault, timeout or spawn failure is a real error regardless of the
+	// gate reason text; only treat a report as a settled gate verdict when it
+	// carries a completed score and summary.
+	if (typeof report.evalLoadError === "string") return false;
+	if (typeof report.gateReason !== "string" || report.gateReason.length === 0) return false;
+	const gateReason = report.gateReason;
+	if (/eval set load failed|total timeout after|replay unavailable|spawn error/i.test(gateReason)) return false;
+	// A settled round carries a score and a summary; replay faults leave both
+	// at zero/undefined. This keeps a dead runner from being mistaken for a
+	// legitimate gate verdict.
+	if (typeof report.score === "number" && report.score < 0) return false;
+	if (report.summary === undefined) return false;
+	return /rejected|denied|no measurable|noise|cost|regression|minCases|minRuns|winFraction|absoluteGain|no gain|below|insufficient|promotion blocked/i.test(gateReason);
 }
 
 /**
