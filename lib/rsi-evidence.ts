@@ -86,6 +86,44 @@ export function sensitiveFragments(tasks: readonly EvalTask[], minLen: number): 
 	return [...new Set(out)];
 }
 
+export const BENCHMARK_REDACTION = "[redacted:benchmark-wording]";
+
+function escapeRegExp(text: string): string {
+	return text
+		.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+		.replace(/\n/g, "\\n")
+		.replace(/\r/g, "\\r")
+		.replace(/\u2028/g, "\\u2028")
+		.replace(/\u2029/g, "\\u2029");
+}
+
+/**
+ * Remove benchmark fragments from prompt-side evidence before a proposer sees
+ * it. Uses the same `sensitiveFragments` list as the leakage screen so evidence
+ * and guard cannot disagree about what is benchmark text; the guard itself is
+ * unchanged. Returns the rewritten text and how many fragments were replaced.
+ */
+export function redactBenchmarkText(
+	text: string,
+	tasks: readonly EvalTask[],
+	minLen: number,
+): { text: string; redacted: number } {
+	if (text.length === 0) return { text, redacted: 0 };
+	const fragments = sensitiveFragments(tasks, minLen)
+		.filter((fragment) => fragment.length > 0)
+		.sort((left, right) => right.length - left.length);
+	let out = text;
+	let redacted = 0;
+	for (const fragment of fragments) {
+		const pattern = new RegExp(escapeRegExp(fragment), "gi");
+		out = out.replace(pattern, () => {
+			redacted += 1;
+			return BENCHMARK_REDACTION;
+		});
+	}
+	return { text: out, redacted };
+}
+
 function addedLines(before: string, after: string): string {
 	const beforeSet = new Set(before.split(/\r?\n/).map((line) => line.trim()));
 	return after
@@ -120,6 +158,43 @@ export interface BestScore {
 	score: number;
 	improvementId: string;
 	updatedAt: string;
+	/** Measurement tuple the score was produced under (absent on legacy records). */
+	identity?: ScoreIdentity;
+}
+
+/** The comparable part of a round identity; also stored on `best.json`. */
+export interface ScoreIdentity {
+	evalSetHash: string;
+	gateConfigHash: string;
+	judgeModel: string | null;
+	runtime?: string;
+}
+
+export function sameScoreIdentity(
+	left: ScoreIdentity | undefined,
+	right: ScoreIdentity | undefined,
+): boolean {
+	if (left === undefined || right === undefined) return false;
+	return left.evalSetHash === right.evalSetHash
+		&& left.gateConfigHash === right.gateConfigHash
+		&& left.judgeModel === right.judgeModel
+		&& (left.runtime ?? "") === (right.runtime ?? "");
+}
+
+function parseScoreIdentity(value: unknown): ScoreIdentity | undefined {
+	if (typeof value !== "object" || value === null) return undefined;
+	const raw = value as Record<string, unknown>;
+	if (
+		typeof raw.evalSetHash !== "string"
+		|| typeof raw.gateConfigHash !== "string"
+		|| (typeof raw.judgeModel !== "string" && raw.judgeModel !== null)
+	) return undefined;
+	return {
+		evalSetHash: raw.evalSetHash,
+		gateConfigHash: raw.gateConfigHash,
+		judgeModel: raw.judgeModel,
+		...(typeof raw.runtime === "string" ? { runtime: raw.runtime } : {}),
+	};
 }
 
 export const BEST_SCORE_FILE = "best.json";
@@ -130,10 +205,12 @@ export async function readBestScore(dir: string): Promise<BestScore | undefined>
 		if (typeof raw !== "object" || raw === null) return undefined;
 		const value = raw as Record<string, unknown>;
 		if (typeof value.score !== "number" || !Number.isFinite(value.score)) return undefined;
+		const identity = parseScoreIdentity(value.identity);
 		return {
 			score: value.score,
 			improvementId: typeof value.improvementId === "string" ? value.improvementId : "",
 			updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : "",
+			...(identity === undefined ? {} : { identity }),
 		};
 	} catch {
 		return undefined;
@@ -184,6 +261,10 @@ export function checkNoiseFloor(options: {
 	bestScore: number | undefined;
 	/** Fallback anchor when no best score exists yet. */
 	baselineScore?: number;
+	/** This round's measurement identity, when available. */
+	identity?: ScoreIdentity;
+	/** Identity recorded with `bestScore`; absent on legacy `best.json`. */
+	bestIdentity?: ScoreIdentity;
 	stddev: number;
 	sigmas: number;
 	settings: HarnessSettings;
@@ -209,12 +290,20 @@ export function checkNoiseFloor(options: {
 		};
 	}
 	const delta = Math.max(settings.noise.delta, options.sigmas * options.stddev);
-	const best = options.bestScore ?? options.baselineScore;
+	// A historical best from a different measurement tuple (eval set, gate
+	// config, judge, runtime) is not comparable to this score. Ignore it as a
+	// ratchet and anchor to this round's baseline instead; the old champion is
+	// still left on disk, never deleted.
+	const comparableBest = options.bestScore !== undefined
+		&& (options.identity === undefined || sameScoreIdentity(options.identity, options.bestIdentity))
+		? options.bestScore
+		: undefined;
+	const best = comparableBest ?? options.baselineScore;
 	if (best === undefined) {
 		// Nothing to ratchet against: report it instead of pretending a pass.
 		return { ok: true, floor: -Infinity, delta, basis: "none" };
 	}
-	const basis = options.bestScore === undefined ? "baseline" : "best";
+	const basis = comparableBest === undefined ? "baseline" : "best";
 	const floor = best - delta;
 	return options.score >= floor
 		? { ok: true, floor, delta, basis }
@@ -346,6 +435,8 @@ export function evaluateEvidence(options: {
 	actualCalls: number;
 	baselineCalls: number;
 	settings: HarnessSettings;
+	identity?: ScoreIdentity;
+	bestIdentity?: ScoreIdentity;
 	controlMeasured?: number;
 	controlConfigured?: number;
 }): EvidenceVerdict {
@@ -369,6 +460,8 @@ export function evaluateEvidence(options: {
 		stddev: options.stddev,
 		sigmas: options.sigmas,
 		settings: options.settings,
+		...(options.identity === undefined ? {} : { identity: options.identity }),
+		...(options.bestIdentity === undefined ? {} : { bestIdentity: options.bestIdentity }),
 		...(options.controlMeasured === undefined ? {} : { controlMeasured: options.controlMeasured }),
 		...(options.controlConfigured === undefined ? {} : { controlConfigured: options.controlConfigured }),
 	});

@@ -92,6 +92,7 @@ import {
 	evaluateEvidence,
 	measureStddev,
 	readBestScore,
+	redactBenchmarkText,
 	screenLeakage,
 	sensitiveFragments,
 	writeBestScore,
@@ -309,6 +310,8 @@ export interface HarnessImproveReport {
 	};
 	/** Contract refuter outcome, including a missing-model error when skipped. */
 	refuter?: { checked: number; refuted: number; error?: string };
+	/** Benchmark fragments removed from negative evidence before the proposer saw it. */
+	redactedFragments?: number;
 	/** Bookkeeping writes that failed after the promotion itself was live. */
 	bookkeepingErrors?: string[];
 }
@@ -940,7 +943,7 @@ async function proposeBodies(options: {
 						: "quoted" in rewrite
 							? [
 									"",
-									`Your previous draft copies benchmark wording verbatim (${rewrite.quoted.slice(0, 200)}). Rewrite the SAME change without quoting any task prompt: state the trigger in your own words, and drop the example if it came from a task. Keep it short.`,
+									`Your previous draft copies benchmark wording verbatim (${rewrite.quoted}). Rewrite the SAME change without quoting any task prompt: state the trigger in your own words, and drop the example if it came from a task. Keep it short.`,
 									"Previous draft:",
 									rewrite.draft.slice(0, 4000),
 								]
@@ -1359,6 +1362,16 @@ export async function runHarnessImprovement(
 
 	const pruned = pruneTargets(ledger, specs, settings).map((entry) => entry.component);
 	const cold = coldComponents(ledger, specs, settings, round);
+	// The skill arm must stay in the scored target set even when an annealed
+	// edit budget leaves only one slot and coldness ranks other components
+	// first. Graduation requires a skill component plus a lineage version; a
+	// round that rewrites only project-rules/recall-prompt can never land a
+	// cited lesson in the skill, so every lesson became `misrouted` and the
+	// experience → skill edge stayed empty.
+	const skillTarget = specs.find((spec) => /skill/i.test(spec.kind) || /skill/i.test(spec.id))?.id;
+	const orderedTargets = skillTarget !== undefined && cold.includes(skillTarget)
+		? [skillTarget, ...cold.filter((id) => id !== skillTarget)]
+		: cold;
 	// Each touched component costs at least one independent edit section, and the
 	// budget anneals to `min` (1 by default) after `annealRounds`. Picking more
 	// targets than the current round allows made every late round self-reject
@@ -1368,7 +1381,7 @@ export async function runHarnessImprovement(
 	// budget, not by the base budget.
 	const editBudget = editBudgetAt(round, settings);
 	const targetLimit = Math.max(1, Math.min(3, Math.ceil(settings.edits.base / 2), editBudget));
-	const targets = cold.slice(0, targetLimit);
+	const targets = orderedTargets.slice(0, targetLimit);
 	// Experience routing: a stored lesson is offered only to the component the
 	// routing rule assigns it to, and every offered line carries an id the
 	// proposal can cite. This is the injection hop the pipeline was missing — the
@@ -1474,7 +1487,20 @@ export async function runHarnessImprovement(
 			console.warn(`[rsi] trace expectations unavailable: ${error instanceof Error ? error.message : String(error)}`);
 			return "";
 		});
-	const failedScenarios = await failureEvidence(options.rsiDir, { limit: 6, exclude: sealedIds }).catch(() => "");
+	// Prompt-side evidence never reaches the proposer with benchmark wording
+	// intact: the same fragment list that the leakage screen enforces is removed
+	// before the negative block is assembled, so a lesson can describe the shape
+	// of a failure without quoting a graded case.
+	const proposerTasks = exam.filter((task) => task.split !== "sealed");
+	let redactedFragments = 0;
+	const redactPromptEvidence = (text: string): string => {
+		const redacted = redactBenchmarkText(text, proposerTasks, settings.leakage.minMatchChars);
+		redactedFragments += redacted.redacted;
+		return redacted.text;
+	};
+	const failedScenarios = redactPromptEvidence(
+		await failureEvidence(options.rsiDir, { limit: 6, exclude: sealedIds }).catch(() => ""),
+	);
 	// Directional regret goes first: a case the last edit *broke* is a stronger
 	// instruction than a direction rejected weeks ago. Prompts come from the eval
 	// store but sealed ids are dropped, so a case that moved into the holdout can
@@ -1495,7 +1521,9 @@ export async function runHarnessImprovement(
 		}
 		// Same floor the scoring arm uses, so the majority threshold matches the
 		// one that produced the counts.
-		regret = regretEvidence(partitionRegret(lastCases, Math.max(3, options.config.runs)), prompts);
+		regret = redactPromptEvidence(
+			regretEvidence(partitionRegret(lastCases, Math.max(3, options.config.runs)), prompts),
+		);
 	}
 	const negative = [regret, expectations, negativeEvidence(ledger, settings.ledger.window), failedScenarios]
 		.filter((part) => part.length > 0)
@@ -1532,7 +1560,7 @@ export async function runHarnessImprovement(
 				experience: experienceByComponent,
 				pruned,
 				signal: options.signal,
-				sensitive: sensitiveFragments(exam.filter((task) => task.split !== "sealed"), settings.leakage.minMatchChars),
+				sensitive: sensitiveFragments(proposerTasks, settings.leakage.minMatchChars),
 				deps,
 			});
 		} catch (error) {
@@ -2155,6 +2183,7 @@ export async function runHarnessImprovement(
 	// A report that says `promote: true` while its own status is rejected makes
 	// readers trust a field the round overrode. One effective verdict feeds both.
 	const effectivePromote = gate.promote && !examDrop;
+	const identity = roundIdentity(deduped, options.config, settings, modelId);
 	const verdict = evaluateEvidence({
 		baseline,
 		candidate,
@@ -2164,6 +2193,8 @@ export async function runHarnessImprovement(
 		score,
 		baselineScore: summary.baselinePassRate,
 		bestScore: best?.score,
+		identity,
+		...(best?.identity === undefined ? {} : { bestIdentity: best.identity }),
 		stddev,
 		sigmas: NOISE_SIGMAS,
 		actualCalls: calls,
@@ -2183,7 +2214,7 @@ export async function runHarnessImprovement(
 		targets,
 		pruned,
 		...(bookkeepingErrors.length === 0 ? {} : { bookkeepingErrors: [...bookkeepingErrors] }),
-		identity: roundIdentity(deduped, options.config, settings, modelId),
+		identity,
 		baselineScore: summary.baselinePassRate,
 		score,
 		summary,
@@ -2211,6 +2242,7 @@ export async function runHarnessImprovement(
 			...(attributionReason === undefined ? {} : { reason: attributionReason }),
 		},
 		...(options.refuter === undefined ? {} : { refuter: options.refuter }),
+		...(redactedFragments === 0 ? {} : { redactedFragments }),
 		...(evalLoadError === undefined ? {} : { evalLoadError }),
 		...(evalTruncated === undefined ? {} : { evalTruncated }),
 		...(scoringPlan.budgetLimited === false ? {} : {
@@ -2398,7 +2430,7 @@ export async function runHarnessImprovement(
 	}
 
 	if (best === undefined || score > best.score) {
-		const updated: BestScore = { score, improvementId: id, updatedAt: now().toISOString() };
+		const updated: BestScore = { score, improvementId: id, updatedAt: now().toISOString(), identity };
 		try {
 			await writeBestScore(options.rsiDir, updated);
 		} catch {

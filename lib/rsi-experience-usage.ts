@@ -38,6 +38,32 @@ export function textAdoptsExperience(
 	return experienceUsageFragments(experience).some((fragment) => haystack.includes(fragment));
 }
 
+function regexClassChar(char: string): string {
+	if (char === "[" || char === "]" || char === "\\" || char === "^" || char === "-") {
+		const code = char.codePointAt(0) ?? 0;
+		return `\\x${code.toString(16).padStart(2, "0")}`;
+	}
+	return char;
+}
+
+/**
+ * Regex equivalent of `textAdoptsExperience` for an eval check.
+ *
+ * Each normalized character is its own class separated by optional whitespace
+ * and matched case-insensitively, so the pattern matches the same adoption
+ * relation while `regexLiterals` sees no long literal run: a derived case does
+ * not put its own lesson wording on the leakage blocklist.
+ */
+export function experienceUsageRegex(
+	experience: Pick<Experience, "trigger" | "action">,
+): string | undefined {
+	const fragments = experienceUsageFragments(experience);
+	if (fragments.length === 0) return undefined;
+	return fragments
+		.map((fragment) => `(?:${[...fragment].map((char) => `[${regexClassChar(char)}]`).join("\\s*")})`)
+		.join("|");
+}
+
 /** Lessons whose action/trigger clause appears anywhere in a session transcript. */
 export function detectExperienceUse(
 	entries: unknown,

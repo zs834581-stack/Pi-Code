@@ -7,6 +7,7 @@ import type { SessionInfo } from "./types.ts";
 import { readEvalStore, solidifySessionIntoEvalDetailed } from "./rsi-eval-ingest.ts";
 import { checkCarriesNecessity, checkIsSpecific, isStableFlip, recordExperienceProvenance } from "./rsi-eval-provenance.ts";
 import { readExperienceSources, type ExperienceSource } from "./rsi-experience-source.ts";
+import { experienceUsageRegex } from "./rsi-experience-usage.ts";
 import { readRecallEvents, type RecallEvent } from "./rsi-recall-log.ts";
 
 /**
@@ -311,10 +312,13 @@ export { checkIsSpecific };
 /**
  * Derive eval cases for experiences that do not have one yet.
  *
- * The check comes from the source session's own answer, exactly like the
- * existing solidify path: this is a *recollection* of what happened, not a
- * statement about what should happen. That is precisely why the case is
- * `train` and why it cannot verify itself.
+ * The check is a semantic regex over the lesson's own action/trigger (the same
+ * relation `textAdoptsExperience` measures), not the session answer's literal
+ * anchors: assert anchors long enough to be specific were collected into the
+ * leakage blocklist, so a candidate that wrote them was rejected before the
+ * flip could be scored. That is still a *recollection* of what happened, not a
+ * statement about what should happen; the case stays `train` and cannot verify
+ * itself.
  */
 export async function deriveExperienceCases(options: {
 	dir: string;
@@ -391,11 +395,15 @@ export async function deriveExperienceCases(options: {
 			takenIds.add(id);
 			continue;
 		}
+		const pattern = experienceUsageRegex(experience);
+		const derivedCheck = pattern === undefined
+			? undefined
+			: { type: "regex" as const, pattern, flags: "i" };
 		let prompt = "";
 		try {
 			const solidified = await solidifySessionIntoEvalDetailed(options.dir, {
 				sessionId: match.session.id,
-				autoRubric: true,
+				...(derivedCheck === undefined ? { autoRubric: true } : { check: derivedCheck }),
 				cwd: match.session.cwd.length > 0 ? match.session.cwd : options.cwd,
 				split: "train",
 				id,
