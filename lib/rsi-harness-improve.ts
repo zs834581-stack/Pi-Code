@@ -938,6 +938,7 @@ async function proposeBodies(options: {
 					// promoted rounds arrived with zero `experience:` references, so
 					// attribution, graduation and necessary provenance all stayed empty.
 					"When a recalled lesson applies, include a line `evidence: experience:<id>` for each lesson you actually use; never cite a lesson you did not use.",
+					"Output only the component's complete new text. Never repeat or include the reference sections above.",
 					...(rewrite === undefined
 						? []
 						: "quoted" in rewrite
@@ -1501,6 +1502,13 @@ export async function runHarnessImprovement(
 	const failedScenarios = redactPromptEvidence(
 		await failureEvidence(options.rsiDir, { limit: 6, exclude: sealedIds }).catch(() => ""),
 	);
+	// Recalled lessons reach the proposer through the same prompt-side channel:
+	// a lesson that names a graded case's anchor or prompt wording must not hand
+	// the benchmark back to the drafter. Redact after the section was rendered so
+	// routing (computed from the original experiences) is untouched.
+	for (const key of Object.keys(experienceByComponent)) {
+		experienceByComponent[key] = redactPromptEvidence(experienceByComponent[key]);
+	}
 	// Directional regret goes first: a case the last edit *broke* is a stronger
 	// instruction than a direction rejected weeks ago. Prompts come from the eval
 	// store but sealed ids are dropped, so a case that moved into the holdout can
@@ -1525,7 +1533,12 @@ export async function runHarnessImprovement(
 			regretEvidence(partitionRegret(lastCases, Math.max(3, options.config.runs)), prompts),
 		);
 	}
-	const negative = [regret, expectations, negativeEvidence(ledger, settings.ledger.window), failedScenarios]
+	const negative = [
+		regret,
+		redactPromptEvidence(expectations),
+		redactPromptEvidence(negativeEvidence(ledger, settings.ledger.window)),
+		failedScenarios,
+	]
 		.filter((part) => part.length > 0)
 		.join("\n\n");
 	// ② positive mirror from past accepted rounds (task-free by construction).
@@ -1533,7 +1546,7 @@ export async function runHarnessImprovement(
 	// A candidate that flipped a case and regressed nothing is worth continuing;
 	// without this the proposer restarts from an empty component every round.
 	const nearMiss = await nearMissEvidence(options.rsiDir, ledger, settings.ledger.window);
-	const proposerEvidence = [positive, nearMiss.text].filter((part) => part.length > 0).join("\n\n");
+	const proposerEvidence = [positive, redactPromptEvidence(nearMiss.text)].filter((part) => part.length > 0).join("\n\n");
 	// A proposer that cannot reach the model used to escape as an uncaught stack
 	// trace: `npm run rsi:round` died with a `429` and no ledger line, so the
 	// round looked like a crash instead of a transport fault. Record it as a

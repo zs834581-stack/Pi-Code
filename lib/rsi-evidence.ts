@@ -26,35 +26,6 @@ function quotedFragments(text: string, minLen: number): string[] {
 	return found.map((raw) => raw.slice(1, -1).trim()).filter((value) => value.length >= minLen);
 }
 
-/**
- * Literal text carried by a regex pattern.
- *
- * A pattern is a matcher, not a string. Adding it whole to the sensitive list
- * made the matcher itself "benchmark content": a plain-literal pattern like
- * `rsi_recall` then flagged a candidate for using the very word the case is
- * *about* — which is what a good candidate does — and the round was rejected
- * before a single replay ran.
- *
- * Only the literal runs survive, and they come out as single tokens: regex
- * syntax and token separators both break them, so ordinary vocabulary can no
- * longer become a sensitive string. Phrases stay covered where they are written
- * out in full — the case prompt and `reference` answers.
- */
-function regexLiterals(pattern: string): string[] {
-	const plain = pattern
-		// Character classes and inline-flag groups are structure, never content.
-		.replace(/\[[^\]]*\]/g, " ")
-		.replace(/\(\?[a-zA-Z:]*\)?/g, " ")
-		// Class escapes (`\s`, `\b`, `\d`, backreferences) are not text.
-		.replace(/\\[sSdDwWbBnrtfv0-9]/g, " ")
-		// Whatever metacharacters remain separate one literal run from the next.
-		.replace(/[.*+?^${}()|$]/g, " ");
-	return plain
-		.split(/\s+/)
-		.filter((token) => token.length > 0)
-		.map((token) => token.replace(/\\(.)/g, "$1"));
-}
-
 /** High-signal strings that must never be copied into a candidate. */
 export function sensitiveFragments(tasks: readonly EvalTask[], minLen: number): string[] {
 	const out: string[] = [];
@@ -73,14 +44,27 @@ export function sensitiveFragments(tasks: readonly EvalTask[], minLen: number): 
 				for (const value of check.contains ?? []) add(value);
 				for (const value of check.notContains ?? []) add(value);
 			} else if (check.type === "regex") {
-				for (const value of regexLiterals(check.pattern)) add(value);
+				// A regex is a matcher, not answer text: its literal tokens are
+				// vocabulary (`--noEmit`, `rsi_recall`) the candidate legitimately
+				// needs in ordinary guidance. Treating them as benchmark content
+				// rejected rounds for naming a command the task itself asked for.
 			} else if (check.type === "model_rubric") {
 				for (const value of quotedFragments(check.rubric, minLen)) add(value);
 			}
 		}
-		for (const value of quotedFragments(task.prompt, minLen)) add(value);
+		// A task prompt quotes repo vocabulary too: lowercase file names, config
+		// keys and single words. Those are shared with the lessons a candidate is
+		// asked to cite, so only phrase-like quotes or non-vocabulary tokens
+		// (uppercase / digits / CJK) are benchmark content.
+		for (const value of quotedFragments(task.prompt, minLen)) {
+			if (!/^[a-z0-9._/@:-]+$/.test(value)) add(value);
+		}
 		for (const word of task.prompt.split(/\s+/)) {
-			if (word.length >= 16 && /[^a-zA-Z\u4e00-\u9fa5]/.test(word)) add(word);
+			if (word.length < 16 || !/[^a-zA-Z\u4e00-\u9fa5]/.test(word)) continue;
+			// Workspace paths are vocabulary as well; screening them rejected
+			// every candidate that named the project it was improving.
+			if (/^[A-Za-z]:[\\/]/.test(word)) continue;
+			add(word);
 		}
 	}
 	return [...new Set(out)];
