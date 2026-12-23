@@ -12,7 +12,7 @@ const css = await read("../app/native-theme.css");
 
 test("懒加载的工作台视图都有可见 loading，不再闪整块空白", () => {
   const dynamics = shell.match(/dynamic\([\s\S]*?\{ ssr: false[^}]*\}/g) ?? [];
-  assert.equal(dynamics.length, 5, "五个动态视图都应该被检查");
+  assert.equal(dynamics.length, 6, "六个动态视图都应该被检查");
   for (const dynamic of dynamics) {
     assert.match(dynamic, /loading: ViewLoading/, dynamic.slice(0, 80));
   }

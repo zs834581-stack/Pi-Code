@@ -113,7 +113,7 @@ interface Props {
 // The chat-minimap gutter was removed with the fork's ChatMinimap deletion;
 // the overlay keeps the name with zero width so the toast column spans full width.
 const CHAT_MINIMAP_WIDTH = 0;
-const CHAT_COLUMN_PADDING = 16;
+const CHAT_COLUMN_PADDING = "var(--chat-column-padding, 16px)";
 
 function hasFinalAssistantAnswer(message: AgentMessage): boolean {
   if (message.role !== "assistant") return false;
@@ -332,7 +332,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
   const {
     loading, error, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
     agentRunning, bashRunning, pendingBash, modelNames, modelList, modelError, modelScopeWarnings, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
-    retryInfo, contextUsage, forkingEntryId, summarizationRetry, automation, handleSetAutomation,
+    retryInfo, contextUsage, forkingEntryId, summarizationRetry,
     isCompacting, compactError, compactNotice, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
     notices, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput, setNoticePaused,
@@ -355,7 +355,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     handleRecallQueue,
     handleBuiltinSlashCommand,
     handleToolPresetChange, handleChatAccessRebuilt, handleThinkingLevelChange, handleSetDefaultModel, handleSetDefaultThinkingLevel, loadSlashCommands, scrollUserMsgToTop,
-    loadContext, activeLeafId, scrollToBottom, scrollToMessage,
+    loadContext, activeLeafId, scrollToBottom, scrollToMessage, resumeLiveFollow,
   } = useAgentSession({
     session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onSessionEnded, onAttentionNeeded, onSessionCreated, onSessionForked, onSideSession,
     chatWorkspace: chatOnly,
@@ -1230,7 +1230,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       modelSwitching={modelSwitching}
       defaultModel={defaultModel}
       onSetDefaultModel={handleSetDefaultModel}
-      onCompact={session || isNew ? handleCompact : undefined}
+      onCompact={session && messages.length > 0 ? handleCompact : undefined}
       onAbortCompaction={handleAbortCompaction}
       isCompacting={isCompacting}
       compactError={compactError}
@@ -1251,8 +1251,6 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
       branchSummaryPending={branchSummaryPending}
       routedModel={routedModel}
       onAbortBranchSummary={handleAbortBranchSummary}
-      automation={automation}
-      onSetAutomation={handleSetAutomation}
       queuedMessages={queuedMessages}
       onQueuedMessageAction={handleQueuedMessageAction}
       inputHistory={inputHistory}
@@ -1394,7 +1392,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
           display: "flex",
           // Toasts live in the top-right corner
           justifyContent: "flex-end",
-          padding: `0 ${CHAT_COLUMN_PADDING}px`,
+          padding: `0 ${CHAT_COLUMN_PADDING}`,
           pointerEvents: "none",
         }}
       >
@@ -1424,7 +1422,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
             visibility: pendingScrollRestore && !loading ? "hidden" : undefined,
           }}
         >
-          <div style={{ minWidth: 0, padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
+          <div style={{ minWidth: 0, padding: `0 ${CHAT_COLUMN_PADDING}` }}>
             <div ref={messageContentRef} onPointerUp={captureQuotedSelection} style={{ width: "100%", minWidth: 0, maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
             {loading ? (
               <div className="chat-loading-hint">{t("chat.loadingSession")}</div>
@@ -1834,7 +1832,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
               className={`chat-scroll-to-bottom${showScrollToBottom && !pendingScrollRestore ? " is-visible" : ""}`}
               title={t("chat.scrollToLatest")}
               aria-label={t("chat.scrollToLatest")}
-              onClick={() => scrollToBottom("smooth")}
+              onClick={resumeLiveFollow}
             >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M12 5v14M5 12l7 7 7-7" />
@@ -1843,7 +1841,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
           </div>
         )}
         {aboveEditorWidgets.length > 0 && (
-          <div className="mb-2 w-full" style={{ padding: "0 16px" }}>
+          <div className="mb-2 w-full" style={{ padding: `0 ${CHAT_COLUMN_PADDING}` }}>
             <div style={{ maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
               <ExtensionWidgets widgets={aboveEditorWidgets} />
             </div>

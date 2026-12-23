@@ -5,8 +5,12 @@
       "description": "Redacts `trigger`/`action`/`evidence`/`bounds`/`tags` before `rsi_remember` and `/rsi-remember` write, adds the `rsi_recall` tool, resolves a configured `/rsi-improve` model spec through a unique model id when its provider segment is stale or renamed (never guessing an ambiguous id) and refuses to substitute another model for an explicit spec that matches nothing (warning with the available list), and lets automatic recall opt into the rotation fallback (`fallback: true`). Intended for upstream sync."
     },
     {
-      "file": "improve/replay.ts.patch",
-      "description": "Types the replay environment as `NodeJS.ProcessEnv` for `@types/node` 25. Runtime behavior is unchanged."
+      "file": "extract.ts.patch",
+      "description": "Exports `parseExtractionArray` returning `{ rawCount, inputs }` so callers can distinguish a valid empty `[]` verdict from a non-empty array whose rows all failed validation, while keeping `parseExtraction` as a thin wrapper with unchanged behavior. Intended for upstream sync."
+    },
+    {
+      "file": "gate.ts.patch",
+      "description": "Renames the legacy fraction-based `GatePolicy.maxRegression` field to `maxRegressions`, matching the count-based `improve/gate.ts` policy so one name means one thing. Intended for upstream sync."
     },
     {
       "file": "improve/evalset.ts.patch",
@@ -17,44 +21,44 @@
       "description": "Rejects a candidate gain that falls within the measured noise band (2σ of the control-run pass-rate spread) so promotion cannot be driven by run-to-run variance (R10), and hard-blocks a proposal that fails the declared-surface + novelty guardrail (R12). Intended for upstream sync."
     },
     {
-      "file": "improve/run.ts.patch",
-      "description": "Splits evals into a gated feedback set (train+gate) and a held-out sealed set (reported only), records run provenance identity, optionally measures a noise baseline by replaying the unmodified skill `PI_RSI_EVAL_CONTROL_RUNS` times (R8/R9/R10), injects the declared-surface + novelty guardrail before the gate (R12), and branches the candidate from an optional selected parent's baseline (R12/R11). Intended for upstream sync."
+      "file": "improve/proposal.ts.patch",
+      "description": "Emits an `evidence: experience:<id>` citation for every lesson the deterministic proposer renders into the managed block (sanitised to the citation id alphabet so `|`, backticks or newlines cannot reshape the line), so the no-model path can be attributed like the model path. Intended for upstream sync."
     },
     {
-      "file": "improve/types.ts.patch",
-      "description": "Adds the `EvalSplit` (`train`/`gate`/`sealed`) provenance division to eval tasks/results, plus `ImprovementIdentity`, `ImprovementControl`, the `sealedSummary`/`sealedDetail`/`identity`/`control` report fields (R8/R9/R10), the declared-surface guardrail result, and the parent-selection / parent-baseline-hash fields for candidate genealogy (R12/R11). Intended for upstream sync."
+      "file": "improve/replay.ts.patch",
+      "description": "Types the replay environment as `NodeJS.ProcessEnv` for `@types/node` 25. Runtime behavior is unchanged."
+    },
+    {
+      "file": "improve/run.ts.patch",
+      "description": "Splits evals into a gated feedback set (train+gate) and a held-out sealed set (reported only), records run provenance identity, optionally measures a noise baseline by replaying the unmodified skill `PI_RSI_EVAL_CONTROL_RUNS` times (R8/R9/R10), injects the declared-surface + novelty guardrail before the gate (R12), and branches the candidate from an optional selected parent's baseline (R12/R11). Intended for upstream sync."
     },
     {
       "file": "improve/skill-block.ts.patch",
       "description": "Adds an optional `skillsRoot` override to `resolveSkill` so fork glue can point the improvement pipeline at the agent's user-level skills dir for global-scope skills. Intended for upstream sync."
     },
     {
-      "file": "score.ts.patch",
-      "description": "Splits CJK runs into overlapping bigrams so a Chinese prompt can recall a Chinese lesson by partial overlap (the whitespace split left a whole sentence as one token, making 44% of a real store unreachable), scales a bigram below a whole word, drops a coincidental single-`action` overlap, and adds the opt-in rotation fallback for automatic recall. Intended for upstream sync."
-    },
-    {
-      "file": "types.ts.patch",
-      "description": "Adds the optional `fallback` flag to `ExperienceQuery` so only automatic recall rotates; an explicit `rsi_recall` search stays exact, and adds `MAX_EXPERIENCE_WEIGHT` (2) plus a numeric `Experience.maxWeight` so feedback can move weight away from its starting value. Intended for upstream sync."
+      "file": "improve/types.ts.patch",
+      "description": "Adds the `EvalSplit` (`train`/`gate`/`sealed`) provenance division to eval tasks/results, plus `ImprovementIdentity`, `ImprovementControl`, the `sealedSummary`/`sealedDetail`/`identity`/`control` report fields (R8/R9/R10), the declared-surface guardrail result, and the parent-selection / parent-baseline-hash fields for candidate genealogy (R12/R11). Intended for upstream sync."
     },
     {
       "file": "lock.ts.patch",
       "description": "Adds an ownership token to the directory store lock so a late release after a stale-lock reclaim cannot delete the new holder's lock, raises the default wait to 10s for long write batches, and writes an owner file alongside lock creation. Intended for upstream sync."
     },
     {
-      "file": "improve/proposal.ts.patch",
-      "description": "Emits an `evidence: experience:<id>` citation for every lesson the deterministic proposer renders into the managed block (sanitised to the citation id alphabet so `|`, backticks or newlines cannot reshape the line), so the no-model path can be attributed like the model path. Intended for upstream sync."
-    },
-    {
-      "file": "gate.ts.patch",
-      "description": "Renames the legacy fraction-based `GatePolicy.maxRegression` field to `maxRegressions`, matching the count-based `improve/gate.ts` policy so one name means one thing. Intended for upstream sync."
-    },
-    {
       "file": "merge.ts.patch",
       "description": "Uses the shared `MAX_EXPERIENCE_WEIGHT` ceiling when merging experiences instead of resetting `maxWeight` to 1, so feedback headroom survives consolidation. Intended for upstream sync."
     },
     {
+      "file": "score.ts.patch",
+      "description": "Splits CJK runs into overlapping bigrams so a Chinese prompt can recall a Chinese lesson by partial overlap (the whitespace split left a whole sentence as one token, making 44% of a real store unreachable), scales a bigram below a whole word, drops a coincidental single-`action` overlap, and adds the opt-in rotation fallback for automatic recall. Intended for upstream sync."
+    },
+    {
       "file": "store.ts.patch",
       "description": "Creates and normalizes experiences with `MAX_EXPERIENCE_WEIGHT` (2) while starting weight at 1, giving evidence-driven feedback room to move both up and down; previously every record was born at `maxWeight: 1` and clamped at its start value. Intended for upstream sync."
+    },
+    {
+      "file": "types.ts.patch",
+      "description": "Adds the optional `fallback` flag to `ExperienceQuery` so only automatic recall rotates; an explicit `rsi_recall` search stays exact, and adds `MAX_EXPERIENCE_WEIGHT` (2) plus a numeric `Experience.maxWeight` so feedback can move weight away from its starting value. Intended for upstream sync."
     }
   ]
 }

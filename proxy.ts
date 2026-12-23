@@ -128,11 +128,20 @@ function routeRequest(request: NextRequest): NextResponse {
       }
       return NextResponse.redirect(loginUrl);
     }
+    // The login page shares the root layout, whose <link> asks for the user's stylesheet.
+    // A Basic challenge on it makes browsers open their own password dialog over the
+    // form, so it gets an empty sheet. Sec-Fetch-* cannot tell that request apart:
+    // browsers leave it out over plain http on a LAN. A Basic client still signs in.
+    if (request.nextUrl.pathname === "/api/custom-css" && request.method === "GET" && !authorization) {
+      return new NextResponse("", {
+        headers: { "Cache-Control": "no-store", "Content-Type": "text/css; charset=utf-8" },
+      });
+    }
     return new NextResponse("Authentication required", {
       status: 401,
       headers: {
         "Cache-Control": "no-store",
-        "WWW-Authenticate": 'Basic realm="Pi Web", charset="UTF-8"',
+        "WWW-Authenticate": 'Basic realm="Pi Agent", charset="UTF-8"',
       },
     });
   }

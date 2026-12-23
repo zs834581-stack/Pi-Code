@@ -1,10 +1,10 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { RsiConfig } from "./pi-rsi/config.ts";
 import {
   buildExtractionPrompt,
   EXTRACTION_SYSTEM_PROMPT,
-  parseExtraction,
+  parseExtractionArray,
   withTimeout,
 } from "./pi-rsi/extract.ts";
 import { withStoreLock } from "./pi-rsi/lock.ts";
@@ -54,6 +54,8 @@ export interface PendingRetryResult {
   skipped: number;
   /** Number of experiences merged or created by the successful replays. */
   experiences: number;
+  /** Entries where the model returned a valid empty `[]` and were archived. */
+  noExperience?: number;
   error?: string;
   /** Per-entry failure reasons; kept entries were not dropped, only diagnosed. */
   failures?: PendingReplayFailure[];
@@ -76,23 +78,36 @@ function clampRunLimit(value: number | undefined, fallback: number): number {
   return Math.min(20, Math.max(1, Math.trunc(value)));
 }
 
+type ReplayOutcome = { kind: "experiences"; count: number } | { kind: "no_experience" };
+
+/** Move a settled pending entry to the archive directory instead of deleting it. */
+async function archivePending(dir: string, entry: PendingEntry): Promise<void> {
+  const archive = join(dir, "archive", "pending");
+  await mkdir(archive, { recursive: true });
+  const target = join(archive, basename(entry.path));
+  await rename(entry.path, target);
+}
+
 async function replayOne(
   dir: string,
   entry: PendingEntry,
   options: PendingRetryOptions,
   complete: PendingReplayComplete,
   now: Date,
-): Promise<number> {
+): Promise<ReplayOutcome> {
   const signal = AbortSignal.timeout(options.config.timeoutMs);
   const prompt = buildExtractionPrompt(entry.item.digest, entry.item.cwd);
   const text = await withTimeout(
     complete({ systemPrompt: EXTRACTION_SYSTEM_PROMPT, prompt, signal }),
     options.config.timeoutMs,
   );
-  const inputs = parseExtraction(text, entry.item.errors, options.config.maxPerSession);
-  // Valid JSON with no usable row extracts nothing: treating it as success
-  // deleted the queued session and counted it processed, silently dropping the
-  // failure episode. Keep it queued and report why.
+  const { rawCount, inputs } = parseExtractionArray(text, entry.item.errors, options.config.maxPerSession);
+  // A valid empty array is a settled verdict: the transcript contained nothing
+  // verified to learn. Archive the entry so the failure episode survives without
+  // retrying it five times into a dead queue. A non-empty array whose rows all
+  // fail validation, a malformed output, a timeout or a model error is still a
+  // real failure and stays queued for retry.
+  if (rawCount === 0) return { kind: "no_experience" };
   if (inputs.length === 0) throw new Error("extraction returned no usable experience");
   await withStoreLock(dir, async () => {
     const file = experienceFilePath(dir);
@@ -107,7 +122,7 @@ async function replayOne(
     }
     await rewriteExperiences(file, list);
   });
-  return inputs.length;
+  return { kind: "experiences", count: inputs.length };
 }
 
 /**
@@ -140,8 +155,14 @@ export async function retryPendingExperiences(
   for (const entry of batch) {
     result.attempted += 1;
     try {
-      result.experiences += await replayOne(dir, entry, options, complete, now);
-      await removePending(entry.path);
+      const outcome = await replayOne(dir, entry, options, complete, now);
+      if (outcome.kind === "no_experience") {
+        await archivePending(dir, entry);
+        result.noExperience = (result.noExperience ?? 0) + 1;
+      } else {
+        result.experiences += outcome.count;
+        await removePending(entry.path);
+      }
       result.processed += 1;
     } catch (error) {
       result.kept += 1;
@@ -182,6 +203,7 @@ export async function readPendingReport(dir: string = defaultRsiDir()): Promise<
       kept: number(raw.kept),
       skipped: number(raw.skipped),
       experiences: number(raw.experiences),
+      ...(typeof raw.noExperience === "number" ? { noExperience: number(raw.noExperience) } : {}),
       ...(typeof raw.error === "string" ? { error: raw.error } : {}),
       ...(failures.length === 0 ? {} : { failures }),
     };

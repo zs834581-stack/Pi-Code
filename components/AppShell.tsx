@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
+import { useEditHistoryShortcut } from "@/hooks/useEditHistoryShortcut";
 import { useNativeAppMenu } from "@/hooks/useNativeAppMenu";
 import { selectProjectDirectoryNative } from "./ProjectPicker";
 import { SessionSidebar } from "./SessionSidebar";
@@ -31,10 +32,11 @@ function ViewLoading() {
 const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer), { ssr: false, loading: ViewLoading });
 const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => m.FileExplorer), { ssr: false, loading: ViewLoading });
 const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => m.TasksView), { ssr: false, loading: ViewLoading });
+const ArtifactsView = dynamic(() => import("./artifacts/ArtifactsView").then((m) => m.ArtifactsView), { ssr: false, loading: ViewLoading });
 const AgentConsoleView = dynamic(() => import("./agent-console/AgentConsoleView").then((m) => m.AgentConsoleView), { ssr: false, loading: ViewLoading });
 const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView), { ssr: false, loading: ViewLoading });
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
-import { SettingsPanel } from "./SettingsPanel";
+import { LazySettingsPanel as SettingsPanel, preloadSettingsPanel } from "./LazySettingsPanel";
 import { keepDocumentTitle } from "@/lib/document-title";
 import { ProjectTrustDialog, type ProjectTrustFailure } from "./ProjectTrustDialog";
 import { BranchNavigator, hasSessionBranches } from "./BranchNavigator";
@@ -75,7 +77,6 @@ import { TerminalDock } from "./TerminalDock";
 import { TerminalHost } from "./TerminalHost";
 import { artifactPanelTab, artifactTabId, artifactTabsForSession, upsertArtifactTab, type ArtifactTab } from "./artifact-tabs";
 import { ArtifactPanel } from "./ArtifactPanel";
-import { ArtifactsView } from "./artifacts/ArtifactsView";
 import { setArtifactOpener, useArtifactTitles } from "@/lib/artifact-store";
 import { useAudio } from "@/hooks/useAudio";
 import { copyText } from "@/lib/clipboard";
@@ -344,6 +345,16 @@ export function AppShell() {
     const id = window.setTimeout(preload, 1_000);
     return () => window.clearTimeout(id);
   }, [rightPanelOpen]);
+  // Settings once the page is idle, so its first open does not wait on the network.
+  useEffect(() => {
+    const preload = () => { void preloadSettingsPanel().catch(() => {}); };
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(preload, { timeout: 5_000 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const id = window.setTimeout(preload, 2_000);
+    return () => window.clearTimeout(id);
+  }, []);
   useEffect(() => {
     if (!rightPanelOpen || isMobile) setRightPanelExpanded(false);
   }, [rightPanelOpen, isMobile]);
@@ -902,8 +913,8 @@ export function AppShell() {
     setFileTabs((prev) => saveFileViewerState(prev, tabId, viewerRevision, viewerState));
   }, []);
 
-  // Same @mention format as the chat input's @ autocomplete, so the agent's
-  // read tool resolves it the same way (it strips the @ prefix).
+  // Same plain path as the chat input's @ autocomplete inserts: pi's file tools
+  // take a path as written, a leading @ included.
   const handleAtMention = useCallback((relativePath: string, isDir: boolean) => {
     chatInputRef.current?.insertText(buildAtMentionText(relativePath, isDir));
     if (isMobile) { setRightPanelOpen(false); setSidebarOpen(false); }
@@ -1421,6 +1432,7 @@ export function AppShell() {
   useNativeAppMenu(handleNativeMenuAction);
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
+  useEditHistoryShortcut();
   useGlobalKeyboardShortcuts({
     onNewSession: settingsSection || shortcutHelpOpen
       ? undefined
@@ -1821,7 +1833,7 @@ export function AppShell() {
       if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
       setCopiedSessionField(field);
       sessionCopyTimerRef.current = setTimeout(() => setCopiedSessionField(null), 1400);
-    });
+    }).catch(() => {});
   }, []);
 
   const handleOpenLinkedFile = useCallback((filePath: string, target?: FileLinkTarget) => {
@@ -2462,7 +2474,7 @@ export function AppShell() {
           </button>
         </div>
       )}
-      <div style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
+      <div data-modal-background="" style={{ display: "flex", flex: 1, minHeight: 0, overflow: "hidden" }}>
       {/* Mobile overlay backdrop */}
       <div
         className={`sidebar-overlay-backdrop${mobileSidebarReady ? "" : " sidebar-mobile-pending"}`}
@@ -2937,7 +2949,10 @@ export function AppShell() {
           {!isMobile && showFilePanelToggle && renderMainFileToggle()}
           {/* Top panel dropdown — shared, only one active at a time */}
           {activeTopPanel && topPanelPos && (
-            <div style={{
+            // Inside the topbar's drag region, but its text is there to be
+            // copied: data-no-drag stops useWindowDrag (Windows/Linux), "false"
+            // stops Tauri's own listener (macOS).
+            <div className="app-topbar-panel" data-no-drag data-tauri-drag-region="false" style={{
               position: "fixed",
               top: topPanelPos.top,
               left: topPanelPos.left,
@@ -3189,7 +3204,7 @@ export function AppShell() {
       {/* Center: chat */}
       <div ref={centerColumnRef} inert={rightPanelFullWidth} style={{ flex: 1, display: "flex", flexDirection: "column", overflow: "hidden", minWidth: 0, position: "relative" }}>
         {/* The chat and the pages covering it; the terminal dock below stays clear of both. */}
-        <div className="center-content">
+        <main className="center-content">
         {isMobile && renderProjectTrustWarning(true)}
 
         {/* Chat content */}
@@ -3345,7 +3360,7 @@ export function AppShell() {
             onContinueInNewChat={handleContinueArtifact}
           />
         )}
-        </div>
+        </main>
         <TerminalDock
           visible={terminalDockVisible}
           columnRef={centerColumnRef}
