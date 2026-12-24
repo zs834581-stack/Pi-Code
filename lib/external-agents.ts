@@ -36,25 +36,8 @@ export interface ExternalAgentDescriptor extends ExternalAgentConfig {
 
 export const EXTERNAL_PROFILE_PREFIX = "ext:";
 
-/** 内置默认清单：本机实测可用的两个 CLI。 */
-export const DEFAULT_EXTERNAL_AGENTS: readonly ExternalAgentConfig[] = [
-  {
-    name: "opencode",
-    displayName: "OpenCode",
-    command: "opencode",
-    args: ["run", "--format", "json", "--auto", "{task}"],
-    output: "json",
-    timeoutMs: 30 * 60 * 1000,
-  },
-  {
-    name: "codex",
-    displayName: "Codex",
-    command: "auto:codex",
-    args: ["exec", "--skip-git-repo-check", "{task}"],
-    output: "text",
-    timeoutMs: 30 * 60 * 1000,
-  },
-];
+/** 内置默认清单为空：外部 CLI Agent 不由项目预置，统一由用户在设置页手动配置。 */
+export const DEFAULT_EXTERNAL_AGENTS: readonly ExternalAgentConfig[] = [];
 
 export function externalProfileName(name: string): string {
   return `${EXTERNAL_PROFILE_PREFIX}${name}`;

@@ -924,16 +924,8 @@ export function SkillsConfig({
                         !skill.install?.skillsShUrl,
                     },
                     {
-                      label: `${scopeLabels.global} / skills.sh`,
-                      matches: (skill: Skill) =>
-                        sourceLabel(skill) === "global" &&
-                        Boolean(skill.install?.skillsShUrl),
-                    },
-                    {
                       label: scopeLabels.global,
-                      matches: (skill: Skill) =>
-                        sourceLabel(skill) === "global" &&
-                        !skill.install?.skillsShUrl,
+                      matches: (skill: Skill) => sourceLabel(skill) === "global",
                     },
                     {
                       label: scopeLabels.path,

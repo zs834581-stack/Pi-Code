@@ -563,7 +563,7 @@ export const enLocale: LocalePlugin = {
     "agents.scope.project": "project",
     "agents.overridden": "Overridden",
     "agents.tabsLabel": "Subagent type",
-    "agents.tabInternal": "Built-in & custom",
+    "agents.tabInternal": "Built-in agents",
     "agents.tabExternal": "External agents",
     "extAgents.title": "External CLI agents",
     "extAgents.description": "Connect command-line agents installed on this machine (opencode, codex, Claude Code, Qwen, Grok, ...), or a desktop client through a local bridge. Saved entries appear as ext:<name> roles in the Mission Control and group chat dispatch plans.",

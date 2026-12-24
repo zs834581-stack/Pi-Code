@@ -563,7 +563,7 @@ export const zhTWLocale: LocalePlugin = {
     "agents.scope.project": "專案",
     "agents.overridden": "已被覆寫",
     "agents.tabsLabel": "子代理類型",
-    "agents.tabInternal": "內建與自訂",
+    "agents.tabInternal": "內建 Agent",
     "agents.tabExternal": "外部 Agent",
     "extAgents.title": "外部 CLI Agent",
     "extAgents.description": "接入本機命令列 Agent（如 opencode、codex、Claude Code、千問、Grok），或透過本機橋接接入桌面用戶端。儲存後以 ext:名稱 作為角色出現在指揮台/群組聊天派發計畫中。",
