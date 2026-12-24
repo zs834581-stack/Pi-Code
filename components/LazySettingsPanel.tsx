@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { disarmViewWatchdogNative } from "@/lib/desktop-native";
 import { appNotify } from "@/lib/notification-store";
 import type { SettingsPanel as SettingsComponent } from "./SettingsPanel";
 
@@ -12,7 +13,10 @@ let loading: Promise<Panel> | undefined;
 /** Every settings section is in this chunk, so it is not part of the first load. */
 export function preloadSettingsPanel(): Promise<Panel> {
   return loading ??= import("./SettingsPanel").then(
-    (module) => (loadedPanel = module.SettingsPanel),
+    (module) => {
+      void disarmViewWatchdogNative();
+      return (loadedPanel = module.SettingsPanel);
+    },
     (error: unknown) => {
       loading = undefined;
       throw error;

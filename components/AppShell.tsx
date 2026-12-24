@@ -29,12 +29,18 @@ function ViewLoading() {
   return <div className="view-loading" role="status" aria-busy="true" />;
 }
 
-const FileViewer = dynamic(() => import("./FileViewer").then((m) => m.FileViewer), { ssr: false, loading: ViewLoading });
-const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => m.FileExplorer), { ssr: false, loading: ViewLoading });
-const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => m.TasksView), { ssr: false, loading: ViewLoading });
-const ArtifactsView = dynamic(() => import("./artifacts/ArtifactsView").then((m) => m.ArtifactsView), { ssr: false, loading: ViewLoading });
-const AgentConsoleView = dynamic(() => import("./agent-console/AgentConsoleView").then((m) => m.AgentConsoleView), { ssr: false, loading: ViewLoading });
-const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => m.ScheduledView), { ssr: false, loading: ViewLoading });
+/** Cancels the shell-side watchdog as soon as a lazy view chunk arrives. */
+function viewLoaded<T>(component: T): T {
+  void disarmViewWatchdogNative();
+  return component;
+}
+
+const FileViewer = dynamic(() => import("./FileViewer").then((m) => viewLoaded(m.FileViewer)), { ssr: false, loading: ViewLoading });
+const FileExplorer = dynamic(() => import("./FileExplorer").then((m) => viewLoaded(m.FileExplorer)), { ssr: false, loading: ViewLoading });
+const TasksView = dynamic(() => import("./tasks/TasksView").then((m) => viewLoaded(m.TasksView)), { ssr: false, loading: ViewLoading });
+const ArtifactsView = dynamic(() => import("./artifacts/ArtifactsView").then((m) => viewLoaded(m.ArtifactsView)), { ssr: false, loading: ViewLoading });
+const AgentConsoleView = dynamic(() => import("./agent-console/AgentConsoleView").then((m) => viewLoaded(m.AgentConsoleView)), { ssr: false, loading: ViewLoading });
+const ScheduledView = dynamic(() => import("./scheduled/ScheduledView").then((m) => viewLoaded(m.ScheduledView)), { ssr: false, loading: ViewLoading });
 import { openFileTab, saveFileViewerState } from "./file-tab-state";
 import { LazySettingsPanel as SettingsPanel, preloadSettingsPanel } from "./LazySettingsPanel";
 import { keepDocumentTitle } from "@/lib/document-title";
@@ -52,7 +58,12 @@ import { APP_PREF_KEYS, getPref, getPrefBool, getPrefJson, setPref } from "@/lib
 import { useViewportHeight } from "@/hooks/useViewportHeight";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useDesktopConnection } from "@/lib/desktop-connection";
-import { isTauriDesktop, setCloseQuitsNative } from "@/lib/desktop-native";
+import {
+  armViewWatchdogNative,
+  disarmViewWatchdogNative,
+  isTauriDesktop,
+  setCloseQuitsNative,
+} from "@/lib/desktop-native";
 import { canUseNativeMenu, menuPointBelow, showNativeMenu } from "@/lib/desktop-menu";
 import { useNativeContextMenu } from "@/hooks/useNativeContextMenu";
 import { DomContextMenuHost } from "./DomContextMenuHost";
@@ -325,6 +336,10 @@ export function AppShell() {
   const [rightPanelExpanded, setRightPanelExpanded] = useState(false);
   // Which pages and panels get opened, for "Send error reports and usage data" (lib/telemetry/).
   useEffect(() => { if (workspaceView) trackUsage(`page.${workspaceView}`); }, [workspaceView]);
+  // Any exit back to chat cancels a pending view-switch watchdog deadline.
+  useEffect(() => {
+    if (!workspaceView) void disarmViewWatchdogNative();
+  }, [workspaceView]);
   useEffect(() => { if (settingsSection) trackUsage(`settings.${settingsSection}`); }, [settingsSection]);
   useEffect(() => { if (rightPanelOpen) trackUsage("panel.right"); }, [rightPanelOpen]);
   const rightPanelFullWidth = rightPanelOpen && rightPanelExpanded && !isMobile;
@@ -639,6 +654,7 @@ export function AppShell() {
 
   // The composer opens Settings too: a bare /mcp opens Settings › MCP (useAgentSession).
   const openSettingsSection = useCallback((section: SettingsSection) => {
+    void armViewWatchdogNative(`settings.${section}`);
     setSettingsSection(section);
   }, []);
 
@@ -1522,6 +1538,7 @@ export function AppShell() {
   }, [handleSelectSession, sessionCatalog]);
 
   const openWorkspaceView = useCallback((view: Exclude<WorkspaceView, null>) => {
+    void armViewWatchdogNative(view);
     setWorkspaceView(view);
     if (isMobile) setSidebarOpen(false);
     // Skip the replace when the URL already says so (see handleSelectSession).

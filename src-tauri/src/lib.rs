@@ -33,9 +33,10 @@ use shell::build_macos_app_menu;
 use shell::build_platform_tray;
 use shell::popup::{show_popup_menu, PopupMenuSelection, POPUP_ID_PREFIX};
 use shell::{
-    app_ready, build_window, launched_at_login, open_external, quit_app, quit_application,
-    schedule_reveal_deadline, set_close_quits, show_main_window_cmd, window_painted, CloseQuits,
-    DesktopApiToken, DesktopServer, AUTOSTART_ARG, WINDOW_LABEL,
+    app_ready, arm_view_watchdog, build_window, disarm_view_watchdog, launched_at_login,
+    open_external, quit_app, quit_application, schedule_reveal_deadline, set_close_quits,
+    show_main_window_cmd, start_view_watchdog, window_painted, CloseQuits, DesktopApiToken,
+    DesktopServer, AUTOSTART_ARG, WINDOW_LABEL,
 };
 #[cfg(target_os = "linux")]
 use shell::{build_linux_tray, show_main_window};
@@ -1614,7 +1615,9 @@ pub fn run() {
             app_ready,
             window_painted,
             set_ui_theme,
-            clear_app_cache
+            clear_app_cache,
+            arm_view_watchdog,
+            disarm_view_watchdog
         ])
         .setup(move |app| {
             desktop_log(
@@ -1677,6 +1680,7 @@ pub fn run() {
             // Next.js assets after an upgrade).
             reconcile_webview_cache_for_version(app.handle());
             let window = build_window(app.handle(), url)?;
+            start_view_watchdog(app.handle());
             // Safety net: whatever the page does, the hidden window appears.
             schedule_reveal_deadline(app.handle());
             if launched_at_login() {

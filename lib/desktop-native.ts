@@ -434,6 +434,32 @@ export async function reportDesktopReadyNative(source: string): Promise<void> {
   }
 }
 
+/**
+ * Arms the shell-side view-switch watchdog before opening a heavy view. The
+ * watchdog runs on a native thread so it can reload the page even when the
+ * renderer main thread is stuck and JavaScript can no longer run.
+ */
+export async function armViewWatchdogNative(view: string): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("arm_view_watchdog", { view });
+  } catch {
+    // Older shells do not expose the command; their ProcessFailed recovery still applies.
+  }
+}
+
+/** Cancels the watchdog once the requested view has painted. */
+export async function disarmViewWatchdogNative(): Promise<void> {
+  if (!isTauriDesktop()) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("disarm_view_watchdog");
+  } catch {
+    // Ignore: the native watchdog expires on its own.
+  }
+}
+
 /** Relaunch the desktop shell and its packaged local server. */
 export async function relaunchAppNative(): Promise<void> {
   if (!isTauriDesktop()) return;

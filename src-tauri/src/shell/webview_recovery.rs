@@ -80,6 +80,17 @@ pub(crate) fn recovery_for(kind: i32, ending: bool) -> Recovery {
 const RECOVERY_WINDOW: Duration = Duration::from_secs(60);
 const MAX_RECOVERIES: usize = 3;
 
+/// WebView2 only reports `render process unresponsive` after several minutes.
+/// The UI arms this shorter deadline when it starts opening a heavy view; a
+/// renderer stuck in GPU compositing cannot run a JavaScript watchdog, so this
+/// host-side thread reloads the page instead of making the user wait 5 minutes.
+const VIEW_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(25);
+const VIEW_WATCHDOG_POLL: Duration = Duration::from_secs(2);
+
+fn view_deadline_expired(deadline: Option<Instant>, now: Instant) -> bool {
+    deadline.is_some_and(|at| now >= at)
+}
+
 #[derive(Default)]
 pub(crate) struct RecoveryBudget {
     recent: Vec<Instant>,
@@ -98,6 +109,8 @@ impl RecoveryBudget {
 }
 
 static BUDGET: Mutex<RecoveryBudget> = Mutex::new(RecoveryBudget { recent: Vec::new() });
+static VIEW_DEADLINE: Mutex<Option<Instant>> = Mutex::new(None);
+static VIEW_WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
 /// The URL the main window was built on, for a rebuild.
 static MAIN_URL: Mutex<Option<Url>> = Mutex::new(None);
 /// Set from the moment the dead window is destroyed until its replacement is
@@ -289,6 +302,85 @@ pub fn watch_process_failures(window: &tauri::WebviewWindow) {
     }
 }
 
+/// Arms the view-switch watchdog from the UI right before navigating to a
+/// heavy view. Disarmed by `disarm_view_watchdog` once that view has painted.
+#[tauri::command]
+pub fn arm_view_watchdog(app: AppHandle, view: Option<String>) {
+    let label: String = view.unwrap_or_default().chars().take(80).collect();
+    if let Ok(mut deadline) = VIEW_DEADLINE.lock() {
+        *deadline = Some(Instant::now() + VIEW_WATCHDOG_TIMEOUT);
+    }
+    desktop_log(&app, &format!("view watchdog armed ({label})"));
+}
+
+#[tauri::command]
+pub fn disarm_view_watchdog(app: AppHandle) {
+    if let Ok(mut deadline) = VIEW_DEADLINE.lock() {
+        *deadline = None;
+    }
+    desktop_log(&app, "view watchdog disarmed");
+}
+
+/// Starts the host-side watchdog once per process. Polling on a worker thread
+/// means it still fires when the renderer main thread is completely blocked.
+pub fn start_view_watchdog(app: &AppHandle) {
+    if VIEW_WATCHDOG_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    let _ = thread::Builder::new()
+        .name("view-watchdog".into())
+        .spawn(move || loop {
+            thread::sleep(VIEW_WATCHDOG_POLL);
+            if session_ending() {
+                break;
+            }
+            let expired = VIEW_DEADLINE
+                .lock()
+                .map(|deadline| view_deadline_expired(*deadline, Instant::now()))
+                .unwrap_or(false);
+            if !expired {
+                continue;
+            }
+            if let Ok(mut deadline) = VIEW_DEADLINE.lock() {
+                *deadline = None;
+            }
+            let visible = app
+                .get_webview_window(WINDOW_LABEL)
+                .and_then(|window| window.is_visible().ok())
+                .unwrap_or(false);
+            if !visible {
+                continue;
+            }
+            let allowed = BUDGET
+                .lock()
+                .map(|mut budget| budget.try_spend(Instant::now()))
+                .unwrap_or(false);
+            if !allowed {
+                desktop_log(
+                    &app,
+                    "view watchdog: reload skipped, too many failures in the last minute",
+                );
+                continue;
+            }
+            desktop_log(&app, "view watchdog: view unresponsive, reloading the page");
+            let on_main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if session_ending() {
+                    return;
+                }
+                if let Some(window) = on_main.get_webview_window(WINDOW_LABEL) {
+                    if let Err(error) = window.reload() {
+                        desktop_log(
+                            &on_main,
+                            &format!("view watchdog: reload failed: {error}"),
+                        );
+                    }
+                }
+            });
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,5 +421,19 @@ mod tests {
         }
         assert!(!budget.try_spend(start + Duration::from_secs(1)));
         assert!(budget.try_spend(start + RECOVERY_WINDOW));
+    }
+
+    #[test]
+    fn view_watchdog_fires_only_after_the_deadline_or_when_disarmed() {
+        let start = Instant::now();
+        assert!(!view_deadline_expired(None, start));
+        assert!(!view_deadline_expired(
+            Some(start + VIEW_WATCHDOG_TIMEOUT),
+            start + VIEW_WATCHDOG_TIMEOUT - Duration::from_secs(1)
+        ));
+        assert!(view_deadline_expired(
+            Some(start + VIEW_WATCHDOG_TIMEOUT),
+            start + VIEW_WATCHDOG_TIMEOUT
+        ));
     }
 }
