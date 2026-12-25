@@ -63,7 +63,7 @@ import { ComposerProjectChip, getProjectLabel } from "./ComposerProjectChip";
 import { ComposerOutbox, type ComposerQueueAction } from "./ComposerOutbox";
 import { useSessionMentionPalette } from "@/hooks/useSessionMentionPalette";
 import { isTauriDesktop, readClipboardImageFileNative } from "@/lib/desktop-native";
-import { choosePasteRoute } from "@/lib/paste-route";
+import { choosePasteRoute, collectPastedClipboardFiles } from "@/lib/paste-route";
 
 
 export interface AttachedImage {
@@ -2021,6 +2021,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   }, []);
 
   const handlePaste = useCallback((e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    // Ctrl+V of files copied in Explorer/Finder: use the same pipe as "+" and drops
+    // (vision attachments + project file import with @mentions), not the text path.
+    const pastedFiles = compact ? [] : collectPastedClipboardFiles(e.clipboardData);
+    if (pastedFiles.length > 0) {
+      e.preventDefault();
+      if (onAttachFiles) onAttachFiles(pastedFiles);
+      else processImageFiles(pastedFiles.filter((f) => f.type.startsWith("image/")));
+      return;
+    }
     const items = Array.from(e.clipboardData?.items ?? []);
     const html = e.clipboardData?.getData("text/html") ?? "";
     const text = e.clipboardData?.getData("text/plain") ?? "";
@@ -2106,7 +2115,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       ta.focus();
       ta.setSelectionRange(start + markdown.length, start + markdown.length);
     });
-  }, [compact, processImageFiles, updateAtQuery, draftKey, t, setHashMenuOpen]);
+  }, [compact, onAttachFiles, processImageFiles, updateAtQuery, draftKey, t, setHashMenuOpen]);
 
   const restoreAttachmentAsText = useCallback((file: ChatTextAttachment) => {
     const ta = textareaRef.current;

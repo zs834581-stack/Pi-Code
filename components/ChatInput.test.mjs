@@ -1175,3 +1175,69 @@ test("the draft takes its text's direction (#1895)", () => {
   const html = renderWithI18n(React.createElement(ChatInput, { onSend() {}, onAbort() {} }));
   assert.match(html, /<textarea[^>]*\bdir="auto"/);
 });
+
+test("Ctrl+V of OS clipboard files routes to the same attachment pipe as + and drops", async () => {
+  const { choosePasteRoute, collectPastedClipboardFiles } = await jiti.import("@/lib/paste-route");
+  const run = (clipboard, { compact = false, onAttachFiles } = {}) => {
+    let prevented = false;
+    const calls = { attached: [], prevented: false };
+    const handlePaste = chatInputCallback("handlePaste", {
+      compact,
+      onAttachFiles: onAttachFiles ?? ((files) => calls.attached.push(...files)),
+      choosePasteRoute,
+      collectPastedClipboardFiles,
+      isTauriDesktop: () => true,
+      readClipboardImageFileNative: async () => null,
+      processImageFiles: (files) => calls.attached.push(...files),
+      LONG_PASTE_MIN_CHARACTERS: 2000,
+      createPastedTextAttachment: () => ({ file: { name: "pasted.txt" } }),
+      attachedFilesRef: { current: [] },
+      formatAttachmentSize: String,
+      t: (key) => key,
+      setPasteNotice() {},
+      setHistoryMenuOpen() {},
+      setSlashMenuOpen() {},
+      setAtMenuOpen() {},
+      setHashMenuOpen() {},
+      updateAtQuery() {},
+      draftKey: "draft",
+      replaceLinksWithMarkdown: () => null,
+      valueRef: { current: "" },
+      setValue() {},
+      requestAnimationFrame() {},
+    });
+    handlePaste({
+      clipboardData: {
+        ...clipboard,
+        getData: (type) => clipboard[type] ?? "",
+      },
+      currentTarget: { value: "", selectionStart: 0, selectionEnd: 0, style: {}, focus() {}, setSelectionRange() {} },
+      preventDefault() { prevented = true; calls.prevented = true; },
+    });
+    return calls;
+  };
+
+  const doc = new File(["hello"], "notes.md", { type: "text/markdown" });
+  const image = new File(["png"], "shot.png", { type: "image/png" });
+
+  const fromFiles = run({ files: [doc], "text/plain": "" });
+  assert.equal(fromFiles.prevented, true);
+  assert.deepEqual(fromFiles.attached, [doc]);
+
+  const fromItems = run({
+    files: [],
+    items: [
+      { kind: "file", getAsFile: () => doc },
+      { kind: "file", getAsFile: () => image },
+    ],
+    "text/plain": "",
+  });
+  assert.equal(fromItems.prevented, true);
+  assert.deepEqual(fromItems.attached, [doc, image]);
+
+  const textOnly = run({ files: [], items: [], "text/plain": "hello" });
+  assert.equal(textOnly.prevented, false);
+  assert.deepEqual(textOnly.attached, []);
+
+  assert.deepEqual(run({ files: [doc] }, { compact: true }).attached, []);
+});
