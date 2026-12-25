@@ -1214,6 +1214,8 @@ export const zhCNLocale: LocalePlugin = {
     "chat.submit": "提交",
     "chat.extensionInput": "扩展终端输入",
     "chat.extensionPanel": "扩展面板",
+    "chat.curatorPanelTitle": "搜索结果审批",
+    "chat.curatorOpenInBrowser": "在浏览器打开",
     "chat.extensionWidgets": "扩展组件",
     "chat.extensionWidgetAbove": "输入框上方组件",
     "chat.extensionWidgetBelow": "输入框下方组件",

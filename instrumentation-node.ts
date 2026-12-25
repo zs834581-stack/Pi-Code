@@ -12,6 +12,11 @@ export function registerNodeInstrumentation(): void {
   // memory, so no subprocess (an extension's included) inherits it.
   takeDesktopApiToken();
 
+  // Pi Web embeds the pi-web-access curator page in an iframe instead of opening a
+  // system browser. The bundled extension sends a hidden custom message with the
+  // local URL when this is set; the pi CLI leaves it unset and keeps its browser.
+  process.env.PI_WEB_EMBEDDED_BROWSER = "1";
+
   // Before any session can run a codemode script (lib/codemode-workers.ts).
   applyCodemodeWorkerDefault();
 

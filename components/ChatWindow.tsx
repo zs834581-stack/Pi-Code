@@ -24,6 +24,7 @@ import { ChatInput, type ChatInputHandle } from "./ChatInput";
 import { NewSessionWelcome } from "./NewSessionWelcome";
 import { ConversationNavigator, type ConversationTurnLocation } from "./ConversationNavigator";
 import { ExtensionWidgets } from "./ExtensionWidgets";
+import { EmbeddedCuratorPanel } from "./EmbeddedCuratorPanel";
 import { ExtensionStatusLine, formatExtensionStatusLine } from "./ExtensionStatusLine";
 import { AnsiText } from "./AnsiText";
 import { useI18n } from "@/hooks/useI18n";
@@ -335,7 +336,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     retryInfo, contextUsage, forkingEntryId, summarizationRetry,
     isCompacting, compactError, compactNotice, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput, setNoticePaused,
+    notices, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, extensionStatuses, extensionWidgets, curatorUrl, respondToExtensionUi, sendExtensionCustomInput, setNoticePaused,
     isAutoModelSelection,
     isAutoThinkingSelection,
     defaultModel,
@@ -365,6 +366,7 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
     onScrollPositionChange,
   });
   const sessionBusy = agentRunning || bashRunning;
+  const [dismissedCuratorUrl, setDismissedCuratorUrl] = useState<string | null>(null);
   // An extension's dialog or panel waits on the person. In pi's TUI it holds the
   // keys meanwhile, so Esc is its own (cancel, or a long-lived component's own use) and never
   // reaches the editor's interrupt. Esc outside it here stops nothing; Stop still does.
@@ -1845,6 +1847,14 @@ export function ChatWindow({ session, workspaceKind, searchTarget, onSearchTarge
             <div style={{ maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
               <ExtensionWidgets widgets={aboveEditorWidgets} />
             </div>
+          </div>
+        )}
+        {curatorUrl && dismissedCuratorUrl !== curatorUrl && (
+          <div className="mb-2 w-full" style={{ padding: `0 ${CHAT_COLUMN_PADDING}` }}>
+            <EmbeddedCuratorPanel
+              url={curatorUrl}
+              onDismiss={() => setDismissedCuratorUrl(curatorUrl)}
+            />
           </div>
         )}
         {chatNeedsShell && chatAccess && (

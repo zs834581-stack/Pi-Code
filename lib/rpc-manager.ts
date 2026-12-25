@@ -131,6 +131,7 @@ import {
   withoutAgentDelegation,
 } from "./chat-workspace-policy";
 import { ComposerQueue } from "./composer-queue";
+import { CURATOR_PANEL_BUS_EVENT, CURATOR_PANEL_EVENT_TYPE, getCuratorPanelBus, parseCuratorPanelBusDetail } from "./curator-panel";
 import type { PendingComposerMessage } from "./composer-queue-types";
 
 // ============================================================================
@@ -485,6 +486,7 @@ export class AgentSessionWrapper {
   // closes on session_shutdown, and splicing an array mid-iteration made the
   // next stream miss that same event.
   private listeners = new Set<EventListener>();
+  private unsubscribeCuratorPanel?: () => void;
   // Numbers every emitted event and keeps what a page reconnecting mid-run missed (lib/agent-event-log.ts).
   private readonly eventLog = new AgentEventLog();
   private activeToolEvents = new Map<string, AgentEvent>();
@@ -878,6 +880,14 @@ export class AgentSessionWrapper {
 
   start(): void {
     this.startedAt = Date.now();
+    const curatorBus = getCuratorPanelBus();
+    const onCuratorPanel = (event: Event) => {
+      const detail = parseCuratorPanelBusDetail(event);
+      if (!detail || detail.sessionId !== this.sessionId) return;
+      this.emit({ type: CURATOR_PANEL_EVENT_TYPE, url: detail.url } as unknown as AgentEvent);
+    };
+    curatorBus.addEventListener(CURATOR_PANEL_BUS_EVENT, onCuratorPanel);
+    this.unsubscribeCuratorPanel = () => curatorBus.removeEventListener(CURATOR_PANEL_BUS_EVENT, onCuratorPanel);
     this.unsubscribe = this.inner.subscribe((event: AgentEvent) => {
       this.lastEventType = typeof event.type === "string" ? event.type : null;
       this.lastEventAt = Date.now();
@@ -2464,6 +2474,8 @@ export class AgentSessionWrapper {
     this.idleDeadlineAt = null;
     if (this.inner.isBashRunning) this.inner.abortBash();
     this.unsubscribe?.();
+    this.unsubscribeCuratorPanel?.();
+    this.unsubscribeCuratorPanel = undefined;
     this.cancelExtensionUi();
     this.pendingUiResponses.clear();
     this.pendingUiRequests.clear();

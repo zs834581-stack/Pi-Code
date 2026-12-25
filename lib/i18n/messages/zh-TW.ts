@@ -1214,6 +1214,8 @@ export const zhTWLocale: LocalePlugin = {
     "chat.submit": "送出",
     "chat.extensionInput": "擴充功能終端輸入",
     "chat.extensionPanel": "擴充功能面板",
+    "chat.curatorPanelTitle": "搜尋結果審批",
+    "chat.curatorOpenInBrowser": "在瀏覽器開啟",
     "chat.extensionWidgets": "擴充功能小工具",
     "chat.extensionWidgetAbove": "編輯器上方小工具",
     "chat.extensionWidgetBelow": "編輯器下方小工具",

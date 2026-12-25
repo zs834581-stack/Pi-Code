@@ -469,6 +469,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
   extensionUiCountRef.current = extensionDialogs.length + extensionCustomUis.length;
   const [extensionStatuses, setExtensionStatuses] = useState<ExtensionStatusItem[]>([]);
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
+  const [curatorUrl, setCuratorUrl] = useState<string | null>(null);
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessages>({ steering: [], followUp: [] });
 
   const eventConnectionRef = useRef<AgentEventConnection | null>(null);
@@ -677,6 +678,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     setError(null);
     setActiveLeafId(null);
     setMessages([]);
+    setCuratorUrl(null);
     setActiveToolResults(new Map());
     setEntryIds([]);
     setHistoryCursor(null);
@@ -2136,6 +2138,11 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
       case "editor_paste":
         if (typeof event.text === "string") opts.chatInputRef?.current?.pasteText(event.text);
         break;
+      case "pi_web_curator_url": {
+        const url = (event as { url?: unknown }).url;
+        setCuratorUrl(typeof url === "string" && url ? url : null);
+        break;
+      }
       case "extension_ui_request":
         handleExtensionUiRequest(event as ExtensionUiRequest);
         break;
@@ -3463,7 +3470,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     retryInfo, contextUsage, systemPrompt, forkingEntryId, retryLoad, dismissModelScopeWarnings,
     isCompacting, compactError, compactNotice, compactResult, currentModel, displayModel, modelSwitching, sessionStats,
     slashCommands, slashCommandsLoading, queuedMessages,
-    notices: noticeState.visible, addNotice, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
+    notices: noticeState.visible, addNotice, extensionDialog, waitingExtensionDialogCount, extensionCustomUi, waitingExtensionCustomUiCount, extensionStatuses, extensionWidgets, curatorUrl, respondToExtensionUi, sendExtensionCustomInput,
     isAutoModelSelection: isNew && newSessionModel === null,
     isAutoThinkingSelection: isNew && newSessionThinkingLevel === null,
     defaultModel: newSessionDefaultModel,

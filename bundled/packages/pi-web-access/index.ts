@@ -283,6 +283,30 @@ function abortPendingFetches(): void {
 	pendingFetches.clear();
 }
 
+/**
+ * Pi Web hosts the curator page in an embedded iframe instead of a system browser.
+ * The URL rides a process-local bus that the host forwards over SSE in real time
+ * (sendMessage would defer until turn end), so no extension-API fields are added.
+ */
+const EMBEDDED_CURATOR_ENV = "PI_WEB_EMBEDDED_BROWSER";
+const CURATOR_PANEL_BUS_KEY = Symbol.for("pi-web:curator-panel-bus");
+const CURATOR_PANEL_BUS_EVENT = "change";
+let embeddedSessionId: string | null = null;
+
+function emitEmbeddedCuratorUrl(url: string | null): void {
+	if (process.env[EMBEDDED_CURATOR_ENV] !== "1" || !embeddedSessionId) return;
+	try {
+		const globals = globalThis as unknown as Record<symbol, unknown>;
+		const bus = (globals[CURATOR_PANEL_BUS_KEY] as EventTarget | undefined) ?? new EventTarget();
+		globals[CURATOR_PANEL_BUS_KEY] = bus;
+		bus.dispatchEvent(new CustomEvent(CURATOR_PANEL_BUS_EVENT, {
+			detail: { sessionId: embeddedSessionId, url },
+		}));
+	} catch {
+		// Best effort: a teardown race must not break closing the local server.
+	}
+}
+
 function closeCurator(): void {
 	const win = glimpseWin;
 	glimpseWin = null;
@@ -292,9 +316,14 @@ function closeCurator(): void {
 		activeCurator.close();
 		activeCurator = null;
 	}
+	emitEmbeddedCuratorUrl(null);
 }
 
 async function openInBrowser(pi: ExtensionAPI, url: string): Promise<void> {
+	if (process.env[EMBEDDED_CURATOR_ENV] === "1") {
+		emitEmbeddedCuratorUrl(url);
+		return;
+	}
 	const plat = platform();
 	const result = plat === "darwin"
 		? await pi.exec("open", [url])
@@ -451,6 +480,11 @@ function formatEntryLine(
 function handleSessionChange(ctx: ExtensionContext): void {
 	abortPendingFetches();
 	closeCurator();
+	try {
+		embeddedSessionId = ctx.sessionManager.getSessionId();
+	} catch {
+		embeddedSessionId = null;
+	}
 	clearCloneCache();
 	sessionActive = true;
 	restoreFromSession(ctx);
@@ -1076,6 +1110,7 @@ export default function (pi: ExtensionAPI) {
 		sessionActive = false;
 		abortPendingFetches();
 		closeCurator();
+		embeddedSessionId = null;
 		clearCloneCache();
 		clearResults();
 		// Unsubscribe before clear() to avoid callback with stale ctx
