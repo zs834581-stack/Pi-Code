@@ -31,15 +31,22 @@ on:
           - release
           - artifact
         default: release
-      platforms:
-        description: "Which installers to build. A single platform uses far less artifact storage."
-        type: choice
-        options:
-          - all
-          - windows
-          - macos
-          - linux
-        default: all
+      build_windows:
+        description: "Build Windows installer (nsis .exe)"
+        type: boolean
+        default: true
+      build_macos:
+        description: "Build macOS installers (dmg, arm64 + x86_64)"
+        type: boolean
+        default: true
+      build_linux:
+        description: "Build Linux installer (deb)"
+        type: boolean
+        default: true
+      build_apk:
+        description: "Build Android APK (mobile pairing app)"
+        type: boolean
+        default: false
       prune_scope:
         description: "Delete all repository artifacts before building, or only old installers"
         type: choice
@@ -123,7 +130,9 @@ jobs:
         id: select
         shell: bash
         env:
-          PLATFORMS: ${{ inputs.platforms }}
+          BUILD_WINDOWS: ${{ inputs.build_windows }}
+          BUILD_MACOS: ${{ inputs.build_macos }}
+          BUILD_LINUX: ${{ inputs.build_linux }}
         run: |
           node - <<'NODE' >> "$GITHUB_OUTPUT"
           const all = [
@@ -155,13 +164,12 @@ jobs:
               args: "--target x86_64-pc-windows-msvc --bundles nsis",
             },
           ];
-          const choice = process.env.PLATFORMS || "all";
-          const include = choice === "all"
-            ? all
-            : all.filter((leg) => leg.platform === choice);
-          if (include.length === 0) {
-            throw new Error(`Unknown platform selection: ${choice}`);
-          }
+          const enabled = new Set([
+            ...(process.env.BUILD_MACOS === "true" ? ["macos"] : []),
+            ...(process.env.BUILD_LINUX === "true" ? ["linux"] : []),
+            ...(process.env.BUILD_WINDOWS === "true" ? ["windows"] : []),
+          ]);
+          const include = all.filter((leg) => enabled.has(leg.platform));
           console.log(`include=${JSON.stringify(include)}`);
           NODE
 
@@ -206,6 +214,7 @@ jobs:
 
   build:
     needs: [prune, select-platforms]
+    if: needs.select-platforms.outputs.include != '[]'
     permissions:
       contents: write
     strategy:
@@ -355,4 +364,80 @@ jobs:
           echo "Check the 'Delete previous artifacts' job log for how many bytes were freed; a green prune with 'from 0 of N' means the token lacks actions: write."
           echo "Then delete artifacts in other repositories / Packages, or add a payment method under Settings > Billing."
           echo "If distribution=release: confirm Settings > Actions > General > Workflow permissions allows contents: write, and that the 'test-build' release is a prerelease."
-          echo "To finish a build right now: re-run with distribution=release (default), platforms=windows, or upload_installers=false (no publishing at all)."
+          echo "To finish a build right now: re-run with distribution=release (default), only build_windows=true, or upload_installers=false (no publishing at all)."
+
+  # Runs in parallel with the desktop matrix when build_apk is checked, so a
+  # single manual run can produce Windows/macOS/Linux installers and the Android
+  # APK together. Publishing follows the same upload_installers/distribution
+  # switches as the desktop legs.
+  apk:
+    needs: [prune, select-platforms]
+    if: inputs.build_apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+          cache: npm
+
+      - name: Validate label
+        shell: bash
+        env:
+          LABEL: ${{ inputs.label }}
+        run: |
+          if ! [[ "$LABEL" =~ ^[A-Za-z0-9._-]{1,40}$ ]]; then
+            echo "::error::label must match ^[A-Za-z0-9._-]{1,40}$"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install mobile shell dependencies
+        working-directory: mobile-apk
+        run: npm ci
+
+      - name: Ensure Android SDK packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          fi
+
+      - name: Build installable APK
+        working-directory: mobile-apk
+        run: node scripts/build-apk.mjs
+
+      - name: Upload APK as artifact
+        if: inputs.upload_installers && inputs.distribution == 'artifact'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pi-agent-apk-${{ inputs.label }}
+          path: mobile-apk/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Publish APK to the rolling prerelease
+        if: inputs.upload_installers && inputs.distribution == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: test-build
+        run: |
+          apk="mobile-apk/android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$apk" ]; then
+            echo "::error::No APK was produced"
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "$apk" --clobber
+          echo "Download the APK from:"
+          gh release view "$RELEASE_TAG" --json url --jq .url
+
