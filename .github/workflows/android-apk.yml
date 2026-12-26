@@ -21,6 +21,12 @@ jobs:
         with:
           node-version: 22.19.0
           cache: npm
+      # Gradle 8.14.3 rejects ubuntu-latest's default JDK 25
+      # ("Unsupported class file major version 69"); AGP requires JDK 17+.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
       - run: npm ci
       - name: Install mobile shell dependencies
         working-directory: mobile-apk
