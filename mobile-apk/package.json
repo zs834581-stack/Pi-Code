@@ -1,0 +1,21 @@
+{
+  "name": "pi-mobile-apk",
+  "private": true,
+  "version": "0.15.0",
+  "description": "Android WebView shell for Pi Remote Relay",
+  "scripts": {
+    "sync": "cap sync android",
+    "build": "node scripts/build-apk.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.7.2",
+    "@capacitor/camera": "8.2.10",
+    "@capacitor/core": "8.7.2"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "4.0.0",
+    "@capacitor/cli": "8.7.2",
+    "esbuild": "0.28.2",
+    "jsqr": "1.4.0"
+  }
+}

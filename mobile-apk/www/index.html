@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#1a1a1a">
+<title>Pi Assistant</title>
+<style>
+  :root { --bg:#fff; --text:#1d1d1f; --muted:#6e6e73; --panel:#f2f2f4; --border:#d2d2d7; --accent:#0a84ff; --bad:#d93838; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#1a1a1a; --text:#f5f5f7; --muted:#a1a1a6; --panel:#2a2a2c; --border:#3a3a3c; } }
+  * { box-sizing:border-box; }
+  html,body { margin:0; min-height:100%; background:var(--bg); color:var(--text); font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif; }
+  .screen { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px 20px; }
+  .card { width:100%; max-width:380px; display:flex; flex-direction:column; gap:14px; }
+  h1 { margin:0; font-size:22px; }
+  p { margin:0; color:var(--muted); }
+  input { font:inherit; padding:11px 12px; border-radius:10px; border:1px solid var(--border); background:var(--panel); color:var(--text); }
+  button { font:inherit; font-weight:600; padding:12px; border:0; border-radius:10px; background:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; }
+  #status { color:var(--bad); font-size:13px; }
+</style>
+</head>
+<body>
+  <section class="screen">
+    <div class="card">
+      <h1>Pi Assistant</h1>
+      <p>Scan the QR code shown in Pi on your computer to pair this phone. All traffic between this phone and your computer is end-to-end encrypted.</p>
+      <button id="scan" type="button">Scan pairing QR code</button>
+      <p>Or paste the pairing link:</p>
+      <input id="link" type="text" placeholder="https://…/__shell/#pair=…" autocomplete="off" spellcheck="false" autocapitalize="off">
+      <button id="open" type="button">Connect</button>
+      <p id="status" role="status"></p>
+    </div>
+  </section>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -24,6 +24,11 @@ test("a matching install reports nothing", () => {
   assert.deepEqual(findInstallMismatches({ pkg, lock, readInstalledVersion: (n) => installed[n] ?? null }), []);
 });
 
+test("a leading v in an installed package's own version is normalized", () => {
+  const installed = { sdk: "v1.3.0", tool: "2.0.0", "native-mac": "1.0.0" };
+  assert.deepEqual(findInstallMismatches({ pkg, lock, readInstalledVersion: (n) => installed[n] ?? null }), []);
+});
+
 test("a stale or missing dependency is reported with both versions", () => {
   const installed = { sdk: "1.1.0" };
   assert.deepEqual(findInstallMismatches({ pkg, lock, readInstalledVersion: (n) => installed[n] ?? null }), [

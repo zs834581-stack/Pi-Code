@@ -27,7 +27,9 @@ export function findInstallMismatches({ pkg, lock, readInstalledVersion }) {
     const entry = lock.packages?.[`node_modules/${name}`];
     // Not in the lock (e.g. an optional dependency for another platform).
     if (!entry?.version) continue;
-    const installed = readInstalledVersion(name);
+    // Some published packages (e.g. dingtalk-stream) put a leading "v" in their
+    // own package.json version while the registry and lockfile omit it.
+    const installed = readInstalledVersion(name)?.replace(/^v(?=\d)/, "") ?? null;
     if (installed === entry.version) continue;
     if (installed === null && entry.optional) continue;
     mismatches.push({ name, expected: entry.version, installed });

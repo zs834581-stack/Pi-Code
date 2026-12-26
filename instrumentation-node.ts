@@ -103,6 +103,16 @@ function startSdkBackgroundWork(): void {
       });
   }
 
+  // Assistant channels (WeChat ClawBot / DingTalk / Feishu / QQ) must receive
+  // messages with no page open; loaded here to keep the startup graph light.
+  if (process.env.PI_WEB_DISABLE_ASSISTANT !== "1") {
+    void import("@/lib/assistant/runtime")
+      .then(({ restartAssistantFromConfig }) => restartAssistantFromConfig())
+      .catch((error) => {
+        console.error("[assistant] could not start:", error instanceof Error ? error.message : error);
+      });
+  }
+
   // Next evaluates a route's code on its first request, so the first
   // /api/sessions used to pay for importing the whole pi SDK, seconds on
   // Windows (#964). Warm Node's module cache now, unawaited, so the routes

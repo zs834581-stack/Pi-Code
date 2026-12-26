@@ -43,6 +43,7 @@ import { ConfigButton, ConfigDetailNavigationContext, ConfigSwitch, type ConfigD
 import { ArtifactsSettingRow, AutoTitleSettingRow } from "./ArtifactsSettingRow";
 import { RemoteAccessSection } from "./RemoteAccessSection";
 import { RelaySection } from "./RelaySection";
+import { AssistantSection } from "./AssistantSection";
 import { NetworkProxySection } from "./NetworkProxySection";
 import { TelemetrySettingsSection } from "./TelemetrySettingsSection";
 import { AgentBehaviorSection } from "./AgentBehaviorSection";
@@ -423,6 +424,8 @@ function GeneralSettings({
 
           <div className="settings-general-col">
             <RelaySection />
+
+            <AssistantSection />
 
             <RemoteAccessSection />
 

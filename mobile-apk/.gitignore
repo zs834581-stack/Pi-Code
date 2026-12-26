@@ -1,0 +1,7 @@
+node_modules/
+android/
+.shell-tmp/
+assets/
+www/__shell/
+www/tunnel-sw.js
+www/app.js
