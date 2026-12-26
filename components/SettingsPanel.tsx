@@ -43,7 +43,7 @@ import { ConfigButton, ConfigDetailNavigationContext, ConfigSwitch, type ConfigD
 import { ArtifactsSettingRow, AutoTitleSettingRow } from "./ArtifactsSettingRow";
 import { RemoteAccessSection } from "./RemoteAccessSection";
 import { RelaySection } from "./RelaySection";
-import { AssistantSection } from "./AssistantSection";
+import { AssistantSettingsPage } from "./AssistantSettingsPage";
 import { NetworkProxySection } from "./NetworkProxySection";
 import { TelemetrySettingsSection } from "./TelemetrySettingsSection";
 import { AgentBehaviorSection } from "./AgentBehaviorSection";
@@ -94,6 +94,7 @@ export function SettingsSectionIcon({ section, size = 16, strokeWidth = 1.8 }: {
   if (section === "agents") return <svg {...common} className="settings-section-icon is-agent"><rect x="5" y="7" width="14" height="11" rx="2" /><path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" /></svg>;
   if (section === "mcp") return <svg {...common}><rect x="3" y="3" width="18" height="7" rx="2" /><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6" /></svg>;
   if (section === "rsi") return <svg {...common}><path d="M12 3a4 4 0 0 0-4 4v1a3 3 0 0 0 0 6v2a4 4 0 0 0 8 0v-2a3 3 0 0 0 0-6V7a4 4 0 0 0-4-4Z" /><path d="M12 7v10M9 10h.01M15 14h.01" /></svg>;
+  if (section === "assistant") return <svg {...common}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" /><path d="M8 9h8M8 12h5" /></svg>;
   if (section === "plugins") return <svg {...common}><path d="M9 7V2M15 7V2M6 13V8a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v5a6 6 0 0 1-12 0ZM12 19v3" /></svg>;
   return <svg {...common}><rect x="2" y="3" width="20" height="14" rx="2" /><line x1="8" y1="21" x2="16" y2="21" /><line x1="12" y1="17" x2="12" y2="21" /></svg>;
 }
@@ -425,8 +426,6 @@ function GeneralSettings({
           <div className="settings-general-col">
             <RelaySection />
 
-            <AssistantSection />
-
             <RemoteAccessSection />
 
             <TelemetrySettingsSection />
@@ -470,6 +469,7 @@ export const SETTINGS_SECTION_ITEMS: { id: SettingsSection; labelKey: string; re
   { id: "plugins", labelKey: "common.plugins", requiresProject: true },
   { id: "mcp", labelKey: "settings.mcp", requiresProject: false },
   { id: "rsi", labelKey: "settings.rsi", requiresProject: false },
+  { id: "assistant", labelKey: "settings.assistant", requiresProject: false },
 ];
 
 // A phone shows Settings one level at a time: the sections, a section (its list), a row's detail.
@@ -786,6 +786,7 @@ export function SettingsPanel({
           {/* No project needed: the global mcp.json is listed alone, and a project adds its group. */}
           {sectionHost("mcp", <McpConfig embedded key={cwd ?? ""} cwd={cwd} trust={projectTrust} onTrustProject={onOpenTrustDialog} onProjectTrustChanged={onProjectTrustChanged} onClose={onClose} />)}
           {sectionHost("rsi", <RsiSettingsSection key={cwd ?? ""} cwd={cwd} />)}
+          {sectionHost("assistant", <AssistantSettingsPage />)}
           </ConfigDetailNavigationContext.Provider>
         </div>
       </div>

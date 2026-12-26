@@ -3,20 +3,21 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import qrcode from "qrcode-generator";
 import { createDedupedFetch } from "@/lib/deduped-fetch";
+import { useI18n } from "@/hooks/useI18n";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
 
 const fetch = createDedupedFetch(2_000);
 
 const CHANNELS = [
-  { id: "wechat", title: "WeChat ClawBot", hint: "Official iLink channel. Scan QR to bind, then enable." },
-  { id: "dingtalk", title: "DingTalk", hint: "Enterprise bot in Stream mode (Client ID + Secret)." },
-  { id: "feishu", title: "Feishu", hint: "Self-built app with long connection (App ID + Secret)." },
-  { id: "qq", title: "QQ Bot", hint: "Official bot gateway (AppID + AppSecret)." },
+  { id: "wechat", title: "WeChat ClawBot" },
+  { id: "dingtalk", title: "DingTalk" },
+  { id: "feishu", title: "Feishu" },
+  { id: "qq", title: "QQ Bot" },
 ] as const;
 
 type ChannelId = (typeof CHANNELS)[number]["id"];
 
-const FIELDS: Record<ChannelId, readonly { key: string; label: string; secret?: boolean }[]> = {
+const FIELDS: Record<ChannelId, readonly { key: string; label: string; secret?: boolean; intents?: boolean }[]> = {
   wechat: [{ key: "botToken", label: "Bot Token", secret: true }],
   dingtalk: [
     { key: "clientId", label: "Client ID" },
@@ -29,7 +30,7 @@ const FIELDS: Record<ChannelId, readonly { key: string; label: string; secret?: 
   qq: [
     { key: "appId", label: "AppID" },
     { key: "clientSecret", label: "AppSecret", secret: true },
-    { key: "intents", label: "Intents (optional)" },
+    { key: "intents", label: "Intents", intents: true },
   ],
 };
 
@@ -63,11 +64,12 @@ function QrCode({ text }: { text: string }) {
 }
 
 /**
- * Settings › General › Assistant channels: official IM bots (WeChat ClawBot,
+ * Settings › Assistant › chat channels: official IM bots (WeChat ClawBot,
  * DingTalk, Feishu, QQ) connected to this computer's pi agent. Credentials
  * stay in assistant.json (mode 0600) and are never returned by the API.
  */
 export function AssistantSection() {
+  const { t } = useI18n();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [drafts, setDrafts] = useState<Record<ChannelId, Draft>>({
     wechat: emptyDraft(), dingtalk: emptyDraft(), feishu: emptyDraft(), qq: emptyDraft(),
@@ -78,6 +80,35 @@ export function AssistantSection() {
   const [qrUrl, setQrUrl] = useState<string | null>(null);
   const [qrKey, setQrKey] = useState<string | null>(null);
   const [qrStatus, setQrStatus] = useState<string | null>(null);
+
+  const titleOf = (id: ChannelId): string => {
+    if (id === "wechat") return t("assistant.wechatTitle");
+    if (id === "dingtalk") return t("assistant.dingtalkTitle");
+    if (id === "feishu") return t("assistant.feishuTitle");
+    return t("assistant.qqTitle");
+  };
+
+  const hintOf = (id: ChannelId): string => {
+    if (id === "wechat") return t("assistant.wechatHint");
+    if (id === "dingtalk") return t("assistant.dingtalkHint");
+    if (id === "feishu") return t("assistant.feishuHint");
+    return t("assistant.qqHint");
+  };
+
+  const stateText = (state: string): string => {
+    if (state === "off") return t("assistant.stateOff");
+    if (state === "connecting") return t("assistant.stateConnecting");
+    if (state === "connected") return t("assistant.stateConnected");
+    if (state === "error") return t("assistant.stateError");
+    return state;
+  };
+
+  const qrStatusText = (status: string | null): string => {
+    if (!status || status === "wait" || status === "waiting") return t("assistant.qrWaiting");
+    if (status === "scaned" || status === "scanned") return t("assistant.qrScanned");
+    if (status === "expired") return t("assistant.qrExpired");
+    return status;
+  };
 
   const load = useCallback(async (initial = false) => {
     try {
@@ -125,8 +156,8 @@ export function AssistantSection() {
           }));
           setQrUrl(null);
           setQrKey(null);
-        } else if (data.status !== "expired" && data.status !== "waiting") {
-          setQrStatus(data.status ?? "waiting");
+        } else if (data.status !== "expired" && data.status !== "waiting" && data.status !== "wait") {
+          setQrStatus(data.status ?? "wait");
         }
       } catch (cause) {
         if (active) setQrStatus(cause instanceof Error ? cause.message : String(cause));
@@ -143,6 +174,7 @@ export function AssistantSection() {
 
   const save = async () => {
     setBusy(true);
+    setError(null);
     setNotice(null);
     try {
       const response = await fetch("/api/assistant", {
@@ -165,7 +197,7 @@ export function AssistantSection() {
       setDrafts((current) => Object.fromEntries(CHANNELS.map(({ id }) => [
         id, { ...current[id], credentials: {} },
       ])) as Record<ChannelId, Draft>);
-      setNotice("Saved and reconnected.");
+      setNotice(t("assistant.saved"));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -184,10 +216,10 @@ export function AssistantSection() {
         body: JSON.stringify({ action: "wechat_qr" }),
       });
       const data = await response.json() as { qrcode?: string; qrcodeUrl?: string; error?: string };
-      if (!response.ok || !data.qrcode || !data.qrcodeUrl) throw new Error(data.error || "QR failed");
+      if (!response.ok || !data.qrcode || !data.qrcodeUrl) throw new Error(data.error || t("assistant.qrFailed"));
       setQrUrl(data.qrcodeUrl);
       setQrKey(data.qrcode);
-      setQrStatus("Waiting for scan…");
+      setQrStatus("wait");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -197,6 +229,7 @@ export function AssistantSection() {
 
   const reconnect = async () => {
     setBusy(true);
+    setError(null);
     try {
       const response = await fetch("/api/assistant", {
         method: "POST",
@@ -205,7 +238,7 @@ export function AssistantSection() {
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       setSnapshot(await response.json() as Snapshot);
-      setNotice("Reconnected.");
+      setNotice(t("assistant.reconnected"));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -214,19 +247,24 @@ export function AssistantSection() {
   };
 
   if (snapshot && !snapshot.local) {
-    return <section className="settings-general-section"><p className="settings-general-error">Assistant channels can only be configured on this computer.</p></section>;
+    return <section className="settings-general-section"><p className="settings-general-error">{t("assistant.localOnly")}</p></section>;
   }
 
   return (
-    <section className="settings-general-section" aria-label="Assistant channels">
-      <div className="settings-general-head">
-        <div>
-          <h2>Assistant channels</h2>
-          <p>Control this computer&apos;s Pi agent from WeChat, DingTalk, Feishu, or QQ. Messages go only to the peers you allow.</p>
-        </div>
-        <div className="settings-general-actions">
-          <ConfigButton variant="secondary" disabled={busy} onClick={() => void reconnect()}>Reconnect</ConfigButton>
-          <ConfigButton variant="primary" disabled={busy} onClick={() => void save()}>{busy ? "Saving…" : "Save"}</ConfigButton>
+    <section className="settings-general-section" aria-label={t("assistant.channelsTitle")}>
+      <h3 className="settings-general-heading">{t("assistant.channelsTitle")}</h3>
+      <p className="settings-general-description">{t("assistant.channelsHint")}</p>
+
+      <div className="settings-option-list">
+        <div className="settings-option">
+          <span className="settings-option-text">
+            <span className="settings-option-title">{t("assistant.manageTitle")}</span>
+            <span className="settings-option-hint">{t("assistant.manageHint")}</span>
+          </span>
+          <div className="settings-option-action" style={{ display: "flex", gap: 8 }}>
+            <ConfigButton variant="secondary" disabled={busy} onClick={() => void reconnect()}>{t("assistant.reconnect")}</ConfigButton>
+            <ConfigButton variant="primary" disabled={busy} onClick={() => void save()}>{busy ? t("assistant.saving") : t("assistant.save")}</ConfigButton>
+          </div>
         </div>
       </div>
 
@@ -236,62 +274,78 @@ export function AssistantSection() {
       {qrUrl && (
         <div className="relay-qr-box">
           <QrCode text={qrUrl} />
-          <p>Scan with WeChat ClawBot → Connect a new OpenClaw / bot. {qrStatus}</p>
-          <ConfigButton variant="secondary" onClick={() => { setQrUrl(null); setQrKey(null); setQrStatus(null); }}>Cancel</ConfigButton>
+          <p>{t("assistant.qrHint")} {qrStatusText(qrStatus)}</p>
+          <ConfigButton variant="secondary" onClick={() => { setQrUrl(null); setQrKey(null); setQrStatus(null); }}>{t("i18n.cancel")}</ConfigButton>
         </div>
       )}
 
-      {CHANNELS.map(({ id, title, hint }) => {
-        const draft = drafts[id];
-        const status = snapshot?.status[id];
-        const fields = snapshot?.config.channels[id]?.fields ?? {};
-        return (
-          <div key={id} className="settings-general-row" style={{ display: "flex", flexDirection: "column", gap: 8, paddingBlock: 12 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-              <div>
-                <strong>{title}</strong>
-                <div className="settings-general-hint">{hint}</div>
-                <div className="settings-general-hint">Status: {status?.state ?? "off"}{status?.detail ? ` · ${status.detail}` : ""}</div>
-              </div>
-              <ConfigSwitch
-                checked={draft.enabled}
-                label={`Enable ${title}`}
-                onChange={(enabled) => updateDraft(id, { enabled })}
-              />
-            </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              {FIELDS[id].map((field) => (
-                <input
-                  key={field.key}
-                  type={field.secret ? "password" : "text"}
-                  placeholder={fields[field.key] ? `${field.label} (configured)` : field.label}
-                  aria-label={`${title} ${field.label}`}
-                  value={draft.credentials[field.key] ?? ""}
-                  onChange={(event) => updateDraft(id, {
-                    credentials: { ...draft.credentials, [field.key]: event.target.value },
-                  })}
-                  style={{ flex: "1 1 160px", font: "inherit", padding: "7px 9px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--panel)", color: "var(--text)" }}
+      <div className="settings-option-list">
+        {CHANNELS.map(({ id }) => {
+          const draft = drafts[id];
+          const title = titleOf(id);
+          const status = snapshot?.status[id];
+          const fields = snapshot?.config.channels[id]?.fields ?? {};
+          return (
+            <div key={id} className="settings-option" style={{ display: "block" }}>
+              <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12 }}>
+                <span className="settings-option-text">
+                  <span className="settings-option-title">{title}</span>
+                  <span className="settings-option-hint">{hintOf(id)}</span>
+                  <span className="settings-option-hint">
+                    {t("assistant.statusLabel")}: {stateText(status?.state ?? "off")}{status?.detail ? ` · ${status.detail}` : ""}
+                  </span>
+                </span>
+                <ConfigSwitch
+                  checked={draft.enabled}
+                  label={t("assistant.enableLabel") + " " + title}
+                  onChange={(enabled) => updateDraft(id, { enabled })}
                 />
-              ))}
-            </div>
-            <input
-              type="text"
-              placeholder="Allowed user IDs (comma-separated; empty = any peer)"
-              aria-label={`${title} allowed user IDs`}
-              value={draft.allowFrom}
-              onChange={(event) => updateDraft(id, { allowFrom: event.target.value })}
-              style={{ font: "inherit", padding: "7px 9px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--panel)", color: "var(--text)" }}
-            />
-            {id === "wechat" && (
-              <div>
-                <ConfigButton variant="secondary" disabled={busy} onClick={() => void startWechatQr()}>
-                  Scan QR to bind WeChat
-                </ConfigButton>
               </div>
-            )}
-          </div>
-        );
-      })}
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10, marginTop: 10 }}>
+                {FIELDS[id].map((field) => {
+                  const fieldLabel = field.intents ? t("assistant.intentsLabel") : field.label;
+                  return (
+                    <label key={field.key} className="remote-access-step">
+                      <span className="settings-option-hint">{fieldLabel}{fields[field.key] ? ` · ${t("assistant.configuredTag")}` : ""}</span>
+                      <input
+                        className="mcp-add-input"
+                        type={field.secret ? "password" : "text"}
+                        placeholder={fieldLabel}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label={`${title} ${fieldLabel}`}
+                        value={draft.credentials[field.key] ?? ""}
+                        onChange={(event) => updateDraft(id, {
+                          credentials: { ...draft.credentials, [field.key]: event.target.value },
+                        })}
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+              <label className="remote-access-step" style={{ marginTop: 10 }}>
+                <span className="settings-option-hint">{t("assistant.allowFromLabel")}</span>
+                <input
+                  className="mcp-add-input"
+                  type="text"
+                  placeholder={t("assistant.allowFromLabel")}
+                  spellCheck={false}
+                  aria-label={`${title} ${t("assistant.allowFromLabel")}`}
+                  value={draft.allowFrom}
+                  onChange={(event) => updateDraft(id, { allowFrom: event.target.value })}
+                />
+              </label>
+              {id === "wechat" && (
+                <div style={{ marginTop: 10 }}>
+                  <ConfigButton variant="secondary" disabled={busy} onClick={() => void startWechatQr()}>
+                    {t("assistant.bindWechat")}
+                  </ConfigButton>
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </section>
   );
 }
