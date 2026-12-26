@@ -10,7 +10,7 @@ import {
   type RequestHead,
   type ResponseHead,
 } from "./frames.ts";
-import { HandshakeState, base64UrlDecode, type KeyPair, type Transport } from "./noise.ts";
+import { HandshakeState, base64UrlDecode, dhLen, supportedDhAlgorithms, type DhAlgorithm, type KeyPair, type Transport } from "./noise.ts";
 
 /**
  * The phone end of the relay (docs/remote-relay.md): pairing with a QR ticket,
@@ -21,6 +21,9 @@ import { HandshakeState, base64UrlDecode, type KeyPair, type Transport } from ".
 
 export const MODE_SESSION = 1;
 export const MODE_PAIR = 2;
+/** P-256 ECDH variants for Android WebView < 133 (Android 12+ stock WebViews). */
+export const MODE_SESSION_P256 = 3;
+export const MODE_PAIR_P256 = 4;
 const PING_INTERVAL_MS = 25_000;
 const EMPTY = new Uint8Array(0);
 
@@ -28,6 +31,7 @@ export interface PairingTicket {
   relayUrl: string;
   agentId: string;
   desktopKey: Uint8Array;
+  desktopKeyP256?: Uint8Array;
   pairingId: Uint8Array;
   secret: Uint8Array;
 }
@@ -36,7 +40,9 @@ export interface PairingTicket {
 export interface PhoneConfig {
   relayUrl: string;
   agentId: string;
+  /** Desktop static public key for `algorithm` (32 bytes X25519 or 65 bytes P-256). */
   desktopKey: Uint8Array;
+  algorithm?: DhAlgorithm;
   device: KeyPair;
   deviceId?: string;
 }
@@ -63,14 +69,16 @@ export function parsePairingTicket(fragment: string): PairingTicket | null {
   const match = /(?:^#?|&)pair=([A-Za-z0-9_-]+)/.exec(fragment);
   if (!match) return null;
   try {
-    const value = decodeJson<{ v?: number; r?: string; a?: string; k?: string; i?: string; s?: string }>(base64UrlDecode(match[1]));
+    const value = decodeJson<{ v?: number; r?: string; a?: string; k?: string; k2?: string; i?: string; s?: string }>(base64UrlDecode(match[1]));
     if (value.v !== 1 || typeof value.r !== "string" || !/^wss?:\/\//.test(value.r)) return null;
     if (typeof value.a !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(value.a)) return null;
     const desktopKey = base64UrlDecode(value.k ?? "");
+    const desktopKeyP256 = value.k2 ? base64UrlDecode(value.k2) : undefined;
     const pairingId = base64UrlDecode(value.i ?? "");
     const secret = base64UrlDecode(value.s ?? "");
     if (desktopKey.length !== 32 || pairingId.length !== 8 || secret.length !== 32) return null;
-    return { relayUrl: value.r, agentId: value.a, desktopKey, pairingId, secret };
+    if (desktopKeyP256 && desktopKeyP256.length !== 65) return null;
+    return { relayUrl: value.r, agentId: value.a, desktopKey, ...(desktopKeyP256 ? { desktopKeyP256 } : {}), pairingId, secret };
   } catch {
     return null;
   }
@@ -155,19 +163,34 @@ class Channel {
   }
 }
 
+/** X25519 when available (existing pairings), P-256 on Android WebView < 133. */
+export async function preferredDhAlgorithm(): Promise<DhAlgorithm> {
+  const supported = await supportedDhAlgorithms();
+  if (supported.includes("25519")) return "25519";
+  if (supported.includes("P256")) return "P256";
+  throw new Error("This WebView lacks the ECDH algorithms needed for encryption.");
+}
+
 async function handshake(
   channel: Channel,
-  options: { pattern: "IK" | "IKpsk2"; agentId: string; desktopKey: Uint8Array; device: KeyPair; psk?: Uint8Array; prefix: Uint8Array; payload: unknown },
+  options: { pattern: "IK" | "IKpsk2"; algorithm: DhAlgorithm; agentId: string; desktopKey: Uint8Array; device: KeyPair; psk?: Uint8Array; prefix: Uint8Array; payload: unknown },
 ): Promise<Transport> {
+  const mode = options.algorithm === "P256"
+    ? (options.pattern === "IK" ? MODE_SESSION_P256 : MODE_PAIR_P256)
+    : (options.pattern === "IK" ? MODE_SESSION : MODE_PAIR);
+  if (options.desktopKey.length !== dhLen(options.algorithm)) {
+    throw new Error("desktop key does not match the selected ECDH algorithm");
+  }
   const state = await HandshakeState.create({
     pattern: options.pattern,
+    algorithm: options.algorithm,
     initiator: true,
     prologue: relayPrologue(options.agentId),
     s: options.device,
     rs: options.desktopKey,
     psk: options.psk,
   });
-  channel.send(concat(options.prefix, await state.writeMessage(encodeJson(options.payload))));
+  channel.send(concat(Uint8Array.of(mode), options.prefix.subarray(1), await state.writeMessage(encodeJson(options.payload))));
   await state.readMessage(await channel.next());
   return state.split();
 }
@@ -180,17 +203,22 @@ export async function pairPhone(options: {
   ticket: PairingTicket;
   device: KeyPair;
   name: string;
+  algorithm?: DhAlgorithm;
   socket?: SocketFactory;
   /** With the code the desktop shows next to this request; the user compares them. */
   onWaitingForApproval?: (code: string) => void;
-}): Promise<{ deviceId: string }> {
+}): Promise<{ deviceId: string; algorithm: DhAlgorithm }> {
   const { ticket } = options;
+  const algorithm = options.algorithm ?? await preferredDhAlgorithm();
+  const desktopKey = algorithm === "P256" ? ticket.desktopKeyP256 : ticket.desktopKey;
+  if (!desktopKey) throw new Error(`This pairing link lacks a ${algorithm} desktop key; create a new QR code.`);
   const channel = await Channel.open(`${ticket.relayUrl}/client?agent=${encodeURIComponent(ticket.agentId)}`, options.socket ?? defaultSocket);
   try {
     const transport = await handshake(channel, {
       pattern: "IKpsk2",
+      algorithm,
       agentId: ticket.agentId,
-      desktopKey: ticket.desktopKey,
+      desktopKey,
       device: options.device,
       psk: ticket.secret,
       prefix: concat(Uint8Array.of(MODE_PAIR), ticket.pairingId),
@@ -203,7 +231,7 @@ export async function pairPhone(options: {
     if (frame.type !== FrameType.PairResult) throw new Error("unexpected reply while pairing");
     const result = decodeJson<{ ok?: boolean; deviceId?: string; reason?: string }>(frame.payload);
     if (!result.ok || typeof result.deviceId !== "string") throw new Error(result.reason === "denied" ? "Pairing was denied on the computer." : "Pairing failed.");
-    return { deviceId: result.deviceId };
+    return { deviceId: result.deviceId, algorithm };
   } finally {
     channel.socket.close(1000, "done");
   }
@@ -246,6 +274,7 @@ export class PhoneTunnel {
     channel.onClose = (error) => this.fail(error);
     this.transport = await handshake(channel, {
       pattern: "IK",
+      algorithm: this.config.algorithm ?? "25519",
       agentId: this.config.agentId,
       desktopKey: this.config.desktopKey,
       device: this.config.device,

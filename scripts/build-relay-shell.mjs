@@ -20,8 +20,9 @@ await build({
   outfile: join(shell, "shell.js"),
   bundle: true,
   format: "esm",
-  // X25519 in WebCrypto: Safari 17, Chrome 133.
-  target: ["safari17", "chrome120"],
+  // Android 12 ships WebView on Chromium 91-93; P-256 ECDH covers its WebCrypto,
+  // and targeting chrome91 keeps the emitted JS syntax within that engine.
+  target: ["safari17", "chrome91"],
   minify: true,
   sourcemap: false,
   legalComments: "none",

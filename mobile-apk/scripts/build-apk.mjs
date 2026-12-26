@@ -34,7 +34,7 @@ await build({
   outfile: join(www, "app.js"),
   bundle: true,
   format: "iife",
-  target: ["chrome120"],
+  target: ["chrome91"],
   minify: true,
   logLevel: "warning",
 });

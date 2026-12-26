@@ -29,6 +29,9 @@ export interface RelayIdentity {
   /** Raw X25519 private key for Noise. */
   noisePrivate: Uint8Array;
   noisePublic: Uint8Array;
+  /** Optional P-256 ECDH static key for phones whose WebView lacks X25519. */
+  noiseP256Private?: Uint8Array;
+  noiseP256Public?: Uint8Array;
   /** ECDSA P-256 key pair (JWK) the relay authenticates this desktop with. */
   signingPrivate: JsonWebKey;
   signingPublicSpki: Uint8Array;
@@ -114,23 +117,53 @@ export function writeRelayConfig(dir: string, config: RelayConfig): void {
   writeJson(dir, "relay.json", { version: 1, ...config });
 }
 
+async function createP256NoiseKey(): Promise<{ privateKey: Uint8Array; publicKey: Uint8Array }> {
+  const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]) as CryptoKeyPair;
+  const jwk = await crypto.subtle.exportKey("jwk", pair.privateKey);
+  return {
+    privateKey: base64UrlDecode(jwk.d!),
+    publicKey: new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)),
+  };
+}
+
 export async function loadOrCreateIdentity(dir: string): Promise<RelayIdentity> {
   const stored = readJson(join(dir, "relay-identity.json")) as {
-    noisePrivate?: string; noisePublic?: string; signingPrivate?: JsonWebKey; signingPublicSpki?: string;
+    noisePrivate?: string; noisePublic?: string;
+    noiseP256Private?: string; noiseP256Public?: string;
+    signingPrivate?: JsonWebKey; signingPublicSpki?: string;
   } | null;
   if (stored?.noisePrivate && stored.noisePublic && stored.signingPrivate && stored.signingPublicSpki) {
+    let p256Private = stored.noiseP256Private ? base64UrlDecode(stored.noiseP256Private) : undefined;
+    let p256Public = stored.noiseP256Public ? base64UrlDecode(stored.noiseP256Public) : undefined;
+    if (!p256Private || !p256Public) {
+      // Upgrade an existing identity in place so older phones keep their X25519 pairing.
+      const p256 = await createP256NoiseKey();
+      p256Private = p256.privateKey;
+      p256Public = p256.publicKey;
+      writeJson(dir, "relay-identity.json", {
+        ...stored,
+        version: 1,
+        noiseP256Private: base64UrlEncode(p256Private),
+        noiseP256Public: base64UrlEncode(p256Public),
+      });
+    }
     return {
       noisePrivate: base64UrlDecode(stored.noisePrivate),
       noisePublic: base64UrlDecode(stored.noisePublic),
+      noiseP256Private: p256Private,
+      noiseP256Public: p256Public,
       signingPrivate: stored.signingPrivate,
       signingPublicSpki: base64UrlDecode(stored.signingPublicSpki),
     };
   }
   const noise = await generateKeyPair(true);
+  const p256 = await createP256NoiseKey();
   const signing = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) as CryptoKeyPair;
   const identity: RelayIdentity = {
     noisePrivate: await exportPrivateKey(noise),
     noisePublic: noise.publicKey,
+    noiseP256Private: p256.privateKey,
+    noiseP256Public: p256.publicKey,
     signingPrivate: await crypto.subtle.exportKey("jwk", signing.privateKey),
     signingPublicSpki: new Uint8Array(await crypto.subtle.exportKey("spki", signing.publicKey)),
   };
@@ -138,6 +171,8 @@ export async function loadOrCreateIdentity(dir: string): Promise<RelayIdentity> 
     version: 1,
     noisePrivate: base64UrlEncode(identity.noisePrivate),
     noisePublic: base64UrlEncode(identity.noisePublic),
+    noiseP256Private: base64UrlEncode(identity.noiseP256Private!),
+    noiseP256Public: base64UrlEncode(identity.noiseP256Public!),
     signingPrivate: identity.signingPrivate,
     signingPublicSpki: base64UrlEncode(identity.signingPublicSpki),
   });

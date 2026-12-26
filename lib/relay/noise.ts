@@ -1,8 +1,13 @@
 /**
  * Noise Protocol Framework, revision 34: the IK and IKpsk2 handshake patterns
- * with X25519, AES-256-GCM and SHA-256, on WebCrypto alone, so the phone shell
- * and the desktop connector run this same module. Verified byte for byte
- * against the cacophony test vectors (lib/relay/noise.test.mjs).
+ * with X25519 or P-256 ECDH, AES-256-GCM and SHA-256, on WebCrypto alone, so
+ * the phone shell and the desktop connector run this same module. Verified byte
+ * for byte against the cacophony test vectors (lib/relay/noise.test.mjs).
+ *
+ * X25519 is the default for existing pairings. P-256 is a fallback for Android
+ * WebView < 133 (Android 12 and older WebViews), which has no WebCrypto X25519
+ * but supports ECDH P-256 since Android 5. The DH algorithm is part of the Noise
+ * protocol name, so the two variants cannot be mixed or downgraded unnoticed.
  *
  * IK: the phone knows the desktop's static key (from pairing) and sends its own,
  * encrypted, in the first message; the desktop accepts only paired devices.
@@ -12,7 +17,13 @@
 
 const subtle = globalThis.crypto.subtle;
 
+export type DhAlgorithm = "25519" | "P256";
+
 export const DHLEN = 32;
+/** X25519: 32-byte raw key; P-256: 65-byte uncompressed SEC1 point. */
+export function dhLen(algorithm: DhAlgorithm = "25519"): number {
+  return algorithm === "P256" ? 65 : DHLEN;
+}
 const HASHLEN = 32;
 const TAGLEN = 16;
 /** Largest Noise message (spec §3). */
@@ -29,8 +40,9 @@ export type NoisePattern = "IK" | "IKpsk2";
 
 export interface KeyPair {
   privateKey: CryptoKey;
-  /** Raw 32-byte X25519 public key. */
+  /** Raw public key: 32 bytes for X25519, 65 bytes (uncompressed SEC1) for P-256. */
   publicKey: Uint8Array;
+  algorithm: DhAlgorithm;
 }
 
 export class NoiseError extends Error {}
@@ -78,21 +90,47 @@ function nonceBytes(n: number): Uint8Array {
 // X25519 PKCS#8 wrapper (RFC 8410) around a raw 32-byte private key.
 const PKCS8_PREFIX = Uint8Array.from([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x04, 0x22, 0x04, 0x20]);
 
-export async function generateKeyPair(extractable = false): Promise<KeyPair> {
+export async function generateKeyPair(extractable = false, algorithm: DhAlgorithm = "25519"): Promise<KeyPair> {
+  if (algorithm === "P256") {
+    const pair = await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, extractable, ["deriveBits"]) as CryptoKeyPair;
+    return { privateKey: pair.privateKey, publicKey: new Uint8Array(await subtle.exportKey("raw", pair.publicKey)), algorithm };
+  }
   const pair = await subtle.generateKey({ name: "X25519" }, extractable, ["deriveBits"]) as CryptoKeyPair;
-  return { privateKey: pair.privateKey, publicKey: new Uint8Array(await subtle.exportKey("raw", pair.publicKey)) };
+  return { privateKey: pair.privateKey, publicKey: new Uint8Array(await subtle.exportKey("raw", pair.publicKey)), algorithm };
 }
 
 /** A key pair from a raw private key (test vectors, keys loaded from disk). */
-export async function keyPairFromPrivate(raw: Uint8Array, extractable = false): Promise<KeyPair> {
-  if (raw.length !== DHLEN) throw new NoiseError("X25519 private key must be 32 bytes");
+export async function keyPairFromPrivate(
+  raw: Uint8Array,
+  extractable = false,
+  algorithm: DhAlgorithm = "25519",
+  publicKey?: Uint8Array,
+): Promise<KeyPair> {
+  if (raw.length !== DHLEN) throw new NoiseError(`${algorithm} private key must be 32 bytes`);
+  if (algorithm === "P256") {
+    // WebCrypto cannot derive a P-256 public point from a private scalar, so the
+    // desktop stores both (and the phone persists its CryptoKey or raw scalar + point).
+    if (!publicKey || publicKey.length !== 65 || publicKey[0] !== 0x04) {
+      throw new NoiseError("P-256 public key must be 65 bytes uncompressed");
+    }
+    const privateKey = await subtle.importKey("jwk", {
+      kty: "EC",
+      crv: "P-256",
+      x: base64UrlEncode(publicKey.subarray(1, 33)),
+      y: base64UrlEncode(publicKey.subarray(33, 65)),
+      d: base64UrlEncode(raw),
+      ext: true,
+      key_ops: ["deriveBits"],
+    }, { name: "ECDH", namedCurve: "P-256" }, extractable, ["deriveBits"]);
+    return { privateKey, publicKey: publicKey.slice(), algorithm };
+  }
   const exportable = await subtle.importKey("pkcs8", buffer(concat(PKCS8_PREFIX, raw)), { name: "X25519" }, true, ["deriveBits"]);
   const jwk = await subtle.exportKey("jwk", exportable);
-  const publicKey = base64UrlDecode(jwk.x!);
+  const pub = base64UrlDecode(jwk.x!);
   const privateKey = extractable
     ? exportable
     : await subtle.importKey("pkcs8", buffer(concat(PKCS8_PREFIX, raw)), { name: "X25519" }, false, ["deriveBits"]);
-  return { privateKey, publicKey };
+  return { privateKey, publicKey: pub, algorithm };
 }
 
 /** The raw private key of an extractable pair, for storing on the desktop. */
@@ -101,18 +139,36 @@ export async function exportPrivateKey(pair: KeyPair): Promise<Uint8Array> {
   return base64UrlDecode(jwk.d!);
 }
 
-async function dh(pair: KeyPair, remotePublic: Uint8Array): Promise<Uint8Array> {
-  let out: Uint8Array;
+/** Which DH algorithms this WebCrypto implementation supports. */
+export async function supportedDhAlgorithms(): Promise<DhAlgorithm[]> {
+  const out: DhAlgorithm[] = [];
   try {
+    await subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]);
+    out.push("25519");
+  } catch { /* Android WebView < 133, Safari < 17 */ }
+  try {
+    await subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+    out.push("P256");
+  } catch { /* no WebCrypto ECDH */ }
+  return out;
+}
+
+async function dh(pair: KeyPair, remotePublic: Uint8Array): Promise<Uint8Array> {
+  try {
+    if (pair.algorithm === "P256") {
+      if (remotePublic.length !== 65) throw new NoiseError("invalid remote public key");
+      const pub = await subtle.importKey("raw", buffer(remotePublic), { name: "ECDH", namedCurve: "P-256" }, false, []);
+      return new Uint8Array(await subtle.deriveBits({ name: "ECDH", public: pub }, pair.privateKey, 256));
+    }
     const pub = await subtle.importKey("raw", buffer(remotePublic), { name: "X25519" }, true, []);
-    out = new Uint8Array(await subtle.deriveBits({ name: "X25519", public: pub }, pair.privateKey, DHLEN * 8));
+    const out = new Uint8Array(await subtle.deriveBits({ name: "X25519", public: pub }, pair.privateKey, DHLEN * 8));
+    // An all-zero result means a low-order public key; refuse it rather than key on zeros.
+    if (out.every((b) => b === 0)) throw new NoiseError("invalid remote public key");
+    return out;
   } catch {
-    // WebCrypto refuses low-order points itself (an all-zero shared secret).
+    // WebCrypto refuses low-order points itself; invalid encodings land here too.
     throw new NoiseError("invalid remote public key");
   }
-  // An all-zero result means a low-order public key; refuse it rather than key on zeros.
-  if (out.every((b) => b === 0)) throw new NoiseError("invalid remote public key");
-  return out;
 }
 
 export class CipherState {
@@ -228,6 +284,8 @@ export interface HandshakeOptions {
   rs?: Uint8Array;
   /** 32-byte pre-shared key for IKpsk2. */
   psk?: Uint8Array;
+  /** DH algorithm; defaults to X25519 for compatibility with existing pairings. */
+  algorithm?: DhAlgorithm;
   /** Fixed ephemeral key, for test vectors only. */
   e?: KeyPair;
 }
@@ -250,10 +308,12 @@ export class HandshakeState {
   private re: Uint8Array | null = null;
   private rs: Uint8Array | null;
   private readonly hasPsk: boolean;
+  private readonly algorithm: DhAlgorithm;
   private readonly options: HandshakeOptions;
 
   private constructor(options: HandshakeOptions) {
     this.options = options;
+    this.algorithm = options.algorithm ?? "25519";
     this.messages = PATTERNS[options.pattern];
     this.e = options.e ?? null;
     this.rs = options.rs ?? null;
@@ -264,7 +324,8 @@ export class HandshakeState {
 
   static async create(options: HandshakeOptions): Promise<HandshakeState> {
     const state = new HandshakeState(options);
-    await state.symmetric.initialize(`Noise_${options.pattern}_25519_AESGCM_SHA256`);
+    const dhName = state.algorithm === "P256" ? "P256" : "25519";
+    await state.symmetric.initialize(`Noise_${options.pattern}_${dhName}_AESGCM_SHA256`);
     await state.symmetric.mixHash(options.prologue);
     // IK pre-message: <- s
     await state.symmetric.mixHash(options.initiator ? state.rs! : options.s.publicKey);
@@ -295,7 +356,7 @@ export class HandshakeState {
     const parts: Uint8Array[] = [];
     for (const token of tokens) {
       if (token === "e") {
-        this.e ??= await generateKeyPair();
+        this.e ??= await generateKeyPair(false, this.algorithm);
         parts.push(this.e.publicKey);
         await this.symmetric.mixHash(this.e.publicKey);
         if (this.hasPsk) await this.symmetric.mixKey(this.e.publicKey);
@@ -326,11 +387,11 @@ export class HandshakeState {
     };
     for (const token of tokens) {
       if (token === "e") {
-        this.re = take(DHLEN).slice();
+        this.re = take(dhLen(this.algorithm)).slice();
         await this.symmetric.mixHash(this.re);
         if (this.hasPsk) await this.symmetric.mixKey(this.re);
       } else if (token === "s") {
-        const length = this.symmetric.cipher.hasKey() ? DHLEN + TAGLEN : DHLEN;
+        const length = dhLen(this.algorithm) + (this.symmetric.cipher.hasKey() ? TAGLEN : 0);
         this.rs = (await this.symmetric.decryptAndHash(take(length))).slice();
       } else if (token === "psk") {
         await this.symmetric.mixKeyAndHash(this.options.psk!);

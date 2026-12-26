@@ -18,6 +18,7 @@ import {
   NoiseError,
   base64UrlEncode,
   keyPairFromPrivate,
+  type DhAlgorithm,
   type KeyPair,
   type Transport,
 } from "./noise.ts";
@@ -50,6 +51,9 @@ const CLIENT_ID_BYTES = 16;
 /** First byte of a phone's first message. */
 export const MODE_SESSION = 1;
 export const MODE_PAIR = 2;
+/** P-256 ECDH variants for phones whose WebView lacks X25519 (Android 12+). */
+export const MODE_SESSION_P256 = 3;
+export const MODE_PAIR_P256 = 4;
 export const PAIRING_ID_BYTES = 8;
 export const PAIRING_TTL_MS = 5 * 60_000;
 export interface ConnectorLimits {
@@ -224,7 +228,7 @@ export class RelayConnector {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly sessions = new Map<string, PhoneSession>();
   private readonly pairings = new Map<string, Pairing>();
-  private staticKey: KeyPair | null = null;
+  private staticKeys = new Map<DhAlgorithm, KeyPair>();
   readonly agentId: string;
   readonly limits: ConnectorLimits;
   private config: RelayConfig;
@@ -410,9 +414,20 @@ export class RelayConnector {
     this.options.onChange?.();
   }
 
-  private async staticKeyPair(): Promise<KeyPair> {
-    this.staticKey ??= await keyPairFromPrivate(this.options.identity.noisePrivate);
-    return this.staticKey;
+  private async staticKeyPair(algorithm: DhAlgorithm = "25519"): Promise<KeyPair> {
+    const cached = this.staticKeys.get(algorithm);
+    if (cached) return cached;
+    if (algorithm === "P256") {
+      const raw = this.options.identity.noiseP256Private;
+      const pub = this.options.identity.noiseP256Public;
+      if (!raw || !pub) throw new NoiseError("identity lacks a P-256 noise key");
+      const pair = await keyPairFromPrivate(raw, false, "P256", pub);
+      this.staticKeys.set(algorithm, pair);
+      return pair;
+    }
+    const pair = await keyPairFromPrivate(this.options.identity.noisePrivate);
+    this.staticKeys.set(algorithm, pair);
+    return pair;
   }
 
   async handlePhoneMessage(session: PhoneSession, bytes: Uint8Array): Promise<void> {
@@ -458,11 +473,12 @@ export class RelayConnector {
 
   private async handshake(session: PhoneSession, bytes: Uint8Array): Promise<void> {
     const mode = bytes[0];
+    const algorithm: DhAlgorithm = mode === MODE_SESSION_P256 || mode === MODE_PAIR_P256 ? "P256" : "25519";
     const prologue = relayPrologue(this.agentId);
-    const s = await this.staticKeyPair();
     try {
-      if (mode === MODE_SESSION) {
-        const state = await HandshakeState.create({ pattern: "IK", initiator: false, prologue, s });
+      const s = await this.staticKeyPair(algorithm);
+      if (mode === MODE_SESSION || mode === MODE_SESSION_P256) {
+        const state = await HandshakeState.create({ pattern: "IK", initiator: false, prologue, s, algorithm });
         await state.readMessage(bytes.subarray(1));
         const phoneKey = state.remoteStatic!;
         const deviceId = deviceIdFor(phoneKey);
@@ -474,13 +490,13 @@ export class RelayConnector {
         session.pendingDevice = { id: deviceId, name: device.name };
         return;
       }
-      if (mode === MODE_PAIR) {
+      if (mode === MODE_PAIR || mode === MODE_PAIR_P256) {
         const id = base64UrlEncode(bytes.subarray(1, 1 + PAIRING_ID_BYTES));
         const pairing = this.pairings.get(id);
         if (!pairing || pairing.used || pairing.expiresAt < Date.now()) {
           return session.close("no such pairing");
         }
-        const state = await HandshakeState.create({ pattern: "IKpsk2", initiator: false, prologue, s, psk: pairing.secret });
+        const state = await HandshakeState.create({ pattern: "IKpsk2", initiator: false, prologue, s, psk: pairing.secret, algorithm });
         await state.readMessage(bytes.subarray(1 + PAIRING_ID_BYTES));
         session.transport = await this.finish(state, session);
         // Not a request yet: the phone proves the secret with its first transport message.
@@ -624,6 +640,8 @@ export class RelayConnector {
       r: this.config.url,
       a: this.agentId,
       k: base64UrlEncode(this.options.identity.noisePublic),
+      // Old phones ignore unknown fields and keep using k (X25519).
+      ...(this.options.identity.noiseP256Public ? { k2: base64UrlEncode(this.options.identity.noiseP256Public) } : {}),
       i: id,
       s: base64UrlEncode(secret),
     }));

@@ -1,5 +1,5 @@
-import { exportPrivateKey, generateKeyPair, keyPairFromPrivate, type KeyPair } from "../lib/relay/noise.ts";
-import { PhoneTunnel, pairPhone, parsePairingTicket, type PhoneConfig } from "../lib/relay/phone-client.ts";
+import { exportPrivateKey, generateKeyPair, keyPairFromPrivate, supportedDhAlgorithms, type DhAlgorithm, type KeyPair } from "../lib/relay/noise.ts";
+import { PhoneTunnel, pairPhone, parsePairingTicket, preferredDhAlgorithm, type PhoneConfig } from "../lib/relay/phone-client.ts";
 import { safeAppPath } from "./paths.ts";
 
 /**
@@ -16,6 +16,7 @@ interface StoredConfig {
   relayUrl: string;
   agentId: string;
   desktopKey: Uint8Array;
+  algorithm?: DhAlgorithm;
   /** Non-extractable key, where the browser can keep a CryptoKey in IndexedDB. */
   devicePrivate?: CryptoKey;
   /** Raw private key, where it cannot (see canKeepCryptoKeys). */
@@ -64,9 +65,11 @@ async function dbPut(value: StoredConfig | null): Promise<void> {
  * script could copy it rather than only use it, which is the price of not
  * silently forgetting the pairing.
  */
-async function canKeepCryptoKeys(): Promise<boolean> {
+async function canKeepCryptoKeys(algorithm: DhAlgorithm): Promise<boolean> {
   try {
-    const probe = await crypto.subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]) as CryptoKeyPair;
+    const probe = algorithm === "P256"
+      ? await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]) as CryptoKeyPair
+      : await crypto.subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]) as CryptoKeyPair;
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE, "readwrite");
@@ -233,9 +236,10 @@ function initialPath(): string {
 }
 
 async function startApp(stored: StoredConfig): Promise<void> {
+  const algorithm = stored.algorithm ?? "25519";
   const privateKey = stored.devicePrivate instanceof CryptoKey
     ? stored.devicePrivate
-    : stored.devicePrivateRaw ? (await keyPairFromPrivate(stored.devicePrivateRaw, false)).privateKey : null;
+    : stored.devicePrivateRaw ? (await keyPairFromPrivate(stored.devicePrivateRaw, false, algorithm, stored.devicePublic)).privateKey : null;
   if (!privateKey) {
     show("message", "This phone lost its pairing key. Pair it again from Settings › Remote relay on the computer.");
     return;
@@ -244,7 +248,8 @@ async function startApp(stored: StoredConfig): Promise<void> {
     relayUrl: stored.relayUrl,
     agentId: stored.agentId,
     desktopKey: stored.desktopKey,
-    device: { privateKey, publicKey: stored.devicePublic },
+    algorithm,
+    device: { privateKey, publicKey: stored.devicePublic, algorithm },
     deviceId: stored.deviceId,
   };
   show("app");
@@ -281,11 +286,15 @@ async function runPairing(ticketText: string): Promise<void> {
     button.disabled = true;
     status.textContent = "Connecting to your computer…";
     try {
-      const keepKey = await canKeepCryptoKeys();
-      const device: KeyPair = await generateKeyPair(!keepKey);
+      const algorithm = await preferredDhAlgorithm();
+      const desktopKey = algorithm === "P256" ? ticket.desktopKeyP256 : ticket.desktopKey;
+      if (!desktopKey) throw new Error("This pairing link is too old for this phone. Create a new QR code on your computer.");
+      const keepKey = await canKeepCryptoKeys(algorithm);
+      const device: KeyPair = await generateKeyPair(!keepKey, algorithm);
       const { deviceId } = await pairPhone({
         ticket,
         device,
+        algorithm,
         name: nameInput.value,
         onWaitingForApproval: (code) => {
           status.textContent = `On your computer, allow this phone only if it shows the code ${code.slice(0, 3)} ${code.slice(3)}.`;
@@ -294,7 +303,8 @@ async function runPairing(ticketText: string): Promise<void> {
       const stored: StoredConfig = {
         relayUrl: ticket.relayUrl,
         agentId: ticket.agentId,
-        desktopKey: ticket.desktopKey,
+        desktopKey,
+        algorithm,
         ...(keepKey ? { devicePrivate: device.privateKey } : { devicePrivateRaw: await exportPrivateKey(device) }),
         devicePublic: device.publicKey,
         deviceId,
@@ -333,14 +343,8 @@ async function main(): Promise<void> {
     document.body.textContent = "Pi cannot run inside another page.";
     return;
   }
-  if (!("serviceWorker" in navigator) || !crypto?.subtle) {
+  if (!("serviceWorker" in navigator) || !(await supportedDhAlgorithms()).length) {
     show("message", "This browser cannot run Pi remotely. Use Safari (iOS 17 or later) or a current Chrome.");
-    return;
-  }
-  try {
-    await crypto.subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]);
-  } catch {
-    show("message", "This browser lacks X25519 encryption. Update to iOS 17 or later, or a current Chrome.");
     return;
   }
   if (location.hash.includes("pair=")) return runPairing(location.hash);
