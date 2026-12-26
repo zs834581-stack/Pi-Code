@@ -1,0 +1,41 @@
+name: Build Android APK
+
+# Manual-only APK build. Existing CI/release workflows are untouched.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22.19.0
+          cache: npm
+      - run: npm ci
+      - name: Install mobile shell dependencies
+        working-directory: mobile-apk
+        run: npm ci
+      - name: Ensure Android SDK packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          fi
+      - name: Build installable APK
+        working-directory: mobile-apk
+        run: node scripts/build-apk.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: pi-assistant-apk
+          path: mobile-apk/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
