@@ -9,7 +9,6 @@
   },
   "dependencies": {
     "@capacitor/android": "8.7.2",
-    "@capacitor/camera": "8.2.10",
     "@capacitor/core": "8.7.2"
   },
   "devDependencies": {
