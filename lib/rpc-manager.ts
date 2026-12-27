@@ -20,8 +20,10 @@ import {
   createProjectCommandBashExtension,
   createProjectCommandBashOperations,
   createProjectCommandPowerShellExtension,
+  createProjectCommandShellExtensions,
   preferUserBashExtension,
   preferUserPowerShellExtension,
+  preferUserProjectCommandExtensions,
 } from "./project-command-env";
 import { cacheSessionPath, getLatestModelChange, getLatestResponseModel, getSessionListVersion, invalidateSessionListCache, invalidateSessionManagerCache, invalidateSessionPathCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
 import { computeLiveSessionTotalActiveMs } from "./session-timing";
@@ -115,7 +117,18 @@ import {
   isChatWorkspacePath,
 } from "./chat-workspace";
 import { appendChatUnlock, readChatUnlocked } from "./chat-unlock";
+import {
+  appendChatFolders,
+  changeChatFolders,
+  readChatFolders,
+  usableChatFolders,
+  type ChatFolderChange,
+  type ChatFolderChangeError,
+  type ChatFolderGrant,
+} from "./chat-folders";
+import { createChatDocumentExtension } from "./chat-document-tool";
 import { saveAttachedFilesToFolder } from "./chat-attachment-files";
+import { claimChatDocuments } from "./chat-document-store";
 import { splitAttachedFiles } from "./chat-attachments";
 import { deriveSessionPolicy, type SessionPolicy } from "./session-policy";
 import { chatInstructionsSection, readChatSettings, resolveChatStartDefaults } from "./chat-settings";
@@ -1119,6 +1132,34 @@ export class AgentSessionWrapper {
     return { steering, followUp };
   }
 
+  /**
+   * Images on pi's queued steers and follow-ups. `clearQueue()` returns their
+   * texts only; the full user messages (content blocks) sit in the agent's
+   * private PendingMessageQueues, so read them before clearing. An extension's
+   * custom message waits there too, and `clearQueue()` returns no text for it:
+   * its images are not the user's to get back.
+   */
+  private queuedAgentImages(): Array<{ data: string; mimeType: string }> {
+    const agent = this.inner.agent as unknown as {
+      steeringQueue?: { messages?: readonly { role?: unknown; content?: unknown }[] };
+      followUpQueue?: { messages?: readonly { role?: unknown; content?: unknown }[] };
+    };
+    const images: Array<{ data: string; mimeType: string }> = [];
+    for (const queue of [agent.steeringQueue, agent.followUpQueue]) {
+      for (const message of queue?.messages ?? []) {
+        if (message.role !== "user" || !Array.isArray(message.content)) continue;
+        for (const block of message.content) {
+          if (!block || typeof block !== "object") continue;
+          const { type, data, mimeType } = block as { type?: unknown; data?: unknown; mimeType?: unknown };
+          if (type === "image" && typeof data === "string" && typeof mimeType === "string") {
+            images.push({ data, mimeType });
+          }
+        }
+      }
+    }
+    return images;
+  }
+
   /** pi's own queue plus the prompts parked during compaction, as the TUI's `getAllQueuedMessages()`. */
   private mergedQueuedMessages(): { steering: string[]; followUp: string[] } {
     const parked = this.parkedQueueMessages(this.parkedDuringCompaction);
@@ -1791,6 +1832,8 @@ export class AgentSessionWrapper {
 
       switch (type) {
       case "queue_composer":
+        // Now, not at delivery: the stage may be pruned while the message waits.
+        if (this.chatFolder && typeof command.message === "string") claimChatDocuments(this.cwd, command.message);
         return this.composerQueue.enqueue(command.message as string, command.images as PendingComposerMessage["images"]);
       case "take_composer_message":
         return {
@@ -1801,8 +1844,9 @@ export class AgentSessionWrapper {
         await this.composerQueue.sendNow(command.id as string);
         return { item: null, pending: this.composerQueue.snapshot(), pendingVersion: this.composerQueue.version };
       case "prompt": {
-        // A chat's folder keeps a copy of the text files attached to the message.
+        // A chat's folder keeps the documents a message names, and a copy of its text files.
         if (this.chatFolder && typeof command.message === "string") {
+          claimChatDocuments(this.cwd, command.message);
           saveAttachedFilesToFolder(this.cwd, command.message);
         }
         // Serialize only admission. Once the preceding prompt has either
@@ -2011,6 +2055,7 @@ export class AgentSessionWrapper {
         // take at its next turn boundary was still sent, and the rest went out with the
         // next prompt. Prompts parked behind a compaction come back too: Stop ends the
         // compaction, whose end would send them.
+        const agentImages = this.queuedAgentImages();
         const cleared = this.inner.clearQueue();
         const recalled = this.recallParkedPrompts();
         try {
@@ -2018,7 +2063,8 @@ export class AgentSessionWrapper {
           const steering = [...cleared.steering, ...recalled.steering];
           const followUp = [...cleared.followUp, ...recalled.followUp];
           if (!steering.length && !followUp.length) return null;
-          return { steering, followUp, ...(recalled.images ? { images: recalled.images } : {}) };
+          const images = [...agentImages, ...(recalled.images ?? [])];
+          return { steering, followUp, ...(images.length ? { images } : {}) };
         } finally {
           if (!this.isRunning()) this.forceShutdownOnIdle = false;
         }
@@ -2247,13 +2293,14 @@ export class AgentSessionWrapper {
         // Full clear only: pi has no single-item dequeue, and clear+requeue
         // races against the agent loop pulling messages mid-flight. Prompts
         // parked during compaction come back too, as the TUI's clearAllQueues().
+        const agentImages = this.queuedAgentImages();
         const cleared = this.inner.clearQueue();
-        if (this.parkedDuringCompaction.length === 0) return cleared;
         const recalled = this.recallParkedPrompts();
+        const images = [...agentImages, ...(recalled.images ?? [])];
         return {
           steering: [...cleared.steering, ...recalled.steering],
           followUp: [...cleared.followUp, ...recalled.followUp],
-          ...(recalled.images ? { images: recalled.images } : {}),
+          ...(images.length ? { images } : {}),
         };
       }
 
@@ -3551,6 +3598,24 @@ export function getRpcSession(sessionId: string): AgentSessionWrapper | undefine
   return getRegistry().get(sessionId);
 }
 
+/** Commands that append nothing to the session file and branch from nothing. */
+const READ_ONLY_COMMANDS: ReadonlySet<string> = new Set([
+  "get_commands", "get_state", "get_session_stats", "get_last_assistant_text", "get_tools",
+  "extension_ui_response", "extension_ui_input", "take_composer_message",
+]);
+
+/**
+ * The pi CLI and the page can hold the same session file. Once the CLI pushes the session
+ * forward and quits, a live wrapper is behind, and a command sent through it would hang off
+ * its stale leaf, making the CLI's turns a dead branch (pi-web #2075). Drop it before a
+ * command that writes, as a ?force=1 read does, so the start that follows opens the file to
+ * its end. A read-only command keeps the wrapper it has.
+ */
+export function evictStaleRpcSession(sessionId: string, commandType: string): boolean {
+  if (READ_ONLY_COMMANDS.has(commandType)) return false;
+  return getLiveRpcSession(sessionId)?.evictIfDiskAhead() === true;
+}
+
 /**
  * The session's wrapper while it is alive, for reads that should come from its in-memory
  * `SessionManager` rather than the file. A closing wrapper is left out: its replacement may
@@ -3761,6 +3826,38 @@ export async function setRpcChatUnlock(
   await existing.shutdown();
   const started = await startRpcSession(sessionId, persistedFile, undefined);
   return { session: started.session, sessionId: started.realSessionId, recreated: true };
+}
+
+/**
+ * Add or remove a folder the chat may read. Nothing restarts: the policy reads the list from
+ * the session on every call, so this also works, and counts, while the chat is running.
+ */
+export async function changeRpcChatFolders(
+  sessionId: string,
+  sessionFile: string | undefined,
+  change: ChatFolderChange,
+): Promise<{ ok: true; folders: ChatFolderGrant[] } | { ok: false; reason: ChatFolderChangeError }> {
+  if (change.action === "add" && isNetworkExposedServer()) {
+    throw new Error("A chat cannot read folders on this computer while the server is open to other machines.");
+  }
+  const live = getRpcSession(sessionId);
+  if (!live?.isAlive()) {
+    const pending = closingRpcSessionWait(sessionId) ?? getLocks().get(sessionId);
+    if (pending) {
+      await pending.catch(() => undefined);
+      return changeRpcChatFolders(sessionId, sessionFile, change);
+    }
+    if (!sessionFile || !existsSync(sessionFile)) throw new Error("Session not found");
+  }
+  const manager = live?.isAlive() ? live.inner.sessionManager : SessionManager.open(sessionFile!, undefined);
+  if (!isChatFolderPath(manager.getCwd())) throw new Error("Only a chat with its own folder can be given folders.");
+  const current = readChatFolders(manager.getEntries() as unknown as SessionEntry[], manager.getSessionId());
+  const result = changeChatFolders(current, change);
+  if (result.ok && result.folders.length !== current.length) {
+    appendChatFolders(manager as SessionManager, result.folders);
+    invalidateSessionListCache();
+  }
+  return result;
 }
 
 function runtimeMessageText(entry: SessionMessageEntry): string {
@@ -4318,6 +4415,13 @@ async function startUnlockedRpcSession(
       skills: subagentResources.skills,
       exactSystemPrompt: subagentExactPrompt,
     }) : undefined;
+    const subagentProjectCommandExtensions = subagentResources && !chatOnly
+      ? createProjectCommandShellExtensions({
+          cwd: sessionCwd,
+          settings: settingsManager,
+          tools: subagentResources.tools,
+        })
+      : [];
     const subagentExtensionFactories = [
       // A shared runtime has the provider already, from the parent's own load.
       ...(parentModelRuntime ? [] : [llamaCppExtension]),
@@ -4326,7 +4430,16 @@ async function startUnlockedRpcSession(
         ? [...subagentMcp.extensions, createSubagentMcpPolicyExtension(() => subagentResources)]
         : []),
       ...(skillsBinding?.loaderOptions.extensionFactories ?? []),
+      ...subagentProjectCommandExtensions,
     ];
+    const subagentBaseLoaderOptions = subagentResources
+      ? subagentExtensionLoaderOptions(subagentResources, configuredPackageRoots(sessionCwd, agentDir, settingsManager))
+      : undefined;
+    const subagentExtensionsOverride = subagentBaseLoaderOptions && subagentProjectCommandExtensions.length > 0
+      ? (base: Parameters<typeof preferUserProjectCommandExtensions>[0]) => preferUserProjectCommandExtensions(
+          subagentBaseLoaderOptions.extensionsOverride ? subagentBaseLoaderOptions.extensionsOverride(base) : base,
+        )
+      : subagentBaseLoaderOptions?.extensionsOverride;
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
@@ -4334,7 +4447,8 @@ async function startUnlockedRpcSession(
       settingsManager,
       resourceLoaderOptions: subagentResources
         ? {
-            ...subagentExtensionLoaderOptions(subagentResources, configuredPackageRoots(sessionCwd, agentDir, settingsManager)),
+            ...subagentBaseLoaderOptions,
+            ...(subagentExtensionsOverride ? { extensionsOverride: subagentExtensionsOverride } : {}),
             ...skillsBinding!.loaderOptions,
             extensionFactories: subagentExtensionFactories,
             ...subagentPromptLoaderOptions({
@@ -4357,11 +4471,16 @@ async function startUnlockedRpcSession(
                 ...(chatGrants && !chatFolder
                   ? [createChatDownloadsExtension({ grants: chatGrants })]
                   : []),
+                ...(chatFolder ? [createChatDocumentExtension({ folder: sessionCwd })] : []),
                 createChatWorkspaceExtension({
                   getSkills: () => chatSessionRef.current?.resourceLoader.getSkills().skills ?? [],
                   getCwd: () => sessionCwd,
                   getInstructions: () => chatInstructionsSection(readChatSettings()),
                   getExtraTools: () => readChatSettings().allowedTools,
+                  // From the live log, so a folder added or removed mid-run counts for the next call.
+                  getAddedFolders: () => !isNetworkExposedServer()
+                    ? usableChatFolders(sessionManager.getEntries() as unknown as SessionEntry[], sessionManager.getSessionId())
+                    : [],
                   folder: chatFolder,
                   unrestricted: chatUnlocked,
                   ...(chatGrants ? { grants: chatGrants } : {}),

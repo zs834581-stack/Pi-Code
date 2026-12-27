@@ -5,7 +5,7 @@ import type { BuiltinSlashCommandResult, CompactResultInfo, QueuedMessages, Slas
 import type { SkillsResponse } from "@/lib/api-types";
 import type { ModelScopeWarning } from "@/lib/model-scope-warnings";
 import type { UnavailableWorkspaceNotice } from "@/lib/workspace-availability";
-import type { TextContent, UserMessage } from "@/lib/types";
+import type { UserMessage } from "@/lib/types";
 import {
   clearDraft,
   getDraft,
@@ -43,12 +43,12 @@ import { ContextUsageRing } from "./ContextUsageRing";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
 import type { ToolPreset } from "@/lib/tool-presets";
 import { SelectorRow } from "./SelectorRow";
+import { getUserMessageDraftImages, getUserMessageText } from "@/lib/user-message-content";
 import { ModelSelector } from "./ModelSelector";
 import {
   composeMessageWithAttachedFiles,
   createPastedTextAttachment,
   LONG_PASTE_MIN_CHARACTERS,
-  extractDocxText,
   formatAttachmentSize,
   readChatTextAttachments,
   splitMessageForComposer,
@@ -57,8 +57,11 @@ import {
 } from "@/lib/chat-attachments";
 import { SessionMentionMenu } from "./SessionMentionMenu";
 import { SessionActionsMenu } from "./SessionActionsMenu";
+import { chatDocumentInfo, chatDocumentKind, readChatDocument } from "@/lib/chat-documents";
+import { AttachmentIcon, DocumentMeta } from "./DocumentAttachment";
 import { ChatAccessRows } from "./ChatAccessRows";
 import type { ChatAccessControls } from "@/hooks/useChatAccess";
+import type { ChatFoldersControls } from "@/hooks/useChatFolders";
 import { ComposerProjectChip, getProjectLabel } from "./ComposerProjectChip";
 import { ComposerOutbox, type ComposerQueueAction } from "./ComposerOutbox";
 import { useSessionMentionPalette } from "@/hooks/useSessionMentionPalette";
@@ -102,6 +105,8 @@ interface Props {
   onDismissModelScopeWarnings?: () => void;
   /** Open the provider/auth configuration modal (offered for unauthenticated-provider warnings). */
   onOpenModelsConfig?: () => void;
+  /** Set only while no model is available: opens the provider picker. */
+  onConnectModel?: () => void;
   onModelChange?: (provider: string, modelId: string) => void;
   modelSwitching?: boolean;
   /** The model new sessions start with, starred in the model selector. */
@@ -166,6 +171,9 @@ interface Props {
   chatOnly?: boolean;
   /** A chat's folder and computer access (null while unknown or for a legacy chat). */
   chatAccess?: ChatAccessControls | null;
+  /** The folders the chat may read (null while unknown). */
+  chatFolders?: ChatFoldersControls | null;
+  onAddChatFolder?: () => void;
   /** The user flipped "let this chat use my computer"; the parent confirms and applies it. */
   onToggleChatUnlocked?: (nextUnlocked: boolean) => void;
   /** Project root shown in the composer so the session context is always visible. */
@@ -199,7 +207,8 @@ export interface ChatInputHandle {
   prependText: (text: string) => void;
   addImages: (files: File[]) => void;
   /** Chats only: read text files into chips that travel inside the next message. */
-  addTextFiles: (files: File[]) => Promise<ChatAttachmentRejection[]>;
+  /** Attach text files and documents; what cannot be attached is named above the text box. */
+  addTextFiles: (files: File[]) => Promise<void>;
   focus: () => void;
   rekeyDraft: (previousKey: string, nextKey: string) => void;
   restoreSubmission: (text: string, images?: ChatDraftImage[], targetDraftKey?: string) => void;
@@ -465,7 +474,10 @@ function slashMatchRank(command: SlashCommandPaletteItem, query: string, t: (key
 }
 
 function getSlashDescription(command: SlashCommandPaletteItem, t: (key: string) => string): string {
-  return command.source === "builtin" ? t(command.description) : command.description ?? "";
+  if (command.source === "builtin") return t(command.description);
+  // pi's built-in MCP extension ships this one English line; another `/mcp` keeps its own words.
+  if (command.name === "mcp" && command.description?.startsWith("Manage MCP servers: sign in")) return t("chat.slashMcp");
+  return command.description ?? "";
 }
 
 // Skill slash commands are named "skill:<skillName>"; look the skill up in the
@@ -554,6 +566,22 @@ export async function compressImageFile(file: File): Promise<{ data: string; mim
   }
 }
 
+/**
+ * One file the browser cannot read (empty, moved, a cloud file not downloaded)
+ * is named in `unreadable` and leaves the others attached.
+ */
+export async function readAttachedImages(files: File[]): Promise<{ images: AttachedImage[]; unreadable: string[] }> {
+  const results = await Promise.allSettled(files.map(compressImageFile));
+  const images: AttachedImage[] = [];
+  const unreadable: string[] = [];
+  results.forEach((result, index) => {
+    const file = files[index];
+    if (result.status === "fulfilled") images.push({ ...result.value, previewUrl: URL.createObjectURL(file) });
+    else unreadable.push(file.name);
+  });
+  return { images, unreadable };
+}
+
 function imageToDraftImage(image: AttachedImage): ChatDraftImage {
   return { data: image.data, mimeType: image.mimeType };
 }
@@ -572,36 +600,14 @@ function draftImagesToAttachedImages(images: ChatDraftImage[] | undefined): Atta
     .map(draftImageToAttachedImage);
 }
 
+export { getUserMessageDraftImages, getUserMessageText };
+
 export function canRestoreUserMessage(
   value: string,
   attachedImageCount: number,
   pendingImageCount: number,
 ): boolean {
   return !value.trim() && attachedImageCount === 0 && pendingImageCount === 0;
-}
-
-export function getUserMessageText(message: UserMessage): string {
-  if (typeof message.content === "string") return message.content;
-  return message.content
-    .filter((block): block is TextContent => block.type === "text")
-    .map((block) => block.text)
-    .join("\n");
-}
-
-export function getUserMessageDraftImages(message: UserMessage): ChatDraftImage[] {
-  if (typeof message.content === "string") return [];
-  return message.content.flatMap((block) => {
-    if (block.type !== "image") return [];
-
-    // Support both the current nested image format and older flat pi-ai entries.
-    const flat = block as unknown as { data?: unknown; mimeType?: unknown };
-    const data = block.source?.type === "base64" ? block.source.data : flat.data;
-    const mimeType = block.source?.type === "base64" ? block.source.media_type : flat.mimeType;
-    if (typeof data !== "string" || typeof mimeType !== "string") return [];
-
-    const image = { data, mimeType };
-    return isBase64ImageWithinLimits(image) ? [image] : [];
-  });
 }
 
 function revokeImagePreview(image: AttachedImage): void {
@@ -758,6 +764,20 @@ export function WorkspaceUnavailableBanner({ workspace, onRecheck }: { workspace
   );
 }
 
+/** No provider is connected yet: the one step a first message needs, said before it is sent. */
+export function ConnectModelBanner({ onConnect }: { onConnect: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div className="connect-model-banner" role="note">
+      <div className="connect-model-text">
+        <strong>{t("chat.connectModelTitle")}</strong>
+        <span>{t("chat.connectModelBody")}</span>
+      </div>
+      <button type="button" className="connect-model-action" onClick={onConnect}>{t("chat.connectModelAction")}</button>
+    </div>
+  );
+}
+
 export function ModelErrorBanner({ error }: { error?: string | null }) {
   const { t } = useI18n();
   if (!error) return null;
@@ -832,8 +852,15 @@ export function ModelScopeWarningBanner({
   );
 }
 
+interface ReadingDocument {
+  id: string;
+  name: string;
+  draftKey: string | undefined;
+  controller: AbortController;
+}
+
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
-  onClearDraft, onSend, onAttachFiles, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, workspaceUnavailable, onRecheckWorkspace, modelScopeWarnings, onDismissModelScopeWarnings, onOpenModelsConfig, onModelChange, modelSwitching,
+  onClearDraft, onSend, onAttachFiles, onAbort, onSteer, onSideChat, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, workspaceUnavailable, onRecheckWorkspace, modelScopeWarnings, onDismissModelScopeWarnings, onOpenModelsConfig, onConnectModel, onModelChange, modelSwitching,
   defaultModel, onSetDefaultModel,
   onCompact, onAbortCompaction, isCompacting, compactError, compactNotice, compactResult, summarizationRetry, toolPreset, onToolPresetChange,
   thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
@@ -848,6 +875,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   cwd,
   chatOnly = false,
   chatAccess = null,
+  chatFolders = null,
+  onAddChatFolder,
   onToggleChatUnlocked,
   projectPath,
   onSelectProject,
@@ -912,6 +941,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [pasteNotice, setPasteNotice] = useState<{ draftKey: string | undefined; message: string } | null>(null);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
   const attachedFilesRef = useRef(attachedFiles);
+  /** Documents the server is still reading, each for the draft it was attached to. */
+  const [readingDocuments, setReadingDocuments] = useState<ReadingDocument[]>([]);
+  const readingDocumentsRef = useRef<ReadingDocument[]>([]);
+  const attachQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const mountedRef = useRef(true);
   attachedFilesRef.current = attachedFiles;
   const projectLabel = getProjectLabel(projectPath, projectOptions);
   const trimmedValue = value.trimStart();
@@ -1090,6 +1124,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       });
     },
     rekeyDraft(previousKey: string, nextKey: string) {
+      // A document still being read moves with its draft.
+      for (const item of readingDocumentsRef.current) if (item.draftKey === previousKey) item.draftKey = nextKey;
+      updateReadingDocuments([...readingDocumentsRef.current]);
       if (previousKey === nextKey) return;
       if (draftKeyRef.current !== previousKey) {
         rekeyStoredDraft(previousKey, nextKey);
@@ -1247,24 +1284,59 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     addImages(files: File[]) {
       processImageFiles(files);
     },
-    async addTextFiles(files: File[]) {
-      // Reading a Word file asks the server, so the user may have moved to another chat by
+    addTextFiles(files: File[]) {
+      // Reading a document asks the server, so the user may have moved to another chat by
       // the time it answers: the files belong to the chat they were attached in.
       const startedIn = draftKeyRef.current;
       const clearVersion = attachmentClearVersionRef.current;
-      const { accepted, rejected } = await readChatTextAttachments(files, attachedFilesRef.current, extractDocxText);
-      if (clearVersion !== attachmentClearVersionRef.current) return rejected;
-      if (accepted.length > 0) {
-        if (draftKeyRef.current === startedIn) {
-          const next = [...attachedFilesRef.current, ...accepted];
-          attachedFilesRef.current = next;
-          setAttachedFiles(next);
-        } else if (startedIn) {
-          const stored = getDraft(startedIn) ?? { value: "", images: [] };
-          setDraft(startedIn, { ...stored, files: [...(stored.files ?? []), ...accepted] });
+      // No answer yet means a chat about to start, which gets a folder; only a legacy one has none.
+      const hasFolder = !chatAccess || chatAccess.state.folder !== null;
+      // What an earlier batch could not attach is old news.
+      setPasteNotice(null);
+      const reading = files.map((file): ReadingDocument | null => chatDocumentKind(file) === null ? null : {
+        id: crypto.randomUUID(), name: file.name, draftKey: startedIn, controller: new AbortController(),
+      });
+      updateReadingDocuments([...readingDocumentsRef.current, ...reading.filter((item) => item !== null)]);
+
+      const attach = async () => {
+        const rejected: ChatAttachmentRejection[] = [];
+        let noticeKey = startedIn;
+        for (const [index, file] of files.entries()) {
+          const item = reading[index];
+          const key = () => item ? item.draftKey : startedIn;
+          const isHere = () => mountedRef.current && draftKeyRef.current === key();
+          const cancelled = () => item ? item.controller.signal.aborted : clearVersion !== attachmentClearVersionRef.current;
+          if (cancelled()) continue;
+          const held = isHere() ? attachedFilesRef.current : getDraft(key() ?? "")?.files ?? [];
+          const result = await readChatTextAttachments([file], held, (document) => readChatDocument(document, hasFolder, item?.controller.signal));
+          if (cancelled()) continue;
+          rejected.push(...result.rejected);
+          if (result.accepted.length > 0) {
+            if (isHere()) {
+              const next = [...attachedFilesRef.current, ...result.accepted];
+              attachedFilesRef.current = next;
+              setAttachedFiles(next);
+            } else {
+              const target = key();
+              const stored = target ? getDraft(target) ?? { value: "", images: [] } : null;
+              if (target && stored) setDraft(target, { ...stored, files: [...(stored.files ?? []), ...result.accepted] });
+            }
+          }
+          // In the same update as the finished chip, so the two never show together.
+          noticeKey = key();
+          if (item) updateReadingDocuments(readingDocumentsRef.current.filter((other) => other !== item));
         }
-      }
-      return rejected;
+        if (rejected.length === 0) return;
+        const detail = rejected.slice(0, 3).map((item) => {
+          const limit = item.reason === "too-many" ? String(item.limit) : "limit" in item ? formatAttachmentSize(item.limit) : "";
+          return `${item.name}: ${t(`chat.attachReason.${item.reason}`, { limit })}`;
+        }).join("; ");
+        setPasteNotice({ draftKey: noticeKey, message: t("chat.attachRejected", { detail }) });
+      };
+      // One batch at a time, so each file is checked against everything attached before it.
+      const done = attachQueueRef.current.then(attach);
+      attachQueueRef.current = done.catch(() => {});
+      return done;
     },
     focus() {
       textareaRef.current?.focus();
@@ -1303,18 +1375,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     const clearVersion = attachmentClearVersionRef.current;
     pendingImageCountRef.current += imageFiles.length;
     try {
-      const newImages = await Promise.all(
-        imageFiles.map(async (file) => ({
-          ...await compressImageFile(file),
-          previewUrl: URL.createObjectURL(file),
-        }))
-      );
+      const { images: newImages, unreadable } = await readAttachedImages(imageFiles);
+      if (unreadable.length > 0) {
+        setPasteNotice({ draftKey, message: t("chat.attachRejected", {
+          detail: `${unreadable.join(", ")}: ${t("chat.attachReason.unreadable-image")}`,
+        }) });
+      }
       if (clearVersion !== attachmentClearVersionRef.current) newImages.forEach(revokeImagePreview);
       else appendAttachedImages(newImages);
     } finally {
       pendingImageCountRef.current -= imageFiles.length;
     }
-  }, [appendAttachedImages, compact]);
+  }, [appendAttachedImages, compact, draftKey, t]);
 
   const removeImage = useCallback((index: number) => {
     setAttachedImages((prev) => {
@@ -1347,6 +1419,22 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     setAttachedFiles(next);
   }, []);
 
+  const updateReadingDocuments = useCallback((next: ReadingDocument[]) => {
+    readingDocumentsRef.current = next;
+    setReadingDocuments(next);
+  }, []);
+
+  const cancelReading = useCallback((matches: (item: ReadingDocument) => boolean) => {
+    if (!readingDocumentsRef.current.some(matches)) return;
+    for (const item of readingDocumentsRef.current) if (matches(item)) item.controller.abort();
+    updateReadingDocuments(readingDocumentsRef.current.filter((item) => !matches(item)));
+  }, [updateReadingDocuments]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
   const clearInput = useCallback(() => {
     valueRef.current = "";
     setValue("");
@@ -1357,10 +1445,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (draftKeyRef.current && draftKeyRef.current !== draftKey) clearDraft(draftKeyRef.current);
     clearImages();
     clearAttachedFiles();
+    cancelReading((item) => item.draftKey === draftKeyRef.current);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
-  }, [clearAttachedFiles, clearImages, draftKey, setHashQuery]);
+  }, [cancelReading, clearAttachedFiles, clearImages, draftKey, setHashQuery]);
 
   useEffect(() => {
     if (!draftKey || draftKeyRef.current !== draftKey) return;
@@ -1504,9 +1593,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     }
   }, [draftKey, clearInput, sessionMentionTargetsRef]);
 
+  // A message sent now would go without the document the user just attached.
+  const isReadingDocuments = useCallback(() => (
+    readingDocumentsRef.current.some((item) => item.draftKey === draftKeyRef.current)
+  ), []);
+
   const handleSend = useCallback(async () => {
     const msg = value.trim();
     if (!msg && !attachedImages.length && !attachedFilesRef.current.length) return;
+    if (isReadingDocuments()) return;
     onAudioUnlock?.();
     const builtinAllowed = !isStreaming || offersBuiltinSlashCommandWhileStreaming(msg);
     if (builtinAllowed && await runBuiltinCommand(msg)) return;
@@ -1514,7 +1609,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     // A run cannot start in a cwd that is gone; keep the draft until it is back or another project is picked.
     if (workspaceUnavailable) return;
     await submitResolvedMessage(msg, attachedImages, onSend);
-  }, [value, attachedImages, workspaceUnavailable, isStreaming, runBuiltinCommand, onSend, onAudioUnlock, submitResolvedMessage]);
+  }, [value, attachedImages, workspaceUnavailable, isStreaming, isReadingDocuments, runBuiltinCommand, onSend, onAudioUnlock, submitResolvedMessage]);
 
   const slashQuery = !compact && value.startsWith("/") && !/\s/.test(value.slice(1))
     ? value.slice(1).toLowerCase()
@@ -1550,7 +1645,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     : t(slashQuery ? "chat.matches" : "chat.commands", { count: filteredSlashCommands.length });
   const hasInputText = Boolean(value.trim());
   const canQueueStreamingMessage = hasInputText || attachedImages.length > 0 || attachedFiles.length > 0;
-  const canSend = canQueueStreamingMessage && !workspaceUnavailable;
+  const readingHere = readingDocuments.filter((item) => item.draftKey === draftKey);
+  const canSend = canQueueStreamingMessage && !workspaceUnavailable && readingHere.length === 0;
   const showStop = isStreaming && !canQueueStreamingMessage;
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.
@@ -1728,6 +1824,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     const { text: restoredText, files: restoredFiles } = splitMessageForComposer(entry.text);
     const restoredImages = draftImagesToAttachedImages(entry.images);
     attachmentClearVersionRef.current += 1;
+    cancelReading((item) => item.draftKey === draftKeyRef.current);
     valueRef.current = restoredText;
     attachedImagesRef.current = restoredImages;
     attachedFilesRef.current = restoredFiles;
@@ -1749,7 +1846,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       area.style.height = "auto";
       area.style.height = `${Math.min(area.scrollHeight, 200)}px`;
     });
-  }, [setHashQuery, value]);
+  }, [cancelReading, setHashQuery, value]);
 
   const applySlashCommand = useCallback((command: SlashCommandPaletteItem) => {
     const nextValue = `/${command.name} `;
@@ -1776,6 +1873,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const sendQueued = useCallback(async (mode: "steer" | "followup") => {
     const msg = value.trim();
     if (!msg && !attachedImages.length && !attachedFilesRef.current.length) return;
+    if (isReadingDocuments()) return;
     onAudioUnlock?.();
     const hasFiles = attachedFilesRef.current.length > 0;
     const queue = () => submitResolvedMessage(msg, attachedImages, (resolvedMessage, images) => {
@@ -1801,7 +1899,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       return;
     }
     void queue();
-  }, [value, attachedImages, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, onAudioUnlock, runBuiltinCommand, submitResolvedMessage]);
+  }, [value, attachedImages, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, onAudioUnlock, isReadingDocuments, runBuiltinCommand, submitResolvedMessage]);
 
   const getNextSlashIndex = useCallback((direction: "up" | "down" | "left" | "right") => {
     const lastIndex = displayedSlashCommands.length - 1;
@@ -2249,21 +2347,23 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const resolvedThinkingLevel = thinkingLevel && thinkingLevel !== "auto" ? thinkingLevel : null;
   const thinkingDisplayLabel = (() => {
     const lvl = resolvedThinkingLevel ?? "auto";
-    if (lvl === "auto" || !thinkingLevelMap) return lvl;
-    return thinkingLevelMap[lvl] ?? lvl;
+    const mapped = lvl === "auto" ? undefined : thinkingLevelMap?.[lvl];
+    return mapped != null && mapped !== lvl ? mapped : t(`chat.thinkingName.${lvl}`);
   })();
   const rawToolPresetLabel = Object.entries(TOOL_PRESET_MAP).find(([, v]) => v === (toolPreset ?? "configured"))?.[0] ?? "configured";
   // A chat (no folder) and the "Chat only" tool preset of a project are different things.
   const chatUnlocked = chatOnly && Boolean(chatAccess?.state.unlocked);
+  const chatFolderCount = chatOnly && !chatUnlocked ? chatFolders?.folders.length ?? 0 : 0;
   const toolPresetLabel = chatOnly
     ? t(chatUnlocked ? "chat.chatUnlocked" : "chat.chatWorkspace")
     : t(`chat.toolPresetName.${rawToolPresetLabel}`);
   // One chip for reasoning + tools: the level always, the preset only when it
   // departs from settings.json ("configured" is the unremarkable default).
   const runSettingsLabel = [
-    onThinkingLevelChange ? thinkingDisplayLabel : null,
+    onThinkingLevelChange ? t("chat.reasoningChip", { level: thinkingDisplayLabel }) : null,
     chatOnly ? t(chatUnlocked ? "chat.chatUnlocked" : "chat.chatWorkspace") : null,
     !onThinkingLevelChange && chatOnly ? toolPresetLabel : null,
+    chatFolderCount > 0 ? t(chatFolderCount === 1 ? "chat.chatFolderCountOne" : "chat.chatFolderCount", { count: chatFolderCount }) : null,
   ].filter(Boolean).join(" · ");
   const runSettingsTitle = [
     onThinkingLevelChange
@@ -2346,7 +2446,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       <div style={{ maxWidth: "var(--chat-content-max-width, 820px)", margin: "0 auto" }}>
         {workspaceUnavailable
           ? <WorkspaceUnavailableBanner workspace={workspaceUnavailable} onRecheck={onRecheckWorkspace} />
-          : <ModelErrorBanner error={modelError} />}
+          : modelError
+            ? <ModelErrorBanner error={modelError} />
+            : onConnectModel && <ConnectModelBanner onConnect={onConnectModel} />}
         <ModelScopeWarningBanner
           warnings={modelScopeWarnings}
           onDismiss={onDismissModelScopeWarnings}
@@ -2551,24 +2653,50 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           </div>
         )}
 
-        {attachedFiles.length > 0 && (
+        {(attachedFiles.length > 0 || readingHere.length > 0) && (
           <div className="composer-file-chips" style={{ display: "flex", gap: 6, marginBottom: 6, flexWrap: "wrap" }}>
-            {attachedFiles.map((file) => (
-              <span key={file.id} className="composer-file-chip" title={`${file.name} · ${formatAttachmentSize(file.size)}`}>
+            {attachedFiles.map((file) => {
+              const document = chatDocumentInfo(file.name, file.text);
+              return (
+              <span key={file.id} className="composer-file-chip" title={document ? file.name : `${file.name} · ${formatAttachmentSize(file.size)}`}>
+                {document && <AttachmentIcon table={document.kind === "xlsx"} />}
                 <button type="button" className="composer-file-chip-name composer-file-action"
                   onClick={() => setPreviewFileId(previewFileId === file.id ? null : file.id)}
                   aria-expanded={previewFileId === file.id}>
                   {file.name}
                 </button>
-                <span className="composer-file-chip-size">{formatAttachmentSize(file.size)}</span>
-                <button type="button" className="composer-file-action" onClick={() => restoreAttachmentAsText(file)}>
-                  {t("chat.attachmentAsText")}
-                </button>
+                {document
+                  ? <DocumentMeta info={document} className="composer-file-chip-size" />
+                  : <span className="composer-file-chip-size">{formatAttachmentSize(file.size)}</span>}
+                {/* The text of a document may be only its beginning. */}
+                {!document && (
+                  <button type="button" className="composer-file-action" onClick={() => restoreAttachmentAsText(file)}>
+                    {t("chat.attachmentAsText")}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="composer-file-chip-remove"
                   onClick={() => removeAttachedFile(file.id)}
                   aria-label={t("chat.removeAttachment", { name: file.name })}
+                >
+                  <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+                    <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
+                  </svg>
+                </button>
+              </span>
+              );
+            })}
+            {readingHere.map((item) => (
+              <span key={item.id} className="composer-file-chip" title={item.name}>
+                <span className="composer-file-chip-spinner" aria-hidden="true" />
+                <span className="composer-file-chip-name">{item.name}</span>
+                <span className="composer-file-chip-size" role="status">{t("chat.readingDocument")}</span>
+                <button
+                  type="button"
+                  className="composer-file-chip-remove"
+                  onClick={() => cancelReading((other) => other === item)}
+                  aria-label={t("chat.cancelReading", { name: item.name })}
                 >
                   <svg width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
                     <line x1="1" y1="1" x2="7" y2="7" /><line x1="7" y1="1" x2="1" y2="7" />
@@ -3053,7 +3181,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             </span>
           )}
 
-          {(value.length > 0 || attachedImages.length > 0 || attachedFiles.length > 0) && (
+          {(value.length > 0 || attachedImages.length > 0 || attachedFiles.length > 0 || readingHere.length > 0) && (
             <button type="button" className="composer-clear-button"
               title={t("chat.clearDraft")} aria-label={t("chat.clearDraft")}
               onClick={() => {
@@ -3072,7 +3200,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               type="button"
               className="composer-clear-button composer-side-chat-button"
               onClick={sendToSideChat}
-              disabled={!value.trim() || attachedImages.length > 0}
+              disabled={!value.trim() || attachedImages.length > 0 || readingHere.length > 0}
               title={t("chat.sideChatHint")}
               aria-label={t("chat.sideChat")}
             >
@@ -3087,7 +3215,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             data-action={showStop ? "stop" : isStreaming ? "queue" : "send"}
             onClick={showStop ? onAbort : isStreaming ? () => void sendQueued(onFollowUp ? "followup" : "steer") : handleSend}
             disabled={!showStop && (!canSend || (isStreaming && !onFollowUp && !onSteer))}
-            title={t(showStop ? "chat.stopAgent" : isStreaming ? "chat.queueMessage" : "chat.send")}
+            title={t(showStop ? "chat.stopAgent" : readingHere.length > 0 ? "chat.waitForDocuments" : isStreaming ? "chat.queueMessage" : "chat.send")}
             aria-label={t(showStop ? "chat.stopAgent" : isStreaming ? "chat.queueMessage" : "chat.send")}
             style={{ flexShrink: 0, alignSelf: "flex-end", ...(compact ? { display: "flex", alignItems: "center", gap: 6 } : null) }}
           >
@@ -3138,7 +3266,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               />
             )}
             {/* Model selector — visible always, busy while a switch is pending; a switch during a run applies from its next request (C2) */}
-            {(modelOptions.length > 0 || model || modelError) && onModelChange && (
+            {(modelOptions.length > 0 || (model && !onConnectModel) || modelError) && onModelChange && (
               <ModelSelector
                 options={modelOptions}
                 value={model}
@@ -3228,7 +3356,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             }}>
             {/* Keep reasoning and Config as separate, consistent option menus. */}
             {(onThinkingLevelChange || chatOnly) && (
-              <div ref={thinkingDropdownRef} style={{ position: "relative" }}>
+              <div ref={thinkingDropdownRef} style={{ position: chatOnly && isNarrow ? "static" : "relative" }}>
                 <button
                   className="native-toolbar-button"
                   onClick={() => setThinkingDropdownOpen((v) => !v)}
@@ -3298,7 +3426,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                           : !isAutoThinkingSelection && resolvedThinkingLevel === lvl;
                         const desc = t(THINKING_LEVEL_DESC_KEYS[lvl]);
                         const mappedVal = (lvl !== "auto" && thinkingLevelMap) ? thinkingLevelMap[lvl] : undefined;
-                        const displayLabel = (mappedVal != null && mappedVal !== lvl) ? mappedVal : lvl;
+                        const displayLabel = (mappedVal != null && mappedVal !== lvl) ? mappedVal : t(`chat.thinkingName.${lvl}`);
                         const showOriginal = mappedVal != null && mappedVal !== lvl;
                         return (
                           <SelectorRow
@@ -3326,7 +3454,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                           >
                             <span style={{ flex: 1 }}>
                               {displayLabel}
-                              {showOriginal && <span style={{ fontSize: "var(--fs-micro)", color: "var(--text-dim)", fontFamily: "var(--font-mono)", marginLeft: 5 }}>({lvl})</span>}
+                              {showOriginal && <span style={{ fontSize: "var(--fs-micro)", color: "var(--text-dim)", fontFamily: "var(--font-mono)", marginLeft: 5 }}>({t(`chat.thinkingName.${lvl}`)})</span>}
                             </span>
                             <span style={{ fontSize: "var(--fs-micro)", color: "var(--text-dim)", marginLeft: 8 }}>{desc}</span>
                           </SelectorRow>
@@ -3342,6 +3470,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                         </div>
                         <ChatAccessRows
                           access={chatAccess}
+                          folders={chatFolders}
+                          onAddFolder={onAddChatFolder && (() => {
+                            setThinkingDropdownOpen(false);
+                            onAddChatFolder();
+                          })}
                           onToggleUnlocked={(next) => {
                             setThinkingDropdownOpen(false);
                             onToggleChatUnlocked?.(next);
@@ -3447,12 +3580,6 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     {TOOL_PRESETS.map((lvl) => {
                       const preset = TOOL_PRESET_MAP[lvl];
                       const isActive = (toolPreset ?? "configured") === preset;
-                      let desc: string;
-                      if (lvl === "configured") desc = t("chat.configuredTools");
-                      else if (lvl === "chat-only") desc = t("chat.chatOnly");
-                      else if (lvl === "read-only") desc = t("chat.readOnlyTools", { count: 4 });
-                      else if (lvl === "default") desc = t("chat.builtInTools", { count: 4 });
-                      else desc = t("chat.allBuiltInTools");
                       return (
                         <SelectorRow
                           key={lvl}
@@ -3461,7 +3588,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                         >
                           <span className="app-menu-copy">
                             <span>{t(`chat.toolPresetName.${lvl}`)}</span>
-                            <small>{desc}</small>
+                            <small>{t(`chat.toolPresetDesc.${lvl}`)}</small>
                           </span>
                         </SelectorRow>
                       );

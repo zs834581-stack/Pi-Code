@@ -79,7 +79,6 @@ export function EmbeddedCuratorPanel({ url, onDismiss }: { url: string; onDismis
           width: "100%",
           height: "min(560px, 62dvh)",
           border: 0,
-          background: "#fff",
         }}
       />
     </div>
