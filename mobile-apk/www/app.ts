@@ -8,7 +8,7 @@ let lastFrameAt = 0;
 function openPairing(value: string): boolean {
   const match = /(?:^|[#?&])pair=([A-Za-z0-9_-]+)/.exec(value.trim());
   if (!match) return false;
-  location.replace(`/__shell/#pair=${match[1]}`);
+  location.replace(`/__shell/index.html#pair=${match[1]}`);
   return true;
 }
 
@@ -137,5 +137,5 @@ document.getElementById("open")?.addEventListener("click", () => {
 });
 
 void pairedAlready().then((paired) => {
-  if (paired) location.replace("/__shell/");
+  if (paired) location.replace("/__shell/index.html");
 });

@@ -3,7 +3,9 @@
 // page, which carries it through the encrypted session to the desktop.
 // Served from the entry host, never the relay, so a relay cannot replace it.
 
-const SHELL_PATH = "/__shell/";
+// Explicit index.html: Capacitor's local server runs in html5mode and serves
+// /index.html for any extensionless path (including /__shell/).
+const SHELL_PATH = "/__shell/index.html";
 const SHELL_PREFIX = "/__shell/";
 const OWN_FILES = new Set(["/tunnel-sw.js"]);
 const NULL_BODY = new Set([101, 103, 204, 205, 304]);
@@ -38,7 +40,7 @@ self.addEventListener("fetch", (event) => {
     // A top-level visit (home-screen icon, notification, typed URL) opens the
     // shell, which frames the app at that path.
     // (The shell frames only app pages from ?path=, never /api/….)
-    if (request.destination === "document") {
+    if (request.destination === "document" && request.isForMainFrame) {
       event.respondWith(Response.redirect(`${SHELL_PATH}?path=${encodeURIComponent(url.pathname + url.search)}`, 302));
       return;
     }

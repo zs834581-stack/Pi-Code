@@ -325,7 +325,7 @@ $("forget-button").addEventListener("click", async () => {
   if (!confirm("Unpair this phone? You will need to scan a new QR code on your computer.")) return;
   tunnel?.close();
   await dbPut(null);
-  location.replace("/__shell/");
+  location.replace("/__shell/index.html");
 });
 $("status").addEventListener("click", () => {
   const menu = $("menu");
