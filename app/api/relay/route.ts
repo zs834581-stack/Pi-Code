@@ -36,7 +36,7 @@ export async function PUT(req: Request) {
     const body = await req.json() as { url?: unknown; entryUrl?: unknown; enabled?: unknown; adminToken?: unknown };
     const url = normalizeRelayUrl(body.url);
     const entryUrl = normalizeEntryUrl(body.entryUrl);
-    if (!url) return NextResponse.json({ error: "Relay URL must be wss://… (ws:// only on this computer)" }, { status: 400 });
+    if (!url) return NextResponse.json({ error: "Relay URL must be wss://… (ws:// only on this computer or a private LAN address)" }, { status: 400 });
     if (!entryUrl) return NextResponse.json({ error: "Entry URL must be an https:// origin with no path" }, { status: 400 });
     if (typeof body.enabled !== "boolean") return NextResponse.json({ error: "enabled must be a boolean" }, { status: 400 });
     const previous = readRelayConfig(relayFilesDir());

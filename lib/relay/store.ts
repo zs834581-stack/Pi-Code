@@ -17,7 +17,7 @@ import { base64UrlDecode, base64UrlEncode, exportPrivateKey, generateKeyPair } f
 
 export interface RelayConfig {
   enabled: boolean;
-  /** wss://relay.example.com (ws:// only for a relay on this computer, in tests). */
+  /** wss://relay.example.com, or ws:// on loopback / a private LAN relay. */
   url: string;
   /** https://pi.example.com, the static host that serves the phone shell (an origin root). */
   entryUrl: string;
@@ -68,12 +68,20 @@ function isLoopbackHost(hostname: string): boolean {
   return bare === "localhost" || bare === "::1" || (isIP(bare) === 4 && bare.startsWith("127."));
 }
 
-/** wss:// (or ws:// for a relay on this computer); no query or fragment. Null when invalid. */
+/** RFC 1918 private IPv4: safe to allow plaintext ws:// on the same Wi-Fi. */
+function isPrivateIpv4(hostname: string): boolean {
+  const bare = hostname.replace(/^\[|\]$/g, "");
+  if (isIP(bare) !== 4) return false;
+  const [a, b] = bare.split(".").map(Number);
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
+/** wss:// anywhere, or ws:// on loopback / a private LAN; no query or fragment. Null when invalid. */
 export function normalizeRelayUrl(value: unknown): string | null {
   if (typeof value !== "string" || !value.trim()) return null;
   try {
     const url = new URL(value.trim());
-    if (url.protocol !== "wss:" && !(url.protocol === "ws:" && isLoopbackHost(url.hostname))) return null;
+    if (url.protocol !== "wss:" && !(url.protocol === "ws:" && (isLoopbackHost(url.hostname) || isPrivateIpv4(url.hostname)))) return null;
     if (url.username || url.password || url.search || url.hash) return null;
     return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}`;
   } catch {

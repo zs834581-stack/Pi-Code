@@ -5,7 +5,8 @@ const config: CapacitorConfig = {
   appName: "Pi Assistant",
   webDir: "www",
   android: {
-    allowMixedContent: false,
+    // The APK's https://localhost WebView connects to a plaintext ws:// relay on the same Wi-Fi.
+    allowMixedContent: true,
   },
   server: {
     androidScheme: "https",
