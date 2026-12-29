@@ -6,7 +6,7 @@ let lastFrameAt = 0;
 
 /** Launch the bundled relay shell, carrying the pairing ticket in the hash. */
 function openPairing(value: string): boolean {
-  const match = /(?:^#?|&)pair=([A-Za-z0-9_-]+)/.exec(value.trim());
+  const match = /(?:^|[#?&])pair=([A-Za-z0-9_-]+)/.exec(value.trim());
   if (!match) return false;
   location.replace(`/__shell/#pair=${match[1]}`);
   return true;
